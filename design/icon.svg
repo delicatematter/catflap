@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#FAF7EF"/><stop offset="1" stop-color="#EFEADC"/></linearGradient></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+    <rect x="252" y="252" width="520" height="520" rx="120" fill="#3A352E"/>
+    <g fill="#FBF3E2" stroke="#FBF3E2" stroke-width="21.000000000000004" stroke-linejoin="round"><polygon points="374,573.2 398,443 488,521.72"/><polygon points="650,573.2 626,443 536,521.72"/></g>
+    <rect x="362" y="503" width="300" height="234" rx="98.28" fill="#FBF3E2"/><g fill="#3A352E"><ellipse cx="452" cy="624.68" rx="16.5" ry="21.000000000000004"/><ellipse cx="572" cy="624.68" rx="16.5" ry="21.000000000000004"/></g>
+    <path d="M498.5 659.78 h27 l-13.5 15 z" fill="#E08A5A" stroke="#E08A5A" stroke-width="7.5" stroke-linejoin="round"/>
+    <rect x="252" y="252" width="520" height="520" rx="120" fill="none" stroke="#D9A23A" stroke-width="60"/>
+    <polygon points="330,290 694,290 730,390 294,390" fill="#F2C35B" stroke="#F2C35B" stroke-width="40" stroke-linejoin="round"/></svg>
