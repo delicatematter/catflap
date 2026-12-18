@@ -1,0 +1,18 @@
+These packages are copied from gvisor-tap-vsock, Apache License 2.0 (LICENSE
+beside this file), https://github.com/containers/gvisor-tap-vsock at commit
+1690ee14737698bb500758874e6d2f8767bc89f6.
+
+forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
+- TCP and UDP dial through deny.Dial, which refuses any address that is not
+  the public internet or is the Mac's own.
+- The ICMP forwarder is dropped: inside the App Sandbox it cannot open its
+  socket ("bind: operation not permitted"), so it could never send.
+- The NAT table, the EC2 metadata switch and the port forwarder are removed.
+- A refused UDP dial logs at debug level, not error.
+- TCP closes its outbound connection if the VM side fails.
+
+network/ replaces upstream pkg/virtualnetwork with only the gateway and the
+TCP and UDP forwarders: no ICMP, no DNS or DHCP server, no NAT, no port
+forwards, no HTTP API.
+
+Upstream packages used unchanged (tap, types) come from the Go module.

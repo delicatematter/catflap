@@ -1,0 +1,29 @@
+import Foundation
+
+/// What one VM boots with. There is deliberately no field for a shared
+/// folder, Rosetta, clipboard or any device beyond these.
+public struct BootSpec: Sendable {
+    public var kernel: URL
+    public var initrd: URL
+    public var commandLine: String
+    public var cpus: Int
+    public var memoryBytes: UInt64
+    /// A blank disk file, or nil for a VM without a disk.
+    public var disk: URL?
+    /// The VM's end of the socket pair whose other end the relay serves.
+    public var network: FileHandle
+    /// The console's output goes here and nowhere else.
+    public var console: FileHandle
+}
+
+public protocol Machine: Sendable {
+    /// Returns once the VM has stopped, for any reason.
+    func wait() async
+    /// Stops the VM at once. Safe to call more than once.
+    func stop() async
+}
+
+public protocol Engine: Sendable {
+    /// Boots a VM and returns once it is running.
+    func boot(_ spec: BootSpec) async throws -> any Machine
+}
