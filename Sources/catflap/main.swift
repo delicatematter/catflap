@@ -3,7 +3,7 @@ import Foundation
 import os
 
 let usage = """
-    usage: catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS -- COMMAND...
+    usage: catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--env NAME]... -- COMMAND...
            catflap check
     """
 
@@ -15,8 +15,15 @@ func fail(_ message: String, code: Int32 = 2) -> Never {
 func parseRun(_ args: ArraySlice<String>) -> Job {
     guard let dash = args.firstIndex(of: "--"), dash + 1 < args.endIndex else { fail(usage) }
     var values: [String: String] = [:]
+    var environment: [String: String] = [:]
     var it = args[..<dash].makeIterator()
     while let flag = it.next() {
+        if flag == "--env", let name = it.next() {
+            // The value comes from our own environment, never from argv, where any process could read it.
+            guard let value = ProcessInfo.processInfo.environment[name] else { fail("--env \(name) is not set") }
+            environment[name] = value
+            continue
+        }
         guard ["--image", "--cpus", "--memory", "--disk", "--timeout"].contains(flag), let v = it.next() else { fail(usage) }
         values[String(flag.dropFirst(2))] = v
     }
@@ -26,7 +33,8 @@ func parseRun(_ args: ArraySlice<String>) -> Job {
     }
     guard let image = values["image"] else { fail(usage) }
     return Job(
-        image: image, command: Array(args[(dash + 1)...]), cpus: number("cpus"), memoryGiB: number("memory"),
+        image: image, command: Array(args[(dash + 1)...]), environment: environment, cpus: number("cpus"),
+        memoryGiB: number("memory"),
         diskGiB: number("disk"), timeout: .seconds(number("timeout")))
 }
 
@@ -80,8 +88,11 @@ switch args.first {
 case "run":
     let job = parseRun(args.dropFirst())
     await runToEnd {
+        // A terminal acts on control bytes; a job must not drive the owner's terminal.
+        let filter = isatty(STDOUT_FILENO) == 1 ? OSAllocatedUnfairLock(initialState: TerminalFilter()) : nil
         let outcome = try await supervisor.run(job) { data in
-            do { try FileHandle.standardOutput.write(contentsOf: data) } catch { stopper.stop(code: 128 + SIGPIPE) }
+            let shown = filter?.withLock { $0.filter(data) } ?? data
+            do { try FileHandle.standardOutput.write(contentsOf: shown) } catch { stopper.stop(code: 128 + SIGPIPE) }
         }
         switch outcome {
         case .exited(let code): return code
@@ -93,7 +104,7 @@ case "check":
     await runToEnd {
         let report = try await supervisor.check()
         for p in report.probes {
-            print("\(p.ok ? "ok  " : "FAIL") \(p.local ? "local " : "public") \(p.target) \(p.result)")
+            print("\(p.ok ? "ok  " : "FAIL") \(p.kind.rawValue.padding(toLength: 6, withPad: " ", startingAt: 0)) \(p.target) \(p.result)")
         }
         print("listener probes: \(report.listenerProbes)")
         print("vm started in \(String(format: "%.2f", report.startSeconds))s, \(report.outcome)")

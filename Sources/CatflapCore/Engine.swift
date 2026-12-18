@@ -8,12 +8,18 @@ public struct BootSpec: Sendable {
     public var commandLine: String
     public var cpus: Int
     public var memoryBytes: UInt64
-    /// A blank disk file, or nil for a VM without a disk.
-    public var disk: URL?
+    /// In device order: the guest sees them as vda, vdb, vdc.
+    public var disks: [Disk]
     /// The VM's end of the socket pair whose other end the relay serves.
     public var network: FileHandle
     /// The console's output goes here and nowhere else.
     public var console: FileHandle
+}
+
+public struct Disk: Sendable, Equatable {
+    public var url: URL
+    /// Read-only at the device: the guest cannot write it, whatever it mounts.
+    public var readOnly: Bool
 }
 
 public protocol Machine: Sendable {

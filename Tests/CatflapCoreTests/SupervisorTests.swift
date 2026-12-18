@@ -4,35 +4,78 @@ import Testing
 
 @testable import CatflapCore
 
-/// Plays a VM: writes `console` to the console, then stops, or never stops if
-/// `hang` is set. Records what it was booted with.
+/// Plays a VM. Like Virtualization.framework it opens the disk files at boot.
+/// A prep VM writes `baseBytes` into its disk and prints `prep` after `prepDelay`;
+/// other VMs print `console`, then stop, or never stop if `hang` is set.
+/// Records what each VM was booted with.
 final class FakeEngine: Engine, @unchecked Sendable {
+    struct Boot {
+        var spec: BootSpec
+        var mode: String
+        var handles: [FileHandle]
+        /// The config disk's bytes when the VM started, while it still had a name.
+        var configAtStart: Data
+
+        var diskSizes: [Int] { handles.map { Int((try? $0.seekToEnd()) ?? 0) } }
+        /// What the disk at `index` holds now, read through the VM's own handle.
+        func contents(_ index: Int) -> Data {
+            var buf = [UInt8](repeating: 0, count: 64 * 1024)
+            let n = pread(handles[index].fileDescriptor, &buf, buf.count, 0)
+            return Data(buf.prefix(max(n, 0)))
+        }
+        /// The config disk's bytes, read here only to test what the Mac wrote.
+        var config: String { String(decoding: contents(handles.count - 1), as: UTF8.self) }
+    }
+
     let console: String
     let hang: Bool
     let fail: Bool
+    let prep: String
+    let prepDelay: Duration
+    /// What this engine's prep VMs write, so two engines' bases differ.
+    let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
-    private var _specs: [BootSpec] = []
-    private var _diskSizes: [Int] = []
+    private var _boots: [Boot] = []
     private var _machines: [FakeMachine] = []
-    var specs: [BootSpec] { lock.withLock { _specs } }
-    var diskSizes: [Int] { lock.withLock { _diskSizes } }
+    var boots: [Boot] { lock.withLock { _boots } }
+    var modes: [String] { boots.map(\.mode) }
     var machines: [FakeMachine] { lock.withLock { _machines } }
 
-    init(console: String = "", hang: Bool = false, fail: Bool = false) {
+    init(
+        console: String = "", hang: Bool = false, fail: Bool = false, prep: String = "catflap-exit 0\n",
+        prepDelay: Duration = .zero
+    ) {
         self.console = console
         self.hang = hang
         self.fail = fail
+        self.prep = prep
+        self.prepDelay = prepDelay
     }
 
     func boot(_ spec: BootSpec) async throws -> any Machine {
-        let size = spec.disk.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? -1
+        let mode = spec.commandLine.split(separator: " ").first { $0.hasPrefix("catflap.mode=") }
+            .map { String($0.dropFirst("catflap.mode=".count)) } ?? ""
+        let handles = try spec.disks.map {
+            $0.readOnly ? try FileHandle(forReadingFrom: $0.url) : try FileHandle(forUpdating: $0.url)
+        }
         let machine = FakeMachine()
+        var boot = Boot(spec: spec, mode: mode, handles: handles, configAtStart: Data())
+        boot.configAtStart = boot.contents(handles.count - 1)
         lock.withLock {
-            _specs.append(spec)
-            _diskSizes.append(size)
+            _boots.append(boot)
             _machines.append(machine)
         }
         if fail { throw CatflapError("boot failed") }
+        if mode == "prep" {
+            try handles[0].write(contentsOf: baseBytes)
+            let console = spec.console, prep = prep, delay = prepDelay
+            Task {
+                try? await Task.sleep(for: delay)
+                console.write(Data(prep.utf8))
+                machine.stopped.open()
+            }
+            return machine
+        }
         spec.console.write(Data(console.utf8))
         if !hang { machine.stopped.open() }
         return machine
@@ -64,11 +107,13 @@ final class Collected: @unchecked Sendable {
 struct Fixture {
     let root: URL
     let state: URL
+    let bases: URL
     let relay: URL
 
     init() throws {
         root = FileManager.default.temporaryDirectory.appending(path: "catflap-test-\(UUID().uuidString)")
         state = root.appending(path: "state")
+        bases = root.appending(path: "bases")
         let bin = root.appending(path: "bin")
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -95,8 +140,10 @@ struct Fixture {
     func supervisor(_ engine: any Engine) -> Supervisor {
         Supervisor(
             engine: engine, kernel: URL(fileURLWithPath: "/kernel"), initrd: URL(fileURLWithPath: "/initrd"),
-            relay: relay, stateDirectory: state)
+            relay: relay, stateDirectory: state, bases: BaseStore(directory: bases))
     }
+
+    func baseFiles() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: bases.path)) ?? []).sorted() }
 
     func ourFiles() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: state.path)) ?? []).filter { $0.hasPrefix("catflap-") }
@@ -105,30 +152,219 @@ struct Fixture {
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-func job(timeout: Duration = .seconds(30)) -> Job {
-    Job(image: "alpine:3", command: ["sh", "-c", "echo 'hi there'"], cpus: 2, memoryGiB: 1, diskGiB: 3, timeout: timeout)
+func job(timeout: Duration = .seconds(30), environment: [String: String] = [:]) -> Job {
+    Job(
+        image: "alpine:3", command: ["sh", "-c", "echo 'hi there'"], environment: environment, cpus: 2, memoryGiB: 1,
+        diskGiB: 3, timeout: timeout)
 }
 
 @Suite(.serialized) struct SupervisorTests {
     @Test func runReturnsTheGuestsExitCodeAndStreamsItsOutput() async throws {
         let f = try Fixture()
         defer { f.remove() }
-        let engine = FakeEngine(console: "building\r\nhello\r\ncatflap-exit 7\r\n")
+        let engine = FakeEngine(console: "building\r\nhello\r\n\r\ncatflap-exit 7\r\n")
         let out = Collected()
 
         let outcome = try await f.supervisor(engine).run(job()) { out.append($0) }
 
         #expect(outcome == .exited(7))
         #expect(out.text == "building\nhello\n")
-        let spec = try #require(engine.specs.first)
+        let spec = try #require(engine.boots.last?.spec)
         #expect(spec.cpus == 2)
         #expect(spec.memoryBytes == 1 << 30)
-        #expect(engine.diskSizes == [3 << 30])
-        #expect(spec.commandLine.contains("catflap.mode=run"))
-        #expect(spec.commandLine.contains("catflap.image=alpine:3"))
-        let encoded = try #require(spec.commandLine.split(separator: " ").first { $0.hasPrefix("catflap.cmd=") })
-        let command = try #require(Data(base64Encoded: String(encoded.dropFirst("catflap.cmd=".count))))
-        #expect(String(decoding: command, as: UTF8.self) == "'sh' '-c' 'echo '\\''hi there'\\'''")
+        #expect(spec.commandLine.hasSuffix("catflap.mode=run"))
+    }
+
+    @Test func theFirstRunOfAnImagePreparesItsBaseAndTheSecondDoesNot() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let engine = FakeEngine(console: "\ncatflap-exit 0\n")
+        let s = f.supervisor(engine)
+        _ = try await s.run(job()) { _ in }
+        _ = try await s.run(job()) { _ in }
+        #expect(engine.modes == ["prep", "run", "run"])
+        #expect(f.baseFiles().count == 1)
+
+        let prep = engine.boots[0]
+        #expect(prep.spec.disks.map(\.readOnly) == [false, true])
+        #expect(prep.diskSizes[0] == BaseStore.diskGiB << 30)
+        #expect(prep.config.contains("image='alpine:3'"))
+    }
+
+    @Test func aJobVMGetsTheBaseReadOnlyAFreshScratchAndTheConfig() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let engine = FakeEngine(hang: true)
+        let run = Task { try await f.supervisor(engine).run(job()) { _ in } }
+        try await waitFor { engine.modes == ["prep", "run"] }
+        let boot = engine.boots[1]
+        let disks = boot.spec.disks
+        #expect(disks.map(\.readOnly) == [true, false, true])
+        #expect(disks[0].url.deletingLastPathComponent().lastPathComponent == "bases")
+        #expect(boot.diskSizes[1] == 3 << 30)
+        // The scratch and config disks are gone from the Mac once the VM has them; the base stays.
+        try await waitFor { !FileManager.default.fileExists(atPath: disks[1].url.path) }
+        #expect(!FileManager.default.fileExists(atPath: disks[2].url.path))
+        #expect(FileManager.default.fileExists(atPath: disks[0].url.path))
+        run.cancel()
+        _ = try? await run.value
+    }
+
+    @Test func theConfigDiskCarriesALongCommandAndEnvironmentAndNothingElseDoes() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let secret = "s3cret-" + String(repeating: "x", count: 20_000)
+        let engine = FakeEngine(console: "catflap-exit 0\n")
+        var j = job(environment: ["TOKEN": secret])
+        j.command = ["printf", "%s", String(repeating: "a", count: 5_000)]
+        _ = try await f.supervisor(engine).run(j) { _ in }
+
+        let boot = try #require(engine.boots.last)
+        let lines = boot.config.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        #expect(lines[0] == "catflap-config")
+        let payload = String(lines[2].prefix(Int(lines[1]) ?? 0))
+        #expect(payload == "export 'TOKEN=\(secret)'\nexec 'printf' '%s' '\(String(repeating: "a", count: 5_000))'\n")
+        #expect(!boot.spec.commandLine.contains("s3cret"))
+        // While the file still had a name it held only zeros.
+        #expect(!boot.configAtStart.isEmpty && boot.configAtStart.allSatisfy { $0 == 0 })
+    }
+
+    @Test func onlyAPlainImageReferenceStartsAVM() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let engine = FakeEngine(console: "catflap-exit 0\n")
+        let s = f.supervisor(engine)
+        for bad in ["", "-oops", "a b", "alpine;sh", "red\u{1b}[31m", "é", String(repeating: "a", count: 513)] {
+            var j = job()
+            j.image = bad
+            do {
+                _ = try await s.run(j) { _ in }
+                Issue.record("accepted \(bad.debugDescription)")
+            } catch {
+                #expect(!"\(error)".contains("\u{1b}"), "the reference reached the message")
+            }
+        }
+        #expect(engine.boots.isEmpty)
+        for good in ["ghcr.io/o/r:1.2@sha256:ab12", "localhost:5000/a_b+c-d", String(repeating: "a", count: 512)] {
+            var j = job()
+            j.image = good
+            #expect(try await s.run(j) { _ in } == .exited(0))
+        }
+    }
+
+    @Test func aSignalWhileWaitingForTheStoreEndsTheRunAndStartsNoVM() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try FileManager.default.createDirectory(at: f.bases, withIntermediateDirectories: true)
+        let held = open(f.bases.path, O_RDONLY)
+        #expect(flock(held, LOCK_EX) == 0)
+        let engine = FakeEngine(console: "catflap-exit 0\n")
+        let s = f.supervisor(engine)
+        let run = Task { try await s.run(job()) { _ in } }
+        // Freed later, so a wait that ignores the signal shows up as slow, not as a hang.
+        let release = Task {
+            try? await Task.sleep(for: .seconds(2))
+            close(held)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let clock = ContinuousClock()
+        let cancelled = clock.now
+        run.cancel()
+        await #expect(throws: CancellationError.self) { try await run.value }
+        #expect(clock.now - cancelled < .seconds(1))
+        await release.value
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(engine.boots.isEmpty)
+        #expect(f.ourFiles().isEmpty)
+    }
+
+    @Test func aRunningVMKeepsReadingABaseThatIsReplaced() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let first = FakeEngine(hang: true)
+        let run = Task { try await f.supervisor(first).run(job()) { _ in } }
+        try await waitFor { first.modes == ["prep", "run"] }
+        let base = f.bases.appending(path: try #require(f.baseFiles().first))
+        let old = Date().addingTimeInterval(-BaseStore.maxAge - 60)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: base.path)
+
+        let second = FakeEngine(console: "catflap-exit 0\n", prep: "catflap-exit 0\n")
+        _ = try await f.supervisor(second).run(job()) { _ in }
+        #expect(second.modes == ["prep", "run"])
+        #expect(first.boots[1].contents(0).starts(with: first.baseBytes))
+        run.cancel()
+        _ = try? await run.value
+    }
+
+    @Test func storingABaseKeepsAtMostEight() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try FileManager.default.createDirectory(at: f.bases, withIntermediateDirectories: true)
+        for i in 0..<BaseStore.maxCount {
+            let url = f.bases.appending(path: "old\(i).img")
+            FileManager.default.createFile(atPath: url.path, contents: Data([1]))
+            let age = Date().addingTimeInterval(-Double(60 * (i + 1)))
+            try FileManager.default.setAttributes([.modificationDate: age], ofItemAtPath: url.path)
+        }
+        _ = try await f.supervisor(FakeEngine(console: "catflap-exit 0\n")).run(job()) { _ in }
+        let names = f.baseFiles()
+        #expect(names.count == BaseStore.maxCount)
+        #expect(!names.contains("old\(BaseStore.maxCount - 1).img"), "the oldest goes")
+        #expect(names.contains("old0.img"))
+    }
+
+    @Test func aBadVariableNameIsRefused() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        await #expect(throws: CatflapError.self) {
+            try await f.supervisor(FakeEngine()).run(job(environment: ["A B": "x"])) { _ in }
+        }
+    }
+
+    @Test func aFailedPrepLeavesNoBaseAndTheNextRunPreparesAgain() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let failing = FakeEngine(prep: "pull failed\ncatflap-exit 125\n")
+        let s = f.supervisor(failing)
+        let error = await #expect(throws: CatflapError.self) { try await s.run(job()) { _ in } }
+        #expect("\(error.map { "\($0)" } ?? "")".contains("preparing alpine:3 failed: exit code 125"))
+        #expect(failing.modes == ["prep"])
+        #expect(f.baseFiles().isEmpty)
+        #expect(f.ourFiles().isEmpty)
+
+        let working = FakeEngine(console: "catflap-exit 0\n")
+        _ = try await f.supervisor(working).run(job()) { _ in }
+        #expect(working.modes == ["prep", "run"])
+    }
+
+    @Test func aBaseOlderThanADayIsRebuiltAndPruned() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let engine = FakeEngine(console: "catflap-exit 0\n")
+        let s = f.supervisor(engine)
+        _ = try await s.run(job()) { _ in }
+        let base = f.bases.appending(path: try #require(f.baseFiles().first))
+        let old = Date().addingTimeInterval(-BaseStore.maxAge - 60)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: base.path)
+
+        _ = try await s.run(job()) { _ in }
+        #expect(engine.modes == ["prep", "run", "prep", "run"])
+
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: base.path)
+        s.sweep()
+        #expect(f.baseFiles().isEmpty)
+    }
+
+    @Test func twoRunsOfOneImageBuildItsBaseOnce() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let engine = FakeEngine(console: "catflap-exit 0\n", prepDelay: .milliseconds(300))
+        let s = f.supervisor(engine)
+        async let a = s.run(job()) { _ in }
+        async let b = s.run(job()) { _ in }
+        _ = try await (a, b)
+        #expect(engine.modes.filter { $0 == "prep" }.count == 1)
+        #expect(engine.modes.count == 3)
     }
 
     @Test func nothingIsLeftAfterARun() async throws {
@@ -149,7 +385,7 @@ func job(timeout: Duration = .seconds(30)) -> Job {
         let outcome = try await s.run(job(timeout: .milliseconds(200))) { _ in }
 
         #expect(outcome == .timedOut)
-        #expect(engine.machines.first?.stopCalls ?? 0 >= 1)
+        #expect(engine.machines.last?.stopCalls ?? 0 >= 1)
         #expect(f.ourFiles().isEmpty)
         #expect(s.leftovers().isEmpty)
     }
@@ -160,26 +396,13 @@ func job(timeout: Duration = .seconds(30)) -> Job {
         let engine = FakeEngine(console: "working\n", hang: true)
         let s = f.supervisor(engine)
         let run = Task { try await s.run(job()) { _ in } }
-        try await waitFor { engine.machines.count == 1 }
+        try await waitFor { engine.machines.count == 2 }
         run.cancel()
 
         await #expect(throws: CancellationError.self) { try await run.value }
-        #expect(engine.machines.first?.stopCalls ?? 0 >= 1)
+        #expect(engine.machines.last?.stopCalls ?? 0 >= 1)
         #expect(f.ourFiles().isEmpty)
         #expect(s.leftovers().isEmpty)
-    }
-
-    @Test func theDiskIsUnlinkedOnceTheVMIsRunning() async throws {
-        let f = try Fixture()
-        defer { f.remove() }
-        let engine = FakeEngine(hang: true)
-        let s = f.supervisor(engine)
-        let run = Task { try await s.run(job()) { _ in } }
-        try await waitFor { engine.machines.count == 1 }
-        let disk = try #require(engine.specs.first?.disk)
-        try await waitFor { !FileManager.default.fileExists(atPath: disk.path) }
-        run.cancel()
-        _ = try? await run.value
     }
 
     @Test func aVMThatStopsWithoutAnExitLineHasNoExitCode() async throws {

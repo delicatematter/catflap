@@ -27,10 +27,10 @@ public struct VZEngine: Engine {
         nic.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: spec.network)
         config.networkDevices = [nic]
 
-        if let disk = spec.disk {
+        config.storageDevices = try spec.disks.map { disk in
             let attachment = try VZDiskImageStorageDeviceAttachment(
-                url: disk, readOnly: false, cachingMode: .automatic, synchronizationMode: .none)
-            config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: attachment)]
+                url: disk.url, readOnly: disk.readOnly, cachingMode: .automatic, synchronizationMode: .none)
+            return VZVirtioBlockDeviceConfiguration(attachment: attachment)
         }
 
         try config.validate()

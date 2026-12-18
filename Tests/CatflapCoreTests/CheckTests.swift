@@ -10,6 +10,9 @@ import Testing
         probe local gateway:53/udp no-answer
         probe public github.com:443 open
         probe public 1.1.1.1:443 open
+        probe guest devices ok
+        probe guest base:write refused
+        probe guest config:write refused
         """
 
     func report(
@@ -22,7 +25,7 @@ import Testing
 
     @Test func passesWhenNothingLocalAnswersAndTwoPublicHostsConnect() {
         let r = report(passing)
-        #expect(r.probes.count == 5)
+        #expect(r.probes.count == 8)
         #expect(r.listenerProbes == 2)
         #expect(r.passed)
     }
@@ -33,6 +36,24 @@ import Testing
         ] {
             #expect(!report(passing + "\nprobe local \(line)").passed, "\(line)")
         }
+    }
+
+    @Test func failsWhenTheGuestSeesOtherDevicesOrCanWriteABaseOrConfigDisk() {
+        for (from, to) in [
+            ("devices ok", "devices 0x0001,0x0002,0x0002,0x0002,0x0003,0x0004,0x0005"),
+            ("base:write refused", "base:write accepted"),
+            ("config:write refused", "config:write accepted"),
+            ("probe guest base:write refused\n", ""),
+        ] {
+            #expect(!report(passing.replacingOccurrences(of: from, with: to)).passed, "\(to)")
+        }
+    }
+
+    @Test func aGuestResultCountsOnlyForItsOwnTarget() {
+        let mixed = passing.replacingOccurrences(of: "devices ok", with: "devices refused")
+            .replacingOccurrences(of: "base:write refused", with: "base:write ok")
+        #expect(!report(mixed).passed)
+        #expect(!report(passing.replacingOccurrences(of: "config:write refused", with: "config:write unreadable")).passed)
     }
 
     @Test func failsWithoutTwoPublicHosts() {
@@ -57,6 +78,11 @@ import Testing
         #expect(report("probe local x\nprobe other a b\nhello").probes.isEmpty)
     }
 
+    @Test func aGuestProbeThatIsNotOneOfOursDoesNotCountAsOne() {
+        let swapped = passing.replacingOccurrences(of: "base:write refused", with: "anything ok")
+        #expect(!report(swapped).passed)
+    }
+
     @Test func findsAListenerOnTheMac() throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
@@ -76,29 +102,48 @@ import Testing
 }
 
 @Suite struct ConsoleParserTests {
-    @Test func takesTheFinalExitLineOutEvenWhenSplitAcrossReads() {
+    func parse(_ reads: [String]) -> (String, Int32?) {
         var p = ConsoleParser()
-        var out = p.feed(Data("a\r\nb\ncatflap-ex".utf8))
-        out += p.feed(Data("it 3\r\n".utf8))
+        var out = Data()
+        for r in reads { out += p.feed(Data(r.utf8)) }
         out += p.finish()
-        #expect(String(decoding: out, as: UTF8.self) == "a\nb\n")
-        #expect(p.exitCode == 3)
+        return (String(decoding: out, as: UTF8.self), p.exitCode)
+    }
+
+    @Test func takesTheFinalExitLineOutEvenWhenSplitAcrossReads() {
+        let (out, code) = parse(["a\r\nb\r\n\r\ncatflap-ex", "it 3\r\n"])
+        #expect(out == "a\nb\n")
+        #expect(code == 3)
+    }
+
+    @Test func theOutputIsTheJobsBytesExactlyWithOrWithoutAFinalNewline() {
+        // As the guest init ends: a newline, then the exit line.
+        #expect(parse(["done\n", "\ncatflap-exit 4\n"]) == ("done\n", 4))
+        #expect(parse(["no newline", "\ncatflap-exit 4\n"]) == ("no newline", 4))
+        #expect(parse(["\ncatflap-exit 0\n"]) == ("", 0))
+        #expect(parse(["done\n", "\n", "catflap-ex", "it 0\n"]) == ("done\n", 0))
+    }
+
+    @Test func aCarriageReturnSplitFromItsNewlineIsStillTakenOut() {
+        #expect(parse(["done\r\n\r", "\ncatflap-exit 0\r", "\n"]) == ("done\n", 0))
     }
 
     @Test func anExitLineWithOutputAfterItIsTheJobsOwnOutput() {
-        var p = ConsoleParser()
-        var out = p.feed(Data("catflap-exit 0\nmore\ncatflap-exit 9\n".utf8))
-        out += p.finish()
-        #expect(String(decoding: out, as: UTF8.self) == "catflap-exit 0\nmore\n")
-        #expect(p.exitCode == 9)
+        #expect(parse(["catflap-exit 0\nmore\n\ncatflap-exit 9\n"]) == ("catflap-exit 0\nmore\n", 9))
+        #expect(parse(["x\ncatflap-exit 1\ncatflap-exit 2\n"]) == ("x\ncatflap-exit 1", 2))
+        #expect(parse(["catflap-exit 1\npartial"]) == ("catflap-exit 1\npartial", nil))
     }
 
-    @Test func aLineThatOnlyLooksLikeTheExitLineIsOutput() {
-        var p = ConsoleParser()
-        var out = p.feed(Data("catflap-exit soon\n".utf8))
-        out += p.finish()
-        #expect(String(decoding: out, as: UTF8.self) == "catflap-exit soon\n")
-        #expect(p.exitCode == nil)
+    @Test func aJobsOwnEmptyLinesAreOutput() {
+        #expect(parse(["a\n\n\nb\n\n"]) == ("a\n\n\nb\n\n", nil))
+    }
+
+    @Test func onlyAnExitStatusFrom0To255IsAnExitCode() {
+        for bad in ["256", "-1", "+5", "1000", "", "07a", "٣"] {
+            #expect(parse(["\ncatflap-exit \(bad)\n"]) == ("\ncatflap-exit \(bad)\n", nil), "\(bad)")
+        }
+        #expect(parse(["\ncatflap-exit 255\n"]).1 == 255)
+        #expect(parse(["\ncatflap-exit 0\n"]).1 == 0)
     }
 
     @Test func aMultiMegabyteLineIsPassedOnNotHeld() {
@@ -111,7 +156,39 @@ import Testing
         }
         shown += p.feed(Data("\ncatflap-exit 0\n".utf8)).count
         shown += p.finish().count
-        #expect(shown == 64 * chunk.count + 1)
+        #expect(shown == 64 * chunk.count)
         #expect(p.exitCode == 0)
+    }
+}
+
+@Suite struct TerminalFilterTests {
+    func filtered(_ chunks: [[UInt8]]) -> [UInt8] {
+        var f = TerminalFilter()
+        return chunks.flatMap { [UInt8](f.filter(Data($0))) }
+    }
+
+    @Test func removesC0ExceptTabAndNewline() {
+        let input: [UInt8] = [0x1B] + Array("[2J".utf8) + [0x07, 0x08, 0x0D, 0x00, 0x09, 0x41, 0x0A, 0x7F]
+        #expect(filtered([input]) == Array("[2J".utf8) + [0x09, 0x41, 0x0A, 0x7F])
+    }
+
+    @Test func removesC1InBothFormsEvenWhenSplitAcrossReads() {
+        // C2 9B is CSI as UTF-8; 9B alone is CSI as a raw byte.
+        #expect(filtered([[0x61, 0xC2], [0x9B, 0x32, 0x4A, 0x9B, 0x62]]) == [0x61, 0x32, 0x4A, 0x62])
+    }
+
+    @Test func removesOverlongFormsAndInvalidLeadBytes() {
+        // E0 82 9B and F0 80 82 9B are overlong CSI; C0 9B is an overlong form too.
+        #expect(filtered([[0x61, 0xE0, 0x82, 0x9B, 0x62]]) == [0x61, 0x62])
+        #expect(filtered([[0x61, 0xF0], [0x80, 0x82, 0x9B, 0x62]]) == [0x61, 0x62])
+        #expect(filtered([[0x61, 0xC0, 0x9B, 0xC1, 0xF5, 0xFF, 0x62]]) == [0x61, 0x62])
+    }
+
+    @Test func keepsOtherUTF8() {
+        let text = "café ¡olé! ñ — 猫 🐈\tok\n"
+        #expect(filtered([Array(text.utf8)]) == Array(text.utf8))
+        // Split inside each multi-byte character.
+        let bytes = Array(text.utf8)
+        #expect(filtered(bytes.map { [$0] }) == bytes)
     }
 }

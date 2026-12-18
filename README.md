@@ -39,7 +39,7 @@ build/Catflap.app/Contents/MacOS/catflap run --image rust:1-slim --cpus 4 --memo
 
 `check` boots a probe VM and tries to reach the Mac's own addresses on every port it listens on, the gateway, and a few other local targets. It passes only if all of them are refused, at least one listener of the Mac was probed, and two public hosts connect.
 
-`run` runs one command in a fresh VM made from an OCI image and exits with its exit code. Memory and disk are in GiB, the timeout in seconds; when it runs out the VM is destroyed. Ctrl-C, SIGTERM and SIGHUP end a run the same way.
+`run` runs one command in a fresh VM made from an OCI image and exits with its exit code. Memory and disk are in GiB, the timeout in seconds; when it runs out the VM is destroyed. Ctrl-C, SIGTERM and SIGHUP end a run the same way. `--env NAME` passes a variable from the caller's environment. The first run of an image first builds its base disk in a prep VM, with a limit of 15 minutes; later runs within 24 hours start at once.
 
 ## Tests
 

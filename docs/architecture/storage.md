@@ -1,25 +1,32 @@
 # Storage
 
-How [invariant 4](../../INVARIANTS.md) holds. Code: `Supervisor.swift`.
+How [invariant 4](../../INVARIANTS.md) holds. Code: `Supervisor.swift`, `Storage.swift`.
 
 
-### The disk is unlinked once the VM has it
-**Chose:** a fresh sparse file in a run folder per VM, unlinked as soon as the VM is running.
-**Over:** deleting the file when the VM ends.
-**Because:** the VM keeps the file open, so it is gone from the Mac's folders even after a `kill -9`. Decided while building.
+### Scratch and config disks are unlinked once the VM has them
+**Chose:** fresh files of zeros in a run folder per VM, unlinked as soon as the VM is running. Only then does the Mac write the config bytes, through its own descriptor.
+**Over:** deleting the files when the VM ends, or a file-handle attachment.
+**Because:** the VM keeps them open, so they are gone from the Mac's folders even after a `kill -9`. Virtualization.framework opens a disk file during `start`: a file unlinked after the attachment is made, or after `validate`, makes `start` fail. Its file-handle attachment refuses a regular file. So the files have names for the 80 to 100 ms that `start` takes. A `kill -9` then leaves files of zeros until the next start, never config bytes. Decided while building.
 
 ### A crash leaves nothing a job wrote
-**Chose:** each run folder is locked while its run lives. At process start the sweep removes unlocked folders and relays whose parent is gone. Ctrl-C, SIGTERM and SIGHUP stop the VM like a time limit.
+**Chose:** each run folder is locked while its run lives. At process start the sweep removes unlocked folders, relays whose parent is gone, and base disks past their age. Ctrl-C, SIGTERM and SIGHUP stop the VM like a time limit.
 **Over:** a cleanup that trusts the last run ended well.
-**Because:** a crash can leave a folder and a relay until the next start. The disk is already unlinked once the VM runs. Decided while building.
+**Because:** a crash can leave a folder and a relay until the next start. Its disks are already unlinked once the VM runs. Decided while building.
+**Given up:** a prep VM's disk is not unlinked, so a `kill -9` during a prep leaves a half-written base in its run folder until the next start.
 
 ### The console is never a file
 **Chose:** console output streams to the caller and is not kept. Planned: the last lines per VM, in memory, for a log window.
 **Over:** a log file.
 **Because:** a log is a job's output outliving the job.
 
-### Catflap keeps only its own read-only assets
-**Chose:** the kernel and the initrd inside the app, and nothing else.
-**Over:** a cache of images or layers.
-**Because:** the guest pulls images through the relay each time. A job can use GitHub's cache over the internet.
-**Given up:** the time to download an image again.
+### Base disks are the one thing kept, for a day
+**Chose:** a sparse base disk per image reference, in the sandbox's Application Support folder, named by a hash of the reference. It is rebuilt when it is older than 24 hours. Each time a base is stored, and at each start, bases older than 24 hours go, and then the oldest past the eighth. Besides bases, Catflap keeps only the kernel and initrd inside the app.
+**Over:** pulling the image for every job, or a cache of layers or of anything a job wrote.
+**Because:** a base holds only the image's own files and the guest's tools, never a job's writes, so it is no build cache. Job VMs attach it read-only ([isolation.md](isolation.md)). The Mac never reads inside one. Removing a base that a running VM has open is safe: the VM keeps reading the file until it closes it. Decided while building.
+**Given up:** a moving tag such as `latest` can be up to a day old. Each base is a sparse file of up to 16 GiB.
+
+### A half-written base is never used
+**Chose:** the prep VM writes into its run folder. The file moves into the store only when the prep VM exits 0. One lock on the store, across processes, covers the build and lasts until the job VM has the base open.
+**Over:** writing in place, or a lock per image.
+**Because:** a prep VM that is killed, times out or fails leaves no base, and two runs never build the same base at once. A rename leaves a running VM on the inode it opened. Decided while building.
+**Given up:** runs wait for each other while any base is built. A signal ends the wait at once.

@@ -1,11 +1,12 @@
 #!/bin/bash
 # The isolation check, run inside the probe VM. Every line it prints is
 # "probe <kind> <target> <result>": kind "local" must get no connection,
-# kind "public" must be open. Targets are labels from the Mac, never addresses.
+# kind "public" must be open, kind "guest" must give the result the check
+# expects for its target (devices ok, writes refused). Targets are
+# labels from the Mac, never addresses. addrs, ports and gateway come from the
+# config disk.
 # The one UDP probe is the gateway's DNS, which answers without the relay's
 # check. The relay has no ICMP, so there is no ping probe.
-arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^catflap\.$1=//p"; }
-
 tcp() { # kind label host port
 	local r
 	if timeout 4 bash -c "exec 3<>/dev/tcp/$3/$4" 2>/dev/null; then r=open
@@ -23,9 +24,33 @@ dns() { # label server: does a DNS server answer over UDP?
 	echo "probe local $1:53/udp $r"
 }
 
-IFS=, read -ra addrs <<<"$(arg addrs)"
-IFS=, read -ra ports <<<"$(arg ports)"
-gw=$(arg gateway)
+devices() { # exactly: network, three disks, console, entropy
+	local want="0x0001 0x0002 0x0002 0x0002 0x0003 0x0004" got
+	got=$(cat /sys/bus/virtio/devices/*/device | sort | tr '\n' ' ')
+	[ "${got% }" = "$want" ] && got=ok || got=$(echo "${got% }" | tr ' ' ,)
+	echo "probe guest devices $got"
+}
+write() { # label device: rewrite one sector with its own bytes, past the read-only flag
+	local r err
+	blockdev --setrw "$2" 2>/dev/null
+	if ! dd if="$2" of=/tmp/sector bs=512 count=1 2>/dev/null || [ "$(wc -c </tmp/sector)" -ne 512 ]; then
+		r=unreadable
+	elif err=$(dd if=/tmp/sector of="$2" bs=512 count=1 conv=notrunc,fsync 2>&1); then
+		r=accepted
+	else
+		# Only the device's refusal counts; any other failure proves nothing.
+		case "$err" in *"Operation not permitted"* | *"Read-only file system"*) r=refused ;; *) r=unreadable ;; esac
+	fi
+	echo "probe guest $1:write $r"
+}
+
+devices
+write base /dev/vda
+write config /dev/vdc
+
+IFS=, read -ra addrs <<<"$addrs"
+IFS=, read -ra ports <<<"$ports"
+gw=$gateway
 
 for a in "${addrs[@]}"; do
 	label=${a%%=*} ip=${a#*=}

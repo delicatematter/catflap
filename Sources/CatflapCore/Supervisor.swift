@@ -4,14 +4,20 @@ import Foundation
 public struct Job: Sendable {
     public var image: String
     public var command: [String]
+    /// Added to the image's environment. Travels only on the config disk, so it may hold a secret.
+    public var environment: [String: String]
     public var cpus: Int
     public var memoryGiB: Int
     public var diskGiB: Int
     public var timeout: Duration
 
-    public init(image: String, command: [String], cpus: Int, memoryGiB: Int, diskGiB: Int, timeout: Duration) {
+    public init(
+        image: String, command: [String], environment: [String: String] = [:], cpus: Int, memoryGiB: Int,
+        diskGiB: Int, timeout: Duration
+    ) {
         self.image = image
         self.command = command
+        self.environment = environment
         self.cpus = cpus
         self.memoryGiB = memoryGiB
         self.diskGiB = diskGiB
@@ -19,15 +25,35 @@ public struct Job: Sendable {
     }
 }
 
-public enum Outcome: Sendable, Equatable {
+public enum Outcome: Sendable, Equatable, CustomStringConvertible {
     case exited(Int32)
     case timedOut
     /// The VM stopped without printing an exit code.
     case noExitCode
+
+    public var description: String {
+        switch self {
+        case .exited(let code): "exit code \(code)"
+        case .timedOut: "timed out"
+        case .noExitCode: "no exit code"
+        }
+    }
 }
 
-/// Runs one VM at a time: a fresh run folder and disk, one relay, one VM, and
-/// nothing left afterwards on any path out.
+/// What the guest init does, given on the kernel command line.
+enum GuestMode: String {
+    case prep, run, check
+}
+
+/// The gate for image references, which a scheduler will supply. The guest
+/// passes one to crane, and errors print it.
+func validateImage(_ image: String) throws {
+    guard image.utf8.count <= 512, !image.hasPrefix("-"), image.wholeMatch(of: /[A-Za-z0-9._:\/@+\-]+/) != nil
+    else { throw CatflapError("bad image reference") }
+}
+
+/// Runs VMs: a fresh run folder, scratch and config disk, one relay, one VM,
+/// and nothing a job wrote left afterwards on any path out.
 public struct Supervisor: Sendable {
     public var engine: any Engine
     public var kernel: URL
@@ -35,54 +61,110 @@ public struct Supervisor: Sendable {
     public var relay: URL
     /// Holds a `catflap-` folder per running VM, and nothing else of ours.
     public var stateDirectory: URL
+    public var bases: BaseStore
 
-    public init(engine: any Engine, kernel: URL, initrd: URL, relay: URL, stateDirectory: URL) {
+    public init(engine: any Engine, kernel: URL, initrd: URL, relay: URL, stateDirectory: URL, bases: BaseStore) {
         self.engine = engine
         self.kernel = kernel
         self.initrd = initrd
         self.relay = relay
         self.stateDirectory = stateDirectory
+        self.bases = bases
     }
 
-    /// The supervisor for the signed app: assets from the bundle, state in the
-    /// sandbox's temporary folder.
+    /// The supervisor for the signed app: assets from the bundle, run folders
+    /// in the sandbox's temporary folder, base disks in its Application Support.
     public static func bundled() -> Supervisor {
         let macOS = Bundle.main.bundleURL.appending(path: "Contents/MacOS")
         let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
         return Supervisor(
             engine: VZEngine(),
             kernel: resources.appending(path: "kernel"),
             initrd: resources.appending(path: "initrd"),
             relay: macOS.appending(path: Relay.processName),
-            stateDirectory: FileManager.default.temporaryDirectory)
+            stateDirectory: FileManager.default.temporaryDirectory,
+            bases: BaseStore(directory: (support.first ?? FileManager.default.temporaryDirectory).appending(path: "bases")))
     }
 
-    /// Runs `job` in a fresh VM. Console output streams to `output` as it
-    /// arrives and is not kept.
+    /// Runs `job` in a fresh VM over the image's base disk, building that first
+    /// if needed. Console output streams to `output` as it arrives and is not kept.
     public func run(_ job: Job, output: @escaping @Sendable (Data) -> Void) async throws -> Outcome {
-        guard !job.image.isEmpty, !job.image.contains(where: \.isWhitespace) else { throw CatflapError("bad image name") }
-        let command = Data(job.command.map(shellQuote).joined(separator: " ").utf8).base64EncodedString()
-        return try await boot(
-            commandLine: "mode=run image=\(job.image) cmd=\(command)",
-            cpus: job.cpus, memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, timeout: job.timeout, output: output
+        guard !job.command.isEmpty else { throw CatflapError("no command") }
+        var script = ""
+        for (key, value) in job.environment.sorted(by: { $0.key < $1.key }) {
+            guard key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { throw CatflapError("bad variable name") }
+            script += "export \(shellQuote("\(key)=\(value)"))\n"
+        }
+        script += "exec \(job.command.map(shellQuote).joined(separator: " "))\n"
+        return try await runOnBase(
+            mode: .run, image: job.image, config: Data(script.utf8), cpus: job.cpus, memoryGiB: job.memoryGiB,
+            diskGiB: job.diskGiB, timeout: job.timeout, output: output
         ).0
     }
 
-    /// Boots one VM with `catflap.`-prefixed kernel arguments for the guest's init.
-    func boot(
-        commandLine guestArgs: String, cpus: Int, memoryGiB: Int, diskGiB: Int?, timeout: Duration,
+    /// Boots a job or check VM: base read-only, a fresh scratch disk, the config disk read-only.
+    func runOnBase(
+        mode: GuestMode, image: String, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int, timeout: Duration,
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
-        let args = guestArgs.split(separator: " ").map { "catflap.\($0)" }.joined(separator: " ")
-        let commandLine = "console=hvc0 rdinit=/init quiet loglevel=0 \(args)"
-        // The arm64 kernel cuts its command line at 2048 bytes.
-        guard commandLine.utf8.count < 2048 else { throw CatflapError("command too long for the kernel command line") }
+        try validateImage(image)
+        let lock = try await bases.lock()
+        // Held until the VM has the base open, so no build replaces it in between.
+        defer { lock.release() }
+        let base = try await ensureBase(image)
 
         let folder = try RunFolder(in: stateDirectory)
         defer { folder.remove() }
-        var disk: URL?
-        if let diskGiB { disk = try folder.makeDisk(gib: diskGiB) }
+        let scratch = try folder.makeDisk(name: "scratch.img", gib: diskGiB)
+        let configDisk = try folder.makeConfig(config)
+        return try await boot(
+            mode: mode,
+            disks: [
+                Disk(url: base, readOnly: true), Disk(url: scratch, readOnly: false),
+                Disk(url: configDisk.url, readOnly: true),
+            ],
+            scratch: [scratch], config: configDisk, cpus: cpus, memoryGiB: memoryGiB, timeout: timeout,
+            output: output, started: { lock.release() })
+    }
 
+    /// The base disk for `image`, built by a prep VM if it is missing or stale.
+    /// The caller holds the store's lock.
+    private func ensureBase(_ image: String) async throws -> URL {
+        let base = bases.url(for: image)
+        if bases.isFresh(base) { return base }
+
+        let folder = try RunFolder(in: stateDirectory)
+        defer { folder.remove() }
+        // Written in the run folder and moved into the store only on success, so a
+        // half-written base is never used, and a crash leaves it to the sweep.
+        let disk = try folder.makeDisk(name: "base.img", gib: BaseStore.diskGiB)
+        let config = try folder.makeConfig(Data("image=\(shellQuote(image))\n".utf8))
+        let log = Buffer(limit: 64 * 1024)
+        let (outcome, _) = try await boot(
+            mode: .prep, disks: [Disk(url: disk, readOnly: false), Disk(url: config.url, readOnly: true)],
+            scratch: [], config: config, cpus: 2, memoryGiB: 2, timeout: BaseStore.prepTimeout,
+            output: { log.append($0) })
+        // The prep VM's word only: a base is trusted no more than its image.
+        guard outcome == .exited(0) else {
+            // Filtered: the image shapes this output, and it may reach a terminal.
+            var filter = TerminalFilter()
+            let text = String(decoding: filter.filter(log.data), as: UTF8.self)
+            throw CatflapError("preparing \(image) failed: \(outcome)\n\(text)")
+        }
+        guard rename(disk.path, base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
+        bases.pruneLocked()
+        return base
+    }
+
+    /// Boots one VM. Once it has its disks open, the `scratch` files and the
+    /// config file are unlinked, and only then is the config written.
+    func boot(
+        mode: GuestMode, disks: [Disk], scratch: [URL], config: ConfigDisk, cpus: Int, memoryGiB: Int,
+        timeout: Duration, output: @escaping @Sendable (Data) -> Void, started: @Sendable () -> Void = {}
+    ) async throws -> (Outcome, started: Duration) {
+        try Task.checkCancellation()
+        let commandLine = "console=hvc0 rdinit=/init quiet loglevel=0 catflap.mode=\(mode.rawValue)"
         let relay = try Relay(executable: relay)
         defer { relay.stop() }
         let console = ConsoleReader(output: output)
@@ -93,11 +175,16 @@ public struct Supervisor: Sendable {
         let machine = try await engine.boot(
             BootSpec(
                 kernel: kernel, initrd: initrd, commandLine: commandLine, cpus: cpus,
-                memoryBytes: UInt64(memoryGiB) << 30, disk: disk, network: relay.vmEnd, console: console.writeEnd))
-        let started = clock.now - asked
-        // The VM holds the disk open; unlinked now, even a kill -9 of this
-        // process leaves no job data behind.
-        if let disk { unlink(disk.path) }
+                memoryBytes: UInt64(memoryGiB) << 30, disks: disks, network: relay.vmEnd, console: console.writeEnd))
+        let startedAfter = clock.now - asked
+        // Virtualization.framework opens disk files during start, so this is the
+        // first moment they can go. A kill -9 before it leaves files of zeros.
+        for url in scratch + [config.url] { unlink(url.path) }
+        do { try config.fill() } catch {
+            await machine.stop()
+            throw error
+        }
+        started()
 
         let timer = Task {
             do { try await Task.sleep(for: timeout) } catch { return false }
@@ -115,17 +202,18 @@ public struct Supervisor: Sendable {
         await machine.stop()
         let code = console.stop()
         try Task.checkCancellation()
-        if timedOut { return (.timedOut, started) }
-        return (code.map(Outcome.exited) ?? .noExitCode, started)
+        if timedOut { return (.timedOut, startedAfter) }
+        return (code.map(Outcome.exited) ?? .noExitCode, startedAfter)
     }
 
     /// Removes what a crashed run left: run folders no live process holds,
-    /// and relays whose parent is gone. A VM cannot outlive its process.
-    /// Call once when the process starts: a run's folder is not locked until
-    /// it exists, so a sweep in a second process could remove it.
+    /// relays whose parent is gone, and stale base disks. A VM cannot outlive
+    /// its process. Call once when the process starts: a run's folder is not
+    /// locked until it exists, so a sweep in a second process could remove it.
     public func sweep() {
         for url in unheldFolders() { try? FileManager.default.removeItem(at: url) }
         for p in relayProcesses() where p.parent == 1 { kill(p.pid, SIGKILL) }
+        bases.prune()
     }
 
     /// What a run of ours would have left behind: run folders no live process
@@ -147,34 +235,22 @@ public struct Supervisor: Sendable {
     }
 }
 
-/// `catflap-<uuid>` holding the VM's disk, locked while its run is alive so a
-/// sweep can tell it from one a crash left.
-private struct RunFolder {
-    static let prefix = "catflap-"
-    let url: URL
-    private let fd: Int32
+/// A locked buffer of a VM's output. With a limit it keeps the last bytes.
+final class Buffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int?
+    private var bytes = Data()
 
-    init(in directory: URL) throws {
-        url = directory.appending(path: Self.prefix + UUID().uuidString)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        fd = open(url.path, O_RDONLY)
-        guard fd >= 0, flock(fd, LOCK_EX) == 0 else { throw CatflapError.errno("locking \(url.lastPathComponent)") }
+    init(limit: Int? = nil) { self.limit = limit }
+
+    func append(_ d: Data) {
+        lock.withLock {
+            bytes.append(d)
+            if let limit, bytes.count > limit { bytes = bytes.suffix(limit) }
+        }
     }
 
-    /// A sparse file of the given size; the guest formats it.
-    func makeDisk(gib: Int) throws -> URL {
-        let disk = url.appending(path: "disk.img")
-        let dfd = open(disk.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
-        guard dfd >= 0 else { throw CatflapError.errno("creating disk") }
-        defer { close(dfd) }
-        guard ftruncate(dfd, off_t(gib) << 30) == 0 else { throw CatflapError.errno("sizing disk") }
-        return disk
-    }
-
-    func remove() {
-        try? FileManager.default.removeItem(at: url)
-        close(fd)
-    }
+    var data: Data { lock.withLock { bytes } }
 }
 
 /// Reads the console pipe on its own thread so a VM that floods it never blocks.

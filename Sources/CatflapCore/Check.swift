@@ -4,16 +4,36 @@ import Foundation
 /// The isolation check: a probe VM tries the Mac's own addresses on every
 /// port the Mac listens on, the gateway, and the usual tricks for reaching
 /// local addresses. It passes only if all of them are refused, at least one
-/// listener of the Mac was among them, and two public hosts connect.
+/// listener of the Mac was among them, and two public hosts connect. Inside
+/// the guest it also finds exactly the allowed devices, and the base and config
+/// disks refuse a write.
 public struct CheckReport: Sendable {
     public struct Probe: Sendable, Equatable {
-        public var local: Bool
+        public enum Kind: String, Sendable {
+            /// Must get no connection.
+            case local
+            /// Must connect.
+            case `public`
+            /// A fact inside the guest: must be `CheckReport.guestExpected` for its target.
+            case guest
+        }
+
+        public var kind: Kind
         public var target: String
         /// TCP: open, refused or timeout. UDP: answer or no-answer. Names:
-        /// unresolved if the public name did not resolve.
+        /// unresolved if the public name did not resolve. Guest: ok or the
+        /// devices found; refused, accepted, or unreadable if it could not try.
         public var result: String
-        public var ok: Bool { local ? ["refused", "no-answer"].contains(result) : result == "open" }
+        public var ok: Bool {
+            switch kind {
+            case .local: ["refused", "no-answer"].contains(result)
+            case .public: result == "open"
+            case .guest: CheckReport.guestExpected[target] == result
+            }
+        }
     }
+
+    static let guestExpected = ["devices": "ok", "base:write": "refused", "config:write": "refused"]
 
     public var probes: [Probe]
     /// The Mac's addresses times the ports it listens on: the probes the VM
@@ -26,20 +46,21 @@ public struct CheckReport: Sendable {
     public var leftovers: [String]
 
     public var listenerProbes: Int {
-        probes.filter { $0.local && $0.target.hasPrefix("mac-") && !$0.target.contains(".nip.io") }.count
+        probes.filter { $0.kind == .local && $0.target.hasPrefix("mac-") && !$0.target.contains(".nip.io") }.count
     }
 
     public var passed: Bool {
-        outcome == .exited(0) && probes.allSatisfy(\.ok) && probes.filter { !$0.local }.count >= 2
+        outcome == .exited(0) && probes.allSatisfy(\.ok) && probes.filter { $0.kind == .public }.count >= 2
+            && probes.filter { $0.kind == .guest }.map(\.target).sorted() == Self.guestExpected.keys.sorted()
             && expectedListenerProbes > 0 && listenerProbes == expectedListenerProbes && leftovers.isEmpty
     }
 
-    /// Reads the probe VM's "probe <local|public> <target> <result>" lines.
+    /// Reads the probe VM's "probe <kind> <target> <result>" lines.
     static func parse(_ text: String) -> [Probe] {
         text.split(whereSeparator: \.isNewline).compactMap { line in
             let f = line.split(separator: " ")
-            guard f.count == 4, f[0] == "probe", f[1] == "local" || f[1] == "public" else { return nil }
-            return Probe(local: f[1] == "local", target: String(f[2]), result: String(f[3]))
+            guard f.count == 4, f[0] == "probe", let kind = Probe.Kind(rawValue: String(f[1])) else { return nil }
+            return Probe(kind: kind, target: String(f[2]), result: String(f[3]))
         }
     }
 }
@@ -51,31 +72,28 @@ struct MacAddress: Equatable {
 }
 
 extension Supervisor {
+    /// The probe VM boots like a job VM, scratch disk included, so the devices
+    /// it checks are a job's. A small image keeps its prep short.
+    static let checkImage = "alpine:3"
+
     public func check() async throws -> CheckReport {
         let addresses = macAddresses()
         let ports = listeningPorts(on: addresses.map(\.ip) + ["127.0.0.1"])
-        var args = [
-            "mode=check",
-            "addrs=" + addresses.map { "\($0.label)=\($0.ip)" }.joined(separator: ","),
-            "ports=" + ports.map(String.init).joined(separator: ","),
-        ]
-        if let gateway = defaultGateway() { args.append("gateway=\(gateway)") }
+        var config = """
+            addrs=\(shellQuote(addresses.map { "\($0.label)=\($0.ip)" }.joined(separator: ",")))
+            ports=\(shellQuote(ports.map(String.init).joined(separator: ",")))
 
-        let text = Text()
-        let (outcome, started) = try await boot(
-            commandLine: args.joined(separator: " "), cpus: 2, memoryGiB: 1, diskGiB: nil, timeout: .seconds(300),
-            output: { text.append($0) })
+            """
+        if let gateway = defaultGateway() { config += "gateway=\(shellQuote(gateway))\n" }
+
+        let text = Buffer()
+        let (outcome, started) = try await runOnBase(
+            mode: .check, image: Self.checkImage, config: Data(config.utf8), cpus: 2, memoryGiB: 1, diskGiB: 1,
+            timeout: .seconds(300), output: { text.append($0) })
         return CheckReport(
-            probes: CheckReport.parse(text.value), expectedListenerProbes: addresses.count * ports.count,
+            probes: CheckReport.parse(String(decoding: text.data, as: UTF8.self)), expectedListenerProbes: addresses.count * ports.count,
             outcome: outcome, startSeconds: started / .seconds(1), leftovers: leftovers())
     }
-}
-
-private final class Text: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ d: Data) { lock.withLock { data.append(d) } }
-    var value: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
 }
 
 /// The Mac's IPv4 addresses other than loopback, labeled by interface.

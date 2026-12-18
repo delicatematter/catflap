@@ -1,22 +1,35 @@
 # Engine
 
-Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `guest/`.
+Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `Supervisor.swift`, `guest/`.
 
-### Virtualization.framework directly
-**Chose:** `VZEngine` builds the VM from Virtualization.framework. The device list is `BootSpec` and nothing else: disk, network, console, entropy.
-**Over:** Apple's Containerization package.
-**Because:** Containerization takes our own network attachment, but `VZVirtualMachineInstance.toVZ` always adds a virtio socket device, because its guest agent is driven over vsock, and a virtio-fs device, even with no folder shared. A spike on 2026-12-18 showed the virtio-fs device can be removed through a public hook. The vsock device cannot, since the agent needs it. [Invariant 1](../../INVARIANTS.md) allows no such device.
-**Open:** which engine stays is not decided. Issue 4 tracks it. This entry is rewritten when it settles.
+### Virtualization.framework directly, one way
+**Chose:** `VZEngine` builds the VM from Virtualization.framework. The device list is `BootSpec` and nothing else: disks, one network card, console, entropy. The Mac gives a VM its disks and reads nothing back but the console.
+**Over:** Apple's Containerization package, and any engine with a guest agent.
+**Because:** Containerization drives its guest through an agent over vsock, so `VZVirtualMachineInstance.toVZ` always adds a virtio socket device. [Invariant 1](../../INVARIANTS.md) allows no such device. An agent also means the Mac acts on the guest's replies. A one-way VM needs no agent: the guest init reads its orders from a disk, and its one reply is the exit line.
+**Revisit if:** a job needs something from the Mac at run time that a disk given at boot cannot carry.
 
-### The guest pulls its own image
-**Chose:** the guest runs `crane export` onto the freshly formatted disk and then the command in a chroot with the image's environment. The command goes in on the kernel command line, base64 encoded.
-**Over:** unpacking the image on the Mac.
-**Because:** the Mac never parses image layers. Decided while building.
-**Given up:** a few seconds per VM to install `e2fsprogs`, `crane` and `jq` from Alpine through the relay. The kernel command line holds under 2048 bytes, so a longer command is refused; a job that needs more runs a script from its own image.
-**Revisit if:** the engine changes (issue 4).
+### A prep VM builds each image's base disk
+**Chose:** a prep VM runs our fixed init. It pulls the image through the relay with `crane export` onto a new disk and writes the image's environment beside it. It also copies in the few Alpine tools that job and check VMs need, so they download nothing at boot.
+**Over:** the Mac pulling or unpacking images, or every job VM pulling its own image.
+**Because:** the Mac never parses image layers, and a second run of an image starts its command with no download. A reference may hold only `A-Z a-z 0-9 . _ : / @ + -`, may not start with `-`, and is at most 512 bytes. Anything else is refused before a VM starts, since crane takes it as an argument and errors print it. Measured with `rust:1-slim`: the command started 8.1 s after the first `catflap run`, and 0.3 s after the second. Decided while building.
+**Given up:** the first run of an image waits for the prep VM.
+
+### A job VM layers a scratch disk over the base
+**Chose:** the base is `vda`, attached read-only. A fresh scratch disk, `vdb`, is formatted in the guest and laid over the base with overlayfs. The job runs in a chroot of the overlay.
+**Over:** a copy of the base per job, or one writable disk per image.
+**Because:** a job sees a whole writable image but cannot change the base. Decided while building.
+
+### The command travels on a config disk
+**Chose:** a read-only `vdc` of raw bytes: a `catflap-config` line, a byte count, then shell lines the Mac quoted, an `export` per variable and an `exec` of the command. The kernel command line carries only the mode.
+**Over:** the kernel command line.
+**Because:** the arm64 kernel cuts its command line at 2048 bytes, and any guest process can read it. The config disk can hold a secret later: it is never logged and never on argv, and no named file ever holds its bytes ([storage.md](storage.md)). The Mac writes them after the VM has started, so the guest init waits up to 10 s for them. `catflap run --env NAME` takes the value from its own environment, not argv. Decided while building.
 
 ### The console is the only way back
-**Chose:** output and the result come back on the console. The result is the last line, `catflap-exit <code>`. It counts only if nothing follows it.
+**Chose:** output and the result come back on the console. The result is the last line, `catflap-exit <code>`, with a code from 0 to 255. It counts only if nothing follows it. The init prints a newline before it, and the parser drops that newline, so the output is the job's bytes exactly.
 **Over:** a second channel such as vsock.
-**Because:** the console is a device we already allow. The job controls the console, so the line is the job's own word and Catflap trusts it for no more than the exit code. Decided while building.
-**Revisit if:** the engine changes (issue 4).
+**Because:** the console is a device we already allow. The job controls the console, so the line is the job's own word, and Catflap trusts it for no more than the exit code. The empty line ends a job line that had no newline, which would otherwise swallow the exit line. Decided while building.
+
+### A terminal gets no control bytes from a job
+**Chose:** when its stdout is a terminal, `catflap run` removes C0 and C1 control bytes except tab and newline, in UTF-8 and overlong forms too. Output on a terminal is plain text, with no colors. A pipe gets the bytes unchanged.
+**Over:** passing the job's bytes to the terminal.
+**Because:** escape sequences can drive the terminal, and the job writes them. Decided while building.

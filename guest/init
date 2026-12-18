@@ -1,38 +1,71 @@
 #!/bin/sh
 # PID 1 of every Catflap VM. The console is its only channel to the Mac:
 # the last line it prints is "catflap-exit <code>".
+#
+# Disks by mode, in device order:
+#   prep:  vda new base (written here), vdb config
+#   run:   vda base (read-only), vdb scratch, vdc config (read-only)
+#   check: vda base (read-only), vdb scratch, vdc config (read-only)
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+set -o pipefail
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 mount -t tmpfs tmp /tmp
 
-arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^catflap\.$1=//p"; }
-finish() { echo "catflap-exit $1"; sync; poweroff -f; }
+mode=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^catflap\.mode=//p')
+# The newline ends a job line that had none, so it cannot swallow the exit line.
+finish() { printf '\ncatflap-exit %s\n' "$1"; sync; poweroff -f; }
 setup() { "$@" >/tmp/setup.log 2>&1 || { cat /tmp/setup.log; echo "catflap: $1 failed"; finish 125; }; }
+# The config disk: a "catflap-config" line, a byte count line, then that many bytes.
+# The Mac writes it only after the VM has opened it, so wait for the first line.
+config() {
+	i=0
+	until [ "$(blockdev --flushbufs "$1" && head -c 14 "$1" | tr -d '\000')" = catflap-config ]; do
+		i=$((i + 1))
+		[ $i -le 100 ] || return 1
+		sleep 0.1
+	done
+	{ read -r magic && read -r n && head -c "$n"; } <"$1"
+}
+# Tools a base carries for job and check VMs, so they download nothing at boot.
+base_tools() { cp -a /base/tools/. /; }
 
 ip link set lo up
 ip link set eth0 up
 ip addr add 192.168.127.2/24 dev eth0
 ip route add default via 192.168.127.1
 printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\n' >/etc/resolv.conf
+mkdir -p /base /scratch
 
-case "$(arg mode)" in
-check)
-	setup apk add -q --no-progress bash bind-tools
-	bash /probe.sh
-	finish $?
-	;;
-run)
-	image=$(arg image)
-	setup apk add -q --no-progress e2fsprogs crane jq
+case "$mode" in
+prep)
+	config /dev/vdb >/tmp/config || finish 125
+	. /tmp/config
+	find / -xdev \( -type f -o -type l \) | sort >/tmp/before
+	setup apk add -q --no-progress e2fsprogs bash bind-tools
+	find / -xdev \( -type f -o -type l \) | sort >/tmp/after
+	setup apk add -q --no-progress crane jq
 	setup mkfs.ext4 -q /dev/vda
-	setup mount /dev/vda /mnt
+	setup mount /dev/vda /base
+	mkdir -p /base/rootfs /base/tools /base/meta
+	comm -13 /tmp/before /tmp/after | tar -c -T - | tar -x -C /base/tools || finish 125
 	# Flattened by crane, so whiteouts are already applied.
-	crane export --platform linux/arm64 "$image" - | tar -x -C /mnt || { echo "catflap: pulling $image failed"; finish 125; }
+	crane export --platform linux/arm64 "$image" - | tar -x -C /base/rootfs || { echo "catflap: pulling $image failed"; finish 125; }
 	crane config --platform linux/arm64 "$image" |
 		jq -r '((.config.Env // [])[] | @sh "export \(.)"),
-			"cd \(.config.WorkingDir // "" | if . == "" then "/" else . end | @sh)"' >/mnt/.catflap-env
+			"cd \(.config.WorkingDir // "" | if . == "" then "/" else . end | @sh)"' >/base/meta/env || finish 125
+	# Unmounted cleanly, so job VMs can mount it read-only with no journal to replay.
+	setup umount /base
+	finish 0
+	;;
+run)
+	setup mount -o ro /dev/vda /base
+	base_tools
+	setup mkfs.ext4 -q /dev/vdb
+	setup mount /dev/vdb /scratch
+	mkdir -p /scratch/upper /scratch/work
+	setup mount -t overlay overlay -o lowerdir=/base/rootfs,upperdir=/scratch/upper,workdir=/scratch/work /mnt
 	rm -f /mnt/etc/resolv.conf
 	cp /etc/resolv.conf /mnt/etc/resolv.conf
 	for d in proc sys dev tmp; do mkdir -p /mnt/$d; done
@@ -40,8 +73,20 @@ run)
 	mount -t sysfs sys /mnt/sys
 	mount -t devtmpfs dev /mnt/dev
 	mount -t tmpfs tmp /mnt/tmp
-	arg cmd | base64 -d >/mnt/.catflap-cmd
-	HOME=/root chroot /mnt /bin/sh -c '. /.catflap-env && . /.catflap-cmd'
+	# The config may hold a secret: it stays in VM memory, and the script removes itself first.
+	{
+		echo 'rm -f /tmp/.catflap-job'
+		cat /base/meta/env
+		config /dev/vdc
+	} >/mnt/tmp/.catflap-job || finish 125
+	HOME=/root chroot /mnt /bin/sh /tmp/.catflap-job
+	finish $?
+	;;
+check)
+	setup mount -o ro /dev/vda /base
+	base_tools
+	config /dev/vdc >/tmp/config || finish 125
+	(set -a && . /tmp/config && exec bash /probe.sh)
 	finish $?
 	;;
 esac
