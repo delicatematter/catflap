@@ -1,0 +1,16 @@
+# Catflap
+
+A macOS menu bar app that runs each job in a fresh Linux VM on the Mac it runs on. Jobs come from schedulers; GitHub Actions is the first. The job shares the Mac's CPU and memory and nothing else.
+
+- Design: [issue #1](https://github.com/delicatematter/catflap/issues/1)
+- Architecture notes: [`docs/architecture/`](docs/architecture/README.md)
+- What always holds: [`INVARIANTS.md`](INVARIANTS.md)
+
+## Approach
+
+- **[`INVARIANTS.md`](INVARIANTS.md) is what always holds.** Only the owner changes it. Read it before designing; a pull request that breaks one is wrong.
+- **Write so a person gets it on the first read.** Read [`docs/conventions/writing.md`](docs/conventions/writing.md) before you write anything a person reads: docs, issues, pull requests, commits, errors.
+- **Write down the trade-off and the why.** Every decision that shapes the code gets its reason recorded. What and how are evident from the code; leave them out.
+- **Architecture notes stay very lean.** Agents write them for agents, to guide future changes. They never restate the code. Rules for them: [`docs/architecture/README.md`](docs/architecture/README.md).
+- **A decision and its note move together.** The pull request that makes or reverses a decision updates the note.
+- **One vocabulary.** [`docs/architecture/vocabulary.md`](docs/architecture/vocabulary.md) names every concept once. Reuse its terms; a new concept gets an entry in the same pull request, never a second name.

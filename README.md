@@ -14,7 +14,9 @@ Each job gets a fresh Linux VM, and three layers sit between it and the Mac:
 - **Relay.** The VM's only network card is a socket into a small relay (`relay/`). The relay opens each outbound connection itself and refuses any address that is not the public internet: the Mac's own addresses, loopback, private ranges, CGNAT, link-local, multicast. To reach something on the Mac or the local network, a job has to go out and come back in like any outside client.
 - **App Sandbox.** The tool runs in it with three entitlements: sandbox, virtualization and outgoing network. The relay inherits it; a second Seatbelt profile cannot be applied inside the App Sandbox. This is there in case our own code has a bug.
 
-Nothing a job writes outlives it. See [docs/isolation.md](docs/isolation.md) for what this covers and what it does not, and [docs/engine.md](docs/engine.md) for how the VM is built.
+Nothing a job writes outlives it. See [docs/architecture/isolation.md](docs/architecture/isolation.md) for what this covers and what it does not, and [docs/architecture/engine.md](docs/architecture/engine.md) for how the VM is built.
+
+What always holds is in [INVARIANTS.md](INVARIANTS.md); the architecture notes are in [docs/](docs/architecture/README.md).
 
 Right now this is the headless core: a command line tool over the `CatflapCore` library. The menu bar app and GitHub runners come next; the plan is one `Catflap.app` from the GitHub releases, with the relay inside it.
 

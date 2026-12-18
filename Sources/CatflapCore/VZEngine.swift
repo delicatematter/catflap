@@ -2,7 +2,7 @@ import Foundation
 import Virtualization
 import os
 
-/// Boots VMs with Virtualization.framework. docs/engine.md says why not
+/// Boots VMs with Virtualization.framework. docs/architecture/engine.md says why not
 /// Apple's Containerization package.
 public struct VZEngine: Engine {
     public init() {}
