@@ -105,8 +105,10 @@ While Connecting, one line under the state shows the first scheduler's last prob
 **Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then the run time and use. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. A queued job and the base disk have no Stop.
 
 ### Logs are the last lines in memory
-**Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file or the system log.
+**Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file.
 **Because:** [invariant 4](../../INVARIANTS.md).
+
+Catflap's own lines also go to the unified system log through `os.Logger`, subsystem `com.delicatematter.catflap`, category `app`, `github` or `vm`, marked public so `log show` reads them. They pass the one entry point, `LogBook.note`, which hands each line to a `SystemLogSink`. A VM's console output goes to the Logs window only: it is the job's data and can hold anything. Catflap's own lines hold no secret and no job output; a line that would must not be logged. No file is written.
 
 ### Start at Login is `SMAppService.mainApp`
 **Chose:** the switch registers the app as a login item. It is off until turned on. A failed change shows Failed beside it; a login item waiting in System Settings shows Approve.

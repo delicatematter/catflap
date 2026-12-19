@@ -58,7 +58,7 @@ public enum LoginState: Sendable {
     }
 
     /// VM consoles and Catflap's own lines, in memory only.
-    public let logs = LogBook()
+    public let logs = LogBook(system: OSLogSink())
     public private(set) var settings: Settings
     /// Why the settings file could not be read; the standard settings run meanwhile.
     public private(set) var settingsProblem: String?

@@ -1009,6 +1009,28 @@ extension VMSuites {
         #expect(book.entries.first?.running == false)
     }
 
+    @Test func aCatflapLineReachesTheWindowAndTheSystemLogUnderItsCategory() {
+        let sink = FakeSystemLog()
+        let book = LogBook(system: sink)
+        book.note("github: job 1 acquired")
+        book.note("the base disk is ready")
+        book.note("starting job-1")
+        #expect(sink.written.map(\.0) == ["github: job 1 acquired", "the base disk is ready", "starting job-1"])
+        #expect(sink.written.map(\.1) == [.github, .app, .vm])
+        #expect(book.entries.first { $0.id == LogBook.catflap }?.lines == sink.written.map(\.0))
+    }
+
+    @Test func aVMConsoleLineNeverReachesTheSystemLog() {
+        let sink = FakeSystemLog()
+        let book = LogBook(system: sink)
+        let id = UUID()
+        book.name(id, "job")
+        book.feed(id, Data("the job's own output\npartial".utf8))
+        book.end(id)
+        #expect(sink.written.isEmpty)
+        #expect(book.entries.first?.lines == ["the job's own output", "partial"])
+    }
+
     @Test func keepsTheLast20VMsAndDropsEndedOnesFirst() {
         let book = LogBook()
         book.note("catflap's own line")
@@ -1210,4 +1232,10 @@ extension VMSuites {
         holder.waitUntilExit()
         #expect(try RunLock.take(url) != nil)
     }
+}
+
+final class FakeSystemLog: SystemLogSink, @unchecked Sendable {
+    private let lines = OSAllocatedUnfairLock(initialState: [(String, SystemLogCategory)]())
+    var written: [(String, SystemLogCategory)] { lines.withLock { $0 } }
+    func write(_ line: String, category: SystemLogCategory) { lines.withLock { $0.append((line, category)) } }
 }

@@ -2,8 +2,10 @@ import Foundation
 import os
 
 /// The last console lines of the last few VMs, and Catflap's own lines, for
-/// the Logs window. In memory only: nothing is written to a file or the
-/// system log (invariant 4). Lines go through the terminal filter and lose
+/// the Logs window. In memory only (invariant 4); Catflap's own lines also go
+/// to the system log sink, a VM's console lines never (they are the job's
+/// data, and can hold anything).
+/// Lines go through the terminal filter and lose
 /// bidi and zero-width characters, since they are shown.
 public final class LogBook: Sendable {
     public static let linesKept = 500
@@ -29,7 +31,9 @@ public final class LogBook: Sendable {
     /// Oldest first.
     private let book = OSAllocatedUnfairLock(initialState: [Shaping]())
 
-    public init() {}
+    private let system: SystemLogSink?
+
+    public init(system: SystemLogSink? = nil) { self.system = system }
 
     public func feed(_ id: UUID, _ data: Data) {
         book.withLock { all in
@@ -59,6 +63,7 @@ public final class LogBook: Sendable {
 
     /// One of Catflap's own lines.
     public func note(_ line: String) {
+        system?.write(line, category: SystemLogCategory(line))
         name(Self.catflap, "Catflap")
         feed(Self.catflap, Data((line + "\n").utf8))
     }
@@ -104,4 +109,43 @@ public final class LogBook: Sendable {
 
     /// Zero-width marks and bidi controls, which can make a line read as another.
     private static let hidden: [ClosedRange<UInt32>] = [0x200B...0x200F, 0x202A...0x202E, 0x2066...0x2069]
+}
+
+public enum SystemLogCategory: String, Sendable, CaseIterable {
+    case app, github, vm
+
+    /// By the line's own text: a scheduler prefixes its name, the dispatcher
+    /// words a VM's start and end.
+    init(_ line: String) {
+        if line.hasPrefix("github: ") {
+            self = .github
+        } else if line.hasPrefix("starting ") || line.hasPrefix("ended ") {
+            self = .vm
+        } else {
+            self = .app
+        }
+    }
+}
+
+/// Where Catflap's own lines go besides the Logs window.
+public protocol SystemLogSink: Sendable {
+    func write(_ line: String, category: SystemLogCategory)
+}
+
+/// The unified system log, read with Console or `log show`. Lines are public:
+/// they hold no secret and no job output.
+public struct OSLogSink: SystemLogSink {
+    private static let subsystem = "com.delicatematter.catflap"
+    private let loggers = Dictionary(
+        uniqueKeysWithValues: SystemLogCategory.allCases.map {
+            ($0, Logger(subsystem: OSLogSink.subsystem, category: $0.rawValue))
+        })
+
+    private let system: SystemLogSink?
+
+    public init(system: SystemLogSink? = nil) { self.system = system }
+
+    public func write(_ line: String, category: SystemLogCategory) {
+        loggers[category]?.log("\(line, privacy: .public)")
+    }
 }
