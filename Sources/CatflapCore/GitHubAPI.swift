@@ -4,45 +4,51 @@ import Foundation
 /// Where a GitHub scheduler registers, from its settings: an organization
 /// (`https://github.com/ORG`) or a repository (`https://github.com/OWNER/REPO`).
 public struct GitHubTarget: Sendable, Equatable {
-    /// Sent to GitHub as the scale set's registration URL.
-    public var url: String
+    /// A GitHub organization's name.
+    public var organization: String
     /// The scale set's name, which is the `runs-on` label.
     public var name: String
     /// Where its tokens may go.
     var hosts: GitHubHosts
-    /// The path that turns the token into a registration token.
-    var registrationTokenPath: String
     var api: URL { hosts.api }
 
-    public static func == (a: GitHubTarget, b: GitHubTarget) -> Bool { a.url == b.url && a.name == b.name }
+    /// Sent to GitHub as the scale set's registration URL.
+    public var url: String { "https://github.com/\(organization)" }
+    /// The path that turns the token into a registration token.
+    var registrationTokenPath: String { "orgs/\(organization)/actions/runners/registration-token" }
+
+    public static func == (a: GitHubTarget, b: GitHubTarget) -> Bool {
+        a.organization == b.organization && a.name == b.name
+    }
+
+    /// GitHub's rule for an organization's name.
+    public static func isOrganization(_ s: String) -> Bool {
+        s.count <= 39 && s.wholeMatch(of: /[A-Za-z0-9]+(-[A-Za-z0-9]+)*/) != nil
+    }
+
+    public static func isName(_ s: String) -> Bool { s.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil }
 
     public init(options: [String: String]) throws {
-        guard let url = options["url"], let name = options["name"] else {
-            throw CatflapError("the github scheduler needs \"url\" and \"name\"")
+        guard let organization = options["organization"], let name = options["name"] else {
+            throw CatflapError("the github scheduler needs \"organization\" and \"name\"")
         }
-        let unknown = Set(options.keys).subtracting(["url", "name"])
+        let unknown = Set(options.keys).subtracting(["organization", "name"])
         guard unknown.isEmpty else {
             throw CatflapError("the github scheduler has no option \(Offer.cleanLabel(unknown.sorted()[0]))")
         }
-        try self.init(url: url, name: name, hosts: try .github())
+        try self.init(organization: organization, name: name, hosts: try .github())
     }
 
-    init(url: String, name: String, hosts: GitHubHosts) throws {
-        let part = "[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
-        guard url.wholeMatch(of: try Regex("https://github\\.com/\(part)(/\(part))?")) != nil else {
-            throw CatflapError("the github url must be https://github.com/ORG or https://github.com/OWNER/REPO")
+    init(organization: String, name: String, hosts: GitHubHosts) throws {
+        guard Self.isOrganization(organization) else {
+            throw CatflapError("the github organization must be its name: letters, digits and single hyphens, at most 39")
         }
-        guard name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil else {
+        guard Self.isName(name) else {
             throw CatflapError("the github name must be 1 to 64 letters, digits, '.', '_' or '-'")
         }
-        let path = url.dropFirst("https://github.com/".count).split(separator: "/")
-        self.url = url
+        self.organization = organization
         self.name = name
         self.hosts = hosts
-        registrationTokenPath =
-            path.count == 1
-            ? "orgs/\(path[0])/actions/runners/registration-token"
-            : "repos/\(path[0])/\(path[1])/actions/runners/registration-token"
     }
 }
 
@@ -239,6 +245,13 @@ struct Session: Decodable {
     var sessionId: String
     var messageQueueUrl: String
     var messageQueueAccessToken: String
+    var statistics: Statistics?
+}
+
+/// Shown in the log only; nothing is sized by it.
+struct Statistics: Decodable {
+    var totalAvailableJobs: Int?
+    var totalAssignedJobs: Int?
 }
 
 struct AcquiredJobs: Decodable { var value: [Int64] }

@@ -72,6 +72,12 @@ public func readGitHubToken(_ input: Data) throws -> String {
     return token
 }
 
+/// A typed value that `readGitHubToken` refuses, named beside the field.
+public struct NotAToken: Error, CustomStringConvertible {
+    public init() {}
+    public var description: String { "Not a token" }
+}
+
 /// Where the Settings window puts the token. It is never read back to be shown.
 public protocol TokenStore: Sendable {
     var isSet: Bool { get }

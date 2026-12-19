@@ -64,6 +64,8 @@ public enum LoginState: Sendable {
     public private(set) var settingsProblem: String?
     /// Called after every change the menu shows.
     public var changed: () -> Void = {}
+    /// Called when a save has worked: the Settings window closes on it.
+    public var closeSettings: () -> Void = {}
 
     private let parts: Parts
     private var dispatcher: Dispatcher<C>?
@@ -72,6 +74,8 @@ public enum LoginState: Sendable {
     private var state = Dispatcher<C>.State()
     private var check = MenuModel.CheckWord.checking
     private var checkLines: [String] = []
+    private var isolationRows: [Isolation.Row] = []
+    private var saving = false
     private var checkTask: Task<Void, Never>?
     private var paused = false
     private var loginFailed = false
@@ -105,7 +109,7 @@ public enum LoginState: Sendable {
         let login = parts.login.state
         return MenuModel(
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
-            startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
+            configured: configured, startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
             used: usage.used, now: now)
     }
 
@@ -158,6 +162,7 @@ public enum LoginState: Sendable {
             if let report {
                 checkLines = report.failingLines
             }
+            isolationRows = report.map(Isolation.rows) ?? Isolation.unchecked(checkLines.first ?? "")
             if parts.supervisor.loss.isLost {
                 checkTask = nil
                 lost()
@@ -203,34 +208,45 @@ public enum LoginState: Sendable {
 
     public var tokenIsSet: Bool { parts.token.isSet }
 
-    /// Stores the token and restarts the schedulers, which read it.
-    public func setToken(_ input: Data) throws {
-        try parts.token.set(input)
-        restartSchedulers()
-    }
+    /// Save does something: the form is complete, differs from what is
+    /// saved, and no save is running.
+    public func canSave(_ form: SettingsForm) -> Bool { !saving && form.isComplete && form.differs(from: settings) }
 
-    public func removeToken() throws {
-        try parts.token.remove()
-        restartSchedulers()
-    }
+    public var isolation: Isolation { Isolation(rows: isolationRows, checking: check == .checking) }
 
-    /// Checks and saves the form. New VMs get the new settings; running VMs
-    /// go on. The schedulers restart only if they changed. Returns once the
-    /// dispatcher has them, so an offer taken after Save gets them.
+    /// A GitHub scheduler gets no job without the token.
+    private var configured: Bool { settings.schedulers.contains { $0.kind != "github" || tokenIsSet } }
+
+    /// The Settings window's form for what is saved now.
+    public func form() -> SettingsForm { SettingsForm(settings, tokenStored: tokenIsSet) }
+
+    /// Checks and saves the form, and stores a typed token. Nothing is stored
+    /// unless all of it passes. New VMs get the new settings; running VMs go
+    /// on. The schedulers restart only if they or the token changed. Returns
+    /// once the dispatcher has them, so an offer taken after Save gets them,
+    /// and only then asks the window to close.
     public func save(_ form: SettingsForm) async throws {
+        saving = true
+        defer { saving = false }
+        let typed = form.token.typed
+        let token = Data(typed.utf8)
+        if !typed.isEmpty, (try? readGitHubToken(token)) == nil { throw NotAToken() }
         let new = try form.settings(over: settings)
         try parts.settingsFile.save(new)
-        let restart = new.schedulers != settings.schedulers
+        if !typed.isEmpty { try parts.token.set(token) }
+        let restart = new.schedulers != settings.schedulers || !typed.isEmpty
         settings = new
         settingsProblem = nil
         changed()
-        guard let dispatcher else { return }
-        if restart {
-            let (setup, schedulers) = build(new)
-            await dispatcher.apply(new, setup: setup, schedulers: schedulers)
-        } else {
-            await dispatcher.apply(new, setup: try? new.setup.map(parts.loadSetup), schedulers: nil)
+        if let dispatcher {
+            if restart {
+                let (setup, schedulers) = build(new)
+                await dispatcher.apply(new, setup: setup, schedulers: schedulers)
+            } else {
+                await dispatcher.apply(new, setup: try? new.setup.map(parts.loadSetup), schedulers: nil)
+            }
         }
+        closeSettings()
     }
 
     /// Stops every VM, and returns once all have ended or `limit` has passed,
@@ -283,6 +299,7 @@ public enum LoginState: Sendable {
         hostLost = true
         check = .failed
         checkLines = [Self.lostLine]
+        isolationRows = Isolation.unchecked(Self.lostLine)
         changed()
     }
 
@@ -414,9 +431,3 @@ public func quitWaits(reason: UInt32?) -> Bool {
 private let sessionEnds: Set<UInt32> = Set(["logo", "rlgo", "rrst", "rest", "rsdn", "shut"].map(fourCharCode))
 
 func fourCharCode(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
-
-/// One copy of the app runs. Of copies started together, the first to
-/// launch stays; at the same moment, the one with the lower process id.
-public func staysAsTheOneCopy(_ me: (pid: Int32, launched: Date), others: [(pid: Int32, launched: Date)]) -> Bool {
-    others.allSatisfy { ($0.launched, $0.pid) > (me.launched, me.pid) }
-}

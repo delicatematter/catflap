@@ -135,6 +135,17 @@ if args.first == "credential" {
     }
     exit(0)
 }
+// One Catflap only, checked before anything is made. Held until exit.
+let runLock: RunLock?
+if args.first == "serve" {
+    do { runLock = try RunLock.take(RunLock.inContainer) } catch { fail("\(error)") }
+    if runLock == nil {
+        FileHandle.standardError.write(Data("Catflap is already running\n".utf8))
+        exit(1)
+    }
+} else {
+    runLock = nil
+}
 let supervisor = Supervisor.bundled()
 
 switch args.first {

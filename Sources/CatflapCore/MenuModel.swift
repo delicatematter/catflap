@@ -1,11 +1,70 @@
 import CatflapShared
 import Foundation
 
+/// The latest isolation check for the Settings window, by category: Mac
+/// with its five, then Local network and Internet. No rows while
+/// `checking`: no check has ended yet.
+public struct Isolation: Sendable, Equatable {
+    public struct Row: Sendable, Equatable {
+        public var name: String
+        /// One word if all passed, else the first failed line; Mac reads Failed.
+        public var value: String
+        public var ok: Bool
+        /// The Mac's categories.
+        public var sub: [Row]
+
+        public init(name: String, value: String, ok: Bool, sub: [Row] = []) {
+            self.name = name
+            self.value = value
+            self.ok = ok
+            self.sub = sub
+        }
+    }
+
+    public var rows: [Row]
+    public var checking: Bool
+
+    public init(rows: [Row], checking: Bool) {
+        self.rows = rows
+        self.checking = checking
+    }
+
+    static func rows(_ report: CheckReport) -> [Row] {
+        func row(_ c: CheckCategory) -> Row {
+            let failed =
+                report.probes.filter { $0.category == c && !$0.ok }.map { "\($0.kind.rawValue) \($0.target) \($0.result)" }
+                + report.otherFailures.filter { $0.category == c }.map(\.line)
+            return Row(name: c.rawValue, value: failed.first ?? c.passed, ok: failed.isEmpty)
+        }
+        let sub = CheckCategory.allCases.filter(\.onMac).map(row)
+        // The failed category carries the reason; Mac only says that one failed.
+        let ok = sub.allSatisfy(\.ok)
+        let mac = Row(name: "Mac", value: ok ? "Isolated" : "Failed", ok: ok, sub: sub)
+        return [mac, row(.localNetwork), row(.internet)]
+    }
+
+    /// A check that could not run, or a lost VM host.
+    static func unchecked(_ line: String) -> [Row] { [Row(name: "Mac", value: line, ok: false)] }
+}
+
+extension CheckCategory {
+    var passed: String {
+        switch self {
+        case .sandbox: "Enforced"
+        case .mounts, .devices, .leftovers: "None"
+        case .network: "Denied"
+        case .localNetwork: "Blocked"
+        case .internet: "Reachable"
+        }
+    }
+}
+
 /// What the menu bar shows: state, values and actions, as words and numbers.
 /// The views draw this and nothing else.
 public struct MenuModel: Sendable, Equatable {
     public enum Word: String, Sendable {
         case idle = "Idle", running = "Running", paused = "Paused", checking = "Checking", blocked = "Blocked"
+        case pending = "Pending Configuration"
     }
 
     public enum Glyph: Sendable, Equatable {
@@ -81,14 +140,19 @@ public struct MenuModel: Sendable, Equatable {
     /// `running` is false while the check has not passed: no scheduler runs.
     /// Until a check has failed, that reads Checking, not Blocked. A VM in
     /// `used` shows its use over what it was given, bounded by that.
+    /// `configured` is false while no scheduler could offer a job.
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
-        startsAtLogin: Bool, loginWord: String? = nil, used: [UUID: Used] = [:], now: Date
+        configured: Bool = true, startsAtLogin: Bool, loginWord: String? = nil, used: [UUID: Used] = [:], now: Date
     ) {
         let blocked = !running && check == .failed
         let checking = !running && !blocked
         word =
-            blocked ? .blocked : checking ? .checking : state.paused ? .paused : state.vms.isEmpty ? .idle : .running
+            blocked
+            ? .blocked
+            : checking
+                ? .checking
+                : state.paused ? .paused : !state.vms.isEmpty ? .running : configured ? .idle : .pending
         glyph = blocked ? .blocked : state.vms.isEmpty || checking ? .flap : .cat(state.vms.count)
         vms = state.vms.map { vm in
             let u = used[vm.id]

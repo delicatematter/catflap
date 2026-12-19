@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import os
 import Testing
@@ -6,6 +7,9 @@ import Security
 @testable import CatflapCore
 @testable import CatflapHost
 @testable import CatflapShared
+import CatflapMenu
+
+let fakeToken = "ghp_" + String(repeating: "Fake0", count: 8)
 
 /// A token store in memory: no test touches the keychain.
 final class MemoryToken: TokenStore, @unchecked Sendable {
@@ -107,7 +111,7 @@ final class Checks: @unchecked Sendable {
         try file.save(
             Settings(
                 image: "alpine:3", command: ["true"], cpus: 3, memoryGiB: 5, diskGiB: 1, maxVMs: maxVMs,
-                schedulers: [SchedulerSettings(kind: "github", options: ["url": "https://github.com/example", "name": "cats"])]))
+                schedulers: [SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"])]))
         let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor
         bar = MenuBar(
             .init(
@@ -155,6 +159,7 @@ extension VMSuites {
     @MainActor @Suite struct MenuBarTests {
         @Test func theMenuShowsIdleRunningVMsTheirTotalsAndRecentJobs() async throws {
             let b = try Bar()
+            try b.token.set(Data(fakeToken.utf8))
             b.checks.add(.fake(passing: true))
             b.bar.start()
             try await until { b.made.count == 1 && b.scheduler.asked == 1 }
@@ -396,10 +401,11 @@ extension VMSuites {
             b.checks.add(.fake(passing: true))
             b.bar.start()
             try await until { b.made.count == 1 }
-            let fake = "ghp_" + String(repeating: "Fake0", count: 8)
+            let fake = fakeToken
             #expect(!b.bar.tokenIsSet)
-            #expect(throws: CatflapError.self) { try b.bar.setToken(Data("not a token\n".utf8)) }
-            try b.bar.setToken(Data("\(fake)\n".utf8))
+            var form = SettingsForm(b.bar.settings)
+            form.token.text = "\(fake)\n"
+            try await b.bar.save(form)
             #expect(b.bar.tokenIsSet && b.token.stored == fake)
             try await until { b.made.count == 2 }
             try await b.bar.save(SettingsForm(b.bar.settings))
@@ -412,9 +418,298 @@ extension VMSuites {
             #expect(!b.noted.joined().contains(fake))
             #expect(!b.bar.logs.entries.flatMap(\.lines).joined().contains(fake))
             #expect(!"\(SettingsForm(b.bar.settings))".contains(fake))
-            try b.bar.removeToken()
-            #expect(!b.bar.tokenIsSet)
             await b.shutDown()
+        }
+
+        @Test func saveWithATypedTokenStoresItAndTheRowReadsSet() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.token.text = fakeToken
+            try await b.bar.save(form)
+            #expect(b.token.stored == fakeToken && b.bar.tokenIsSet)
+            await b.shutDown()
+        }
+
+        @Test func aStoredTokenShowsTheStandInWhichFocusClearsAndBlurRestores() async throws {
+            let b = try Bar()
+            try b.token.set(Data(fakeToken.utf8))
+            var form = b.bar.form()
+            #expect(form.token.text == TokenField.standIn && !form.token.text.contains(fakeToken))
+            #expect(!b.bar.canSave(form), "the stand-in alone is no change")
+            form.token.focus()
+            #expect(form.token.text == "")
+            form.token.blur()
+            #expect(form.token.text == TokenField.standIn)
+            #expect(!b.bar.canSave(form))
+            await b.shutDown()
+        }
+
+        @Test func aTypedTokenSavesAndTheRowShowsTheStandInAgain() async throws {
+            let b = try Bar()
+            var form = b.bar.form()
+            #expect(form.token.text == "", "no token stored: an empty field")
+            form.token.focus()
+            form.token.text = fakeToken
+            form.token.blur()
+            #expect(b.bar.canSave(form))
+            try await b.bar.save(form)
+            #expect(b.token.stored == fakeToken)
+            #expect(b.bar.form().token.text == TokenField.standIn)
+            await b.shutDown()
+        }
+
+        @Test func saveWithAnEmptyTokenFieldKeepsTheStoredToken() async throws {
+            let b = try Bar()
+            try b.token.set(Data(fakeToken.utf8))
+            var form = SettingsForm(b.bar.settings)
+            form.cpus = 2
+            try await b.bar.save(form)
+            #expect(b.token.stored == fakeToken)
+            #expect(try b.file.load().cpus == 2)
+            await b.shutDown()
+        }
+
+        @Test func aValueThatIsNotATokenStoresNothingAndNamesTheProblem() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.cpus = 2
+            form.token.text = "not a token"
+            let error = await #expect(throws: NotAToken.self) { try await b.bar.save(form) }
+            #expect(error.map { "\($0)" } == "Not a token")
+            #expect(b.token.stored == nil)
+            #expect(try b.file.load().cpus == 3, "the settings are not saved either")
+            await b.shutDown()
+        }
+
+        @Test func anEmptyGitHubRowIsNotSaved() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.github.append(.init())
+            form.github.append(.init(organization: " ", name: ""))
+            try await b.bar.save(form)
+            #expect(try b.file.load().schedulers.map(\.options["name"]) == ["cats"])
+            await b.shutDown()
+        }
+
+        @Test func aWindowWithNoEntryShowsOneEmptyRow() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.github.removeAll()
+            try await b.bar.save(form)
+            #expect(try b.file.load().schedulers.isEmpty)
+            #expect(SettingsForm(b.bar.settings).github.map { [$0.organization, $0.name] } == [["", "catflap"]])
+            await b.shutDown()
+        }
+
+        @Test func noEntryOrNoTokenReadsPendingConfigurationUntilBothAreSaved() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            #expect(b.model().word == .pending, "an entry but no token")
+            #expect(b.model().word.rawValue == "Pending Configuration" && b.model().glyph == .flap)
+
+            var form = SettingsForm(b.bar.settings)
+            form.token.text = fakeToken
+            try await b.bar.save(form)
+            #expect(b.model().word == .idle, "entry and token, without a restart")
+
+            form = SettingsForm(b.bar.settings)
+            form.github.removeAll()
+            try await b.bar.save(form)
+            #expect(b.model().word == .pending, "no entry")
+
+            b.bar.setPaused(true)
+            try await until { b.model().word == .paused }
+            await b.shutDown()
+        }
+
+        @Test func aFailedCheckWithNothingSetUpReadsBlocked() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: false))
+            b.bar.start()
+            try await until { b.model().check == .failed }
+            #expect(b.model().word == .blocked && b.model().glyph == .blocked)
+            await b.shutDown()
+        }
+
+        @Test func settingsShowCheckingUntilTheFirstCheckEndsThenEveryCategoryPassed() async throws {
+            let b = try Bar()
+            b.bar.start()
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(b.bar.isolation == Isolation(rows: [], checking: true), "no result yet: Checking")
+
+            b.checks.add(.fake(passing: true))
+            try await until { b.model().check == .passed }
+            #expect(
+                b.bar.isolation
+                    == Isolation(
+                        rows: [
+                            .init(
+                                name: "Mac", value: "Isolated", ok: true,
+                                sub: [
+                                    .init(name: "Sandbox", value: "Enforced", ok: true),
+                                    .init(name: "Mounts", value: "None", ok: true),
+                                    .init(name: "Devices", value: "None", ok: true),
+                                    .init(name: "Network", value: "Denied", ok: true),
+                                    .init(name: "Leftovers", value: "None", ok: true),
+                                ]),
+                            .init(name: "Local network", value: "Blocked", ok: true),
+                            .init(name: "Internet", value: "Reachable", ok: true),
+                        ], checking: false))
+            await b.shutDown()
+        }
+
+        @Test func aFailedLeftoverTurnsOnlyLeftoversAndMacRed() async throws {
+            let b = try Bar()
+            var report = CheckReport.fake(passing: true)
+            report.leftovers = ["catflap-1234"]
+            b.checks.add(report)
+            b.bar.start()
+            try await until { b.model().check == .failed }
+            #expect(b.bar.isolation.rows.map(\.ok) == [false, true, true])
+            #expect(b.bar.isolation.rows[0].sub.filter { !$0.ok }.map(\.name) == ["Leftovers"])
+            #expect(b.bar.isolation.rows[0].sub.last?.value == "leftover catflap-1234")
+            await b.shutDown()
+        }
+
+        @Test func aFailedCategoryCarriesTheReasonAndMacReadsFailed() async throws {
+            let b = try Bar()
+            var report = CheckReport.fake(passing: true)
+            report.leftovers = ["catflap-1234"]
+            b.checks.add(report)
+            b.bar.start()
+            try await until { b.model().check == .failed }
+            let mac = b.bar.isolation.rows[0]
+            #expect(mac.name == "Mac" && mac.value == "Failed" && !mac.ok)
+            #expect(mac.sub.first { !$0.ok }?.value == "leftover catflap-1234")
+            await b.shutDown()
+        }
+
+        @Test func aFailedLocalProbeTurnsOnlyLocalNetworkRedAndNamesIt() async throws {
+            let b = try Bar()
+            var report = CheckReport.fake(passing: true)
+            report.probes.append(.init(kind: .local, target: "gateway:53", result: "open"))
+            b.checks.add(report)
+            b.bar.start()
+            try await until { b.model().check == .failed }
+            #expect(b.bar.isolation.rows.map(\.ok) == [true, false, true])
+            #expect(b.bar.isolation.rows[0].sub.allSatisfy { $0.ok })
+            #expect(b.bar.isolation.rows[1].value == "local gateway:53 open")
+            await b.shutDown()
+        }
+
+        @Test func theSettingsWindowOpensAtOneWidthAsTallAsItsContent() async throws {
+            let b = try Bar()
+            let window = Windows().settings(b.bar)
+            let content = try #require(window.contentView)
+            #expect(content.frame.width == 480)
+            #expect(abs(content.frame.height - content.fittingSize.height) < 1, "the window rounds to whole points")
+            #expect(content.frame.height <= 760, "past that the form scrolls")
+            #expect(!window.styleMask.contains(.resizable))
+            #expect(window.level == .floating, "above other windows until closed")
+            window.close()
+            await b.shutDown()
+        }
+
+        @Test func anUntouchedWindowCannotSaveAndItsSaveChangesNothing() async throws {
+            let b = try Bar()
+            let form = SettingsForm(b.bar.settings)
+            #expect(!b.bar.canSave(form))
+            let before = try b.file.load()
+            try await b.bar.save(form)
+            #expect(try b.file.load() == before, "a save of an untouched window returns and changes nothing")
+            await b.shutDown()
+        }
+
+        @Test func aChangedCapCanSaveAndAfterSavingCannot() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.cpus = 2
+            form.github[0].organization = " example "
+            #expect(b.bar.canSave(form))
+            try await b.bar.save(form)
+            #expect(!b.bar.canSave(form))
+            form.cpus = 0
+            #expect(!b.bar.canSave(form), "a cap out of its range")
+            await b.shutDown()
+        }
+
+        @Test func anEntryWithAnAddressAndNoNameCannotSave() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.github.append(.init(organization: "other", name: " "))
+            #expect(!b.bar.canSave(form))
+            form.github[1].name = "dogs"
+            #expect(b.bar.canSave(form))
+            await b.shutDown()
+        }
+
+        @Test func aTypedTokenAloneCanSave() async throws {
+            let b = try Bar()
+            var form = SettingsForm(b.bar.settings)
+            form.token.text = fakeToken
+            #expect(b.bar.canSave(form))
+            await b.shutDown()
+        }
+
+        @Test func aSaveInFlightCannotSaveAndAFailedOneCanAndNamesTheProblem() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            var form = SettingsForm(b.bar.settings)
+            form.cpus = 2
+            let save = Task { try await b.bar.save(form) }
+            await Task.yield()
+            var other = form
+            other.cpus = 1
+            #expect(!b.bar.canSave(other), "while the save runs")
+            try await save.value
+            #expect(b.bar.canSave(other))
+
+            form = SettingsForm(b.bar.settings)
+            form.token.text = "not a token"
+            await #expect(throws: NotAToken.self) { try await b.bar.save(form) }
+            #expect(b.bar.canSave(form))
+            await b.shutDown()
+        }
+
+        @Test func aSaveThatWorkedClosesTheWindowAndAFailedOneDoesNot() async throws {
+            let b = try Bar()
+            var closes = 0
+            b.bar.closeSettings = { closes += 1 }
+            var form = SettingsForm(b.bar.settings)
+            form.token.text = "not a token"
+            await #expect(throws: NotAToken.self) { try await b.bar.save(form) }
+            form.token.text = ""
+            form.cpus = 0
+            await #expect(throws: CatflapError.self) { try await b.bar.save(form) }
+            #expect(closes == 0, "a failed save keeps the window open with its problem")
+            form.cpus = 2
+            try await b.bar.save(form)
+            #expect(closes == 1)
+            await b.shutDown()
+        }
+
+        @Test func theSettingsWindowClosesWhenASaveWorks() async throws {
+            let b = try Bar()
+            let window = Windows().settings(b.bar)
+            var form = b.bar.form()
+            form.cpus = 2
+            try await b.bar.save(form)
+            #expect(window.contentViewController == nil, "a closed window drops its view")
+            await b.shutDown()
+        }
+
+        @Test func theMainMenuCarriesTheStandardEditKeys() {
+            installMainMenu(NSApplication.shared)
+            let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
+            for (key, action) in [("v", "paste:"), ("c", "copy:"), ("x", "cut:"), ("a", "selectAll:"), ("z", "undo:")] {
+                #expect(
+                    items.contains { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == .command && $0.action.map(NSStringFromSelector) == action },
+                    "Cmd+\(key) sends \(action)")
+            }
         }
 
         @Test func startAtLoginIsOffUntilTurnedOn() async throws {
@@ -654,17 +949,6 @@ extension VMSuites {
         #expect(m.checkLines.first?.count == 80)
     }
 
-    @Test func ofCopiesStartedTogetherTheFirstOrLowerPidStays() {
-        let t = Date(timeIntervalSince1970: 1_800_000_000)
-        func stays(_ pid: Int32, _ at: Date, _ others: [(Int32, Date)]) -> Bool {
-            staysAsTheOneCopy((pid, at), others: others.map { (pid: $0.0, launched: $0.1) })
-        }
-        let alone = stays(500, t, []), lower = stays(500, t, [(501, t)]), higher = stays(501, t, [(500, t)])
-        let newer = stays(100, t, [(900, t - 60)]), older = stays(900, t - 60, [(100, t)])
-        #expect(alone && lower && !higher)
-        #expect(!newer && older, "the copy that launched first stays, whatever its pid")
-    }
-
     @Test func onlyAPersonsQuitWaitsForTheVMs() {
         #expect(quitWaits(reason: nil), "menu, Command-Q, osascript, the install script")
         for code in ["logo", "rlgo", "rrst", "rest", "rsdn", "shut"] {
@@ -778,7 +1062,7 @@ extension VMSuites {
         memoryGiB: 12, diskGiB: 40, maxVMs: 2, jobLimit: .seconds(45 * 60), startLimit: .seconds(4 * 60),
         schedulers: [
             SchedulerSettings(kind: "other", options: ["k": "v"]),
-            SchedulerSettings(kind: "github", options: ["url": "https://github.com/example/repo", "name": "cats"]),
+            SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"]),
         ])
 
     @Test func settingsRoundTripThroughTheirJSONAndTheFile() throws {
@@ -793,15 +1077,15 @@ extension VMSuites {
 
     @Test func theFormChangesOnlyTheSchedulersAndCaps() throws {
         var form = SettingsForm(settings)
-        #expect(form.github.map(\.url) == ["https://github.com/example/repo"])
+        #expect(form.github.map(\.organization) == ["example"])
         #expect(try form.settings(over: settings) == settings)
-        form.github.append(.init(url: " https://github.com/example ", name: "dogs"))
+        form.github.append(.init(organization: " other ", name: "dogs"))
         form.maxVMs = 4
         let saved = try form.settings(over: settings)
         #expect(saved.image == settings.image && saved.setup == settings.setup && saved.command == settings.command)
         #expect(saved.maxVMs == 4)
         #expect(saved.schedulers.map(\.kind) == ["other", "github", "github"])
-        #expect(saved.schedulers.last?.options == ["url": "https://github.com/example", "name": "dogs"])
+        #expect(saved.schedulers.last?.options == ["organization": "other", "name": "dogs"])
     }
 
     @Test func theFormRefusesWhatServeWouldRefuse() {
@@ -809,8 +1093,52 @@ extension VMSuites {
         form.cpus = 0
         #expect(throws: CatflapError.self) { try form.settings(over: settings) }
         form = SettingsForm(settings)
-        form.github[0].url = "http://example.com"
+        form.github[0].organization = "http://example.com"
         #expect(throws: CatflapError.self) { try form.settings(over: settings) }
+    }
+
+    @Test func onlyAnOrganizationsNameCanBeSaved() {
+        for bad in ["acme/app", "acme.io", "https://github.com/acme", "-acme", "acme-", "ac--me", String(repeating: "a", count: 40)] {
+            var form = SettingsForm(settings)
+            form.github[0].organization = bad
+            #expect(!form.isComplete, "\(bad)")
+        }
+        var form = SettingsForm(settings)
+        form.github[0].organization = "acme-co"
+        #expect(form.isComplete)
+    }
+
+    @Test func plusAddsAnEntryAtTheEndWithTheDefault() {
+        var form = SettingsForm(settings)
+        form.github.append(.init(organization: "last", name: "x"))
+        let new = form.add()
+        #expect(form.github.last?.id == new)
+        #expect(form.github.last?.organization == "" && form.github.last?.name == "catflap")
+        #expect(form.github.map(\.organization).dropLast() == ["example", "last"])
+    }
+
+    @Test func minusIsOffWithOneEntryAndTheWindowKeepsIt() {
+        var form = SettingsForm(settings)
+        #expect(form.github.count == 1 && !form.canRemove)
+        form.removeLast()
+        #expect(form.github.count == 1, "the window always shows at least one row")
+    }
+
+    @Test func minusRemovesTheLastEntry() {
+        var form = SettingsForm(settings)
+        form.github.append(.init(organization: "other", name: "dogs"))
+        #expect(form.canRemove)
+        form.removeLast()
+        #expect(form.github.map(\.organization) == ["example"])
+        #expect(!form.canRemove)
+    }
+
+    @Test func aNewEntryRunsOnCatflapAndAnEntryWithOnlyThatIsNotSaved() throws {
+        var form = SettingsForm(settings)
+        form.github.append(.init())
+        #expect(form.github.last?.name == "catflap")
+        #expect(!form.differs(from: settings), "only the default does not enable Save")
+        #expect(try form.settings(over: settings) == settings)
     }
 }
 
@@ -841,5 +1169,44 @@ extension VMSuites {
         try store.set(Data(second.utf8))
         #expect(try store.token() == second)
         #expect(created() == made, "updated in place, not deleted and added")
+    }
+}
+
+@Suite struct RunLockTests {
+    let url = FileManager.default.temporaryDirectory.appending(path: "catflap-lock-\(UUID())/running.lock")
+
+    @Test func aSecondHolderIsRefusedWhileTheFirstLivesAndGetsItAfter() throws {
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        var first = try RunLock.take(url)
+        #expect(first != nil)
+        #expect(try RunLock.take(url) == nil)
+        first = nil
+        // Another test forking a child holds a copy of the descriptor until the
+        // child's exec closes it, so the lock may come free a moment later.
+        var next: RunLock?
+        for _ in 0..<50 where next == nil {
+            next = try RunLock.take(url)
+            if next == nil { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        #expect(next != nil)
+    }
+
+    @Test func aKilledHolderLeavesNothingStale() throws {
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        holder.arguments = [
+            "-e", #"use Fcntl ":flock"; open(F, ">>", $ARGV[0]) or die; flock(F, LOCK_EX) or die; $| = 1; print "held\n"; sleep 60"#,
+            url.path,
+        ]
+        let out = Pipe()
+        holder.standardOutput = out
+        try holder.run()
+        #expect(out.fileHandleForReading.availableData == Data("held\n".utf8))
+        #expect(try RunLock.take(url) == nil, "another process holds it")
+        kill(holder.processIdentifier, SIGKILL)
+        holder.waitUntilExit()
+        #expect(try RunLock.take(url) != nil)
     }
 }

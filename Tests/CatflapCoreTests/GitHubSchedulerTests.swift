@@ -208,12 +208,63 @@ extension VMSuites {
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAvailable", 1)])
             try await waitFor { g.jobBoots.count == 1 }
-            g.github.push([
-                g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 77),
-            ])
+            g.github.push([g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 1), g.github.job("JobAvailable", 1)])
             try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 1, "a repeated assignment and one we did not acquire start nothing")
+            #expect(g.jobBoots.count == 1, "a repeated assignment starts nothing")
             #expect(g.github.runnerNames.count == 1)
+            await g.shutDown()
+        }
+
+        @Test func anAcquiredJobGetsItsVMWithNoJobAssignedMessage() async throws {
+            let g = try GitHubServed()
+            g.github.assignedMessages = false
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 41)])
+            try await waitFor { g.jobBoots.count == 1 }
+            #expect(await g.state().vms.first?.label == "acme/app: build")
+            await g.shutDown()
+        }
+
+        @Test func aJobGitHubAssignedByItselfGetsItsVM() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 77, repo: "acme/web", name: "test")])
+            try await waitFor { g.jobBoots.count == 1 }
+            #expect(await g.state().vms.first?.label == "acme/web: test")
+            #expect(g.github.count("POST", "/acquirejobs") == 0)
+            await g.shutDown()
+        }
+
+        @Test func aJobGitHubTookBackAndAssignedAgainGetsANewVM() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 5)])
+            try await waitFor { g.jobBoots.count == 1 }
+            // No runner took it in time: GitHub cancels the assignment and assigns it again.
+            var cancelled = g.github.job("JobCompleted", 5)
+            cancelled["result"] = "canceled"
+            g.github.push([cancelled, g.github.job("JobAssigned", 5)])
+            try await waitFor { g.jobBoots.count == 2 }
+            try await Task.sleep(for: .milliseconds(300))
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.ending == .stopped, "the first VM's job was taken back")
+            await g.shutDown()
+        }
+
+        @Test func theLogSaysWhatEachBatchHeldAndWhyAJobWaits() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            g.github.sessionStatistics = ["totalAvailableJobs": 1, "totalAssignedJobs": 0]
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1), g.github.job("JobAvailable", 2)])
+            try await waitFor { g.jobBoots.count == 1 }
+            try await g.waitForPolls(2)
+            let lines = g.logged.lines
+            #expect(lines.contains("github: 1 job available at start, 0 assigned"))
+            #expect(lines.contains("github: 2 messages: JobAvailable 1, JobAvailable 2"))
+            #expect(lines.contains("github: 1 message: JobAssigned 1"))
+            #expect(lines.contains("github: job 1 acquired"))
+            #expect(lines.filter { $0 == "github: job 2 waits: no VM slot" }.count == 1, "\(lines)")
             await g.shutDown()
         }
 
@@ -397,16 +448,16 @@ extension VMSuites {
 }
 
 @Suite struct GitHubSettingsTests {
-    @Test func onlyAnOrganizationOrRepositoryOnGitHubAndAPlainNameAreTaken() throws {
-        let org = try GitHubTarget(options: ["url": "https://github.com/acme", "name": "mac"])
+    @Test func onlyAnOrganizationsNameAndAPlainNameAreTaken() throws {
+        let org = try GitHubTarget(options: ["organization": "acme", "name": "mac"])
         #expect(org.registrationTokenPath == "orgs/acme/actions/runners/registration-token")
-        let repo = try GitHubTarget(options: ["url": "https://github.com/acme/app", "name": "mac"])
-        #expect(repo.registrationTokenPath == "repos/acme/app/actions/runners/registration-token")
+        #expect(org.url == "https://github.com/acme")
         for bad in [
-            ["url": "http://github.com/acme", "name": "mac"], ["url": "https://evil.example/acme", "name": "mac"],
-            ["url": "https://github.com/acme/app/x", "name": "mac"], ["url": "https://github.com/../x", "name": "mac"],
-            ["url": "https://github.com/acme", "name": "a b"], ["url": "https://github.com/acme", "name": "-x"],
-            ["url": "https://github.com/acme"], ["url": "https://github.com/acme", "name": "mac", "token": "x"],
+            ["organization": "https://github.com/acme", "name": "mac"], ["organization": "acme/app", "name": "mac"],
+            ["organization": "../x", "name": "mac"], ["organization": "acme.io", "name": "mac"],
+            ["organization": "acme", "name": "a b"], ["organization": "acme", "name": "-x"],
+            ["organization": "acme"], ["organization": "acme", "name": "mac", "token": "x"],
+            ["url": "https://github.com/acme", "name": "mac"],
         ] {
             #expect(throws: CatflapError.self, "\(bad)") { try GitHubTarget(options: bad) }
         }

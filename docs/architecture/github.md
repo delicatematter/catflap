@@ -11,7 +11,7 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 
 | # | Call | For | Token | Written down |
 |---|---|---|---|---|
-| 1 | `POST api/orgs/{org}/actions/runners/registration-token`, or `.../repos/{owner}/{repo}/...` | A registration token | the owner's | REST docs; `client.go:907`, path `client.go:1078` |
+| 1 | `POST api/orgs/{org}/actions/runners/registration-token` | A registration token | the owner's | REST docs; `client.go:907`, path `client.go:1078` |
 | 2 | `POST api/actions/runner-registration`, `{url, runner_event: register}` | The AS address and an admin token. Retried on 401 and 403 | `RemoteAuth` registration token | source only, `client.go:1008` |
 | 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=1&name=N` | Find the scale set | admin | source only, `client.go:431` |
 | 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, label = name, runner updates off | admin | source only, `client.go:585` |
@@ -32,10 +32,11 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Given up:** if GitHub changes a path, a field or the version string, the scheduler logs the failing step with its HTTP status and retries with backoff. No job runs until the code follows. The VM, relay and check do not use these calls.
 
 ### A job is acquired only for a free slot
-**Chose:** an available job is acquired only while the dispatcher waits for an offer and no acquired job is on its way. Its assignment gets a fresh runner name and one one-job config: one offer per acquired job. `JobStarted` for our runner name and its assigned job tells the core it started. `JobCompleted` tells it the job is over; a VM still running 30 s later is stopped. Jobs seen with no free slot are remembered, at most 100.
-**Over:** the client's way: boot as many runners as the statistics say are assigned.
-**Because:** nothing GitHub sends may start a VM or raise the cap ([invariant 5](../../INVARIANTS.md)). The capacity header sends the settings' cap, as advice to GitHub. Decided while building.
-**Revisit if:** a job assigned to us before a restart waits: the new process did not acquire it, so it gets no VM until GitHub requeues it.
+**Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job assigned to the scale set gets a fresh runner name and one one-job config: one offer per job. A job counts as assigned when the acquire answer names it or a `JobAssigned` message names it, whoever acquired it. A second assignment of a job that has a live runner adds nothing. `JobStarted` for our runner name and its job tells the core it started. `JobCompleted` tells it the job is over; a VM still running 30 s later is stopped. A `JobCompleted` with no runner name means GitHub took the assignment back, so that job's runner is stopped too, and the next `JobAssigned` gets a new one. Jobs seen with no free slot are remembered, at most 100.
+**Over:** the client's way: boot as many runners as `statistics.totalAssignedJobs` says. And over the first build, which started a VM only on a `JobAssigned` for a job it had acquired.
+**Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. GitHub's client never reads `JobAssigned`, and its README says to scale on the statistics, so waiting for that message could leave an acquired job with no runner. The first real job stayed queued that way, with no log line to say why. The capacity header sends the settings' cap, as advice to GitHub.
+**Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
+**Revisit if:** a real run logs assigned jobs at start that never get a `JobAssigned`: then the statistics must start runners with no job id.
 
 ### GitHub is not trusted
 **Chose:** every answer is cut off at 1 MiB before it is parsed; the largest known one is 50 job messages. Each call has a deadline. Redirects are refused; only HTTPS is called. Strings from GitHub are data: labels are cleaned, the session id must be a UUID, the config must be base64 of at most 64 KB. An unknown message type is acknowledged and ignored; a malformed one is logged without its body. Log lines name the step and status, never a URL, token or body.
@@ -58,7 +59,7 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Because:** jobs queue while Catflap is off. It holds no runner and no VM. Decided while building; the coordinator agreed.
 
 ### One personal access token, in the login keychain
-**Chose:** one fine-grained token, entered with `catflap credential set github` from stdin, never argv, the environment or a file. Kept as a generic password in the login keychain under `com.delicatematter.catflap`. It goes only to call 1; a VM gets only its one-job config. For an organization: made for the organization, "Self-hosted runners: Read and write", no repository. For one repository: that repository only, "Administration: Read and write". GitHub's fine-grained permission list gives exactly these for call 1.
+**Chose:** one fine-grained token, entered with `catflap credential set github` from stdin, never argv, the environment or a file. Kept as a generic password in the login keychain under `com.delicatematter.catflap`. It goes only to call 1; a VM gets only its one-job config. Made for the organization, "Self-hosted runners: Read and write", no repository. GitHub's fine-grained permission list gives exactly this for call 1. A scale set is for an organization only: the settings take its name, and the address is built from it.
 **Over:** a GitHub App: a client ID, an installation id, a private key and one more call. Not built.
 **Measured:** in the App Sandbox, an ad hoc signed app adds, reads and deletes its own login keychain item with no prompt. The data protection keychain refuses it (`errSecMissingEntitlement`): it needs a keychain access group, which needs a provisioning profile. An ad hoc signature is the binary's hash, so each new build is a new app to the keychain: expected, not tried, is one "Always Allow" prompt after an update.
 **Not confirmed without a live call:** that call 2 and the Actions service accept a token with only these permissions.

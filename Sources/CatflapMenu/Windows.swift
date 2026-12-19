@@ -2,100 +2,207 @@ import AppKit
 import CatflapCore
 import SwiftUI
 
-/// The schedulers, the caps and the token. Saving restarts the schedulers;
-/// running VMs go on.
+/// The schedulers, the caps and the token. Save saves all of it and restarts
+/// the schedulers if they or the token changed; running VMs go on.
 struct SettingsView: View {
     var save: (SettingsForm) async throws -> Void
-    var setToken: (Data) throws -> Void
-    var removeToken: () throws -> Void
-    var tokenIsSet: () -> Bool
+    var canSave: (SettingsForm) -> Bool
+    var isolation: () -> Isolation
 
     @State var form: SettingsForm
     @State var problem: String?
-    @State private var token = ""
-    @State private var tokenSet = false
+    @State private var notAToken = false
+    /// Set at the press, before the model's save starts, so a second press cannot start a second save.
+    @State private var saving = false
+    @State private var shownIsolation = Isolation(rows: [], checking: true)
+    @FocusState private var focus: Field?
+
+    enum Field: Hashable {
+        case organization(UUID)
+        case token
+    }
 
     var body: some View {
-        Form {
-            Section("GitHub") {
-                ForEach($form.github) { $g in
-                    HStack {
-                        TextField("Address", text: $g.url, prompt: Text(verbatim: "https://github.com/OWNER/REPO"))
-                        TextField("Name", text: $g.name, prompt: Text("runs-on label")).frame(width: 140)
-                        Button {
-                            form.github.removeAll { $0.id == g.id }
-                        } label: {
-                            Image(systemName: "minus.circle")
+        VStack(spacing: 0) {
+            Form {
+                Section("GitHub") {
+                    // One grid, so the Org and Token labels share a column and their fields start at one x.
+                    Grid(alignment: .leading) {
+                        ForEach($form.github) { $g in
+                            GridRow {
+                                Text("Org")
+                                EntryFields {
+                                    TextField("Org", text: $g.organization)
+                                        .focused($focus, equals: .organization(g.id))
+                                    Text("Runner")
+                                    TextField("Runner", text: $g.name)
+                                }
+                            }
                         }
-                        .buttonStyle(.borderless)
+                        GridRow {
+                            Text("Token")
+                            HStack {
+                                SecureField("Token", text: $form.token.text, prompt: Text("Paste token"))
+                                    .focused($focus, equals: .token)
+                                if notAToken { Text("Not a token").fixedSize() }
+                                ControlGroup {
+                                    Button("Remove", systemImage: "minus") { form.removeLast() }
+                                        .disabled(!form.canRemove)
+                                    Button("Add", systemImage: "plus") { focus = .organization(form.add()) }
+                                }
+                                .labelStyle(.iconOnly)
+                                .fixedSize()
+                            }
+                        }
                     }
                     .labelsHidden()
                 }
-                Button("Add GitHub") { form.github.append(.init()) }
-                LabeledContent("Token") {
+                Section("Caps") {
+                    halves {
+                        Grid(alignment: .leading) {
+                            cap("CPUs per VM", $form.cpus, nil)
+                            cap("Memory per VM", $form.memoryGiB, "GB")
+                            cap("Disk per VM", $form.diskGiB, "GB")
+                        }
+                    } right: {
+                        Grid(alignment: .leading) {
+                            cap("VMs at once", $form.maxVMs, nil)
+                            cap("Job timeout", $form.jobLimitMinutes, "min")
+                            cap("Start timeout", $form.startLimitMinutes, "min")
+                        }
+                    }
+                }
+                Section {
+                    if shownIsolation.rows.isEmpty {
+                        Text("Checking")
+                    } else {
+                        let right = shownIsolation.rows.dropFirst()
+                        halves {
+                            Grid(alignment: .leading) {
+                                ForEach(shownIsolation.rows.prefix(1), id: \.name) { line($0, indent: false) }
+                                ForEach(shownIsolation.rows.first?.sub ?? [], id: \.name) { line($0, indent: true) }
+                            }
+                        } right: {
+                            // A check that could not run has only Mac, and its line takes the full width.
+                            if !right.isEmpty {
+                                Grid(alignment: .leading) {
+                                    ForEach(right, id: \.name) { line($0, indent: false) }
+                                }
+                            }
+                        }
+                    }
+                } header: {
                     HStack {
-                        Text(tokenSet ? "Set" : "Not set").foregroundStyle(.secondary)
-                        if tokenSet {
-                            Button("Remove") { run { try removeToken() } }
-                        }
+                        Text("Isolation")
+                        if shownIsolation.checking { ProgressView().controlSize(.small) }
                     }
                 }
-                HStack {
-                    SecureField("New token", text: $token)
-                    Button(tokenSet ? "Replace" : "Add") {
-                        // A typo keeps the field and the stored token.
-                        guard (try? readGitHubToken(Data(token.utf8))) != nil else {
-                            problem = "Not a token"
-                            return
-                        }
-                        run { try setToken(Data(token.utf8)) }
-                        if problem == nil { token = "" }
-                    }
-                    .disabled(token.isEmpty)
-                }
             }
-            Section("Caps") {
-                number("CPUs per VM", $form.cpus)
-                number("Memory per VM, GB", $form.memoryGiB)
-                number("Disk per VM, GB", $form.diskGiB)
-                number("VMs at once", $form.maxVMs)
-                number("Job limit, minutes", $form.jobLimitMinutes)
-                number("Start limit, minutes", $form.startLimitMinutes)
-            }
+            .formStyle(.grouped)
+            .textFieldStyle(.roundedBorder)
             HStack {
-                if let problem { Text(problem).foregroundStyle(.red).lineLimit(2) }
+                if let problem { Text(problem) }
                 Spacer()
                 Button("Save") {
-                    let form = form
+                    let typed = form
+                    saving = true
                     Task {
+                        defer { saving = false }
                         do {
-                            try await save(form)
-                            problem = nil
+                            // The window closes on a save that worked; a reopened one reads what is saved.
+                            try await save(typed)
+                        } catch is NotAToken {
+                            notAToken = true
+                            focus = .token
                         } catch {
+                            notAToken = false
                             problem = "\(error)"
                         }
                     }
-                }.keyboardShortcut(.defaultAction)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(saving || !canSave(form))
             }
+            // In line with the grouped boxes, which the system insets 20 points.
+            .padding([.horizontal, .bottom], 20)
         }
-        .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize()
-        .onAppear { tokenSet = tokenIsSet() }
+        // A hand-hosted form gets no width from the system. Past 760 points
+        // the form scrolls, so the window fits a small screen.
+        .frame(width: 480)
+        .frame(maxHeight: 760)
+        .onChange(of: focus) {
+            if focus == .token { form.token.focus() } else { form.token.blur() }
+        }
+        .onAppear {
+            shownIsolation = isolation()
+            focus = form.github.first.map { .organization($0.id) }
+        }
+        // A check from the menu may end while the window is open.
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in shownIsolation = isolation() }
     }
 
-    private func number(_ title: String, _ value: Binding<Int>) -> some View {
-        TextField(title, value: value, format: .number.grouping(.never)).multilineTextAlignment(.trailing)
+    /// Two equal halves of the section's box, so Caps and Isolation share one middle line.
+    private func halves(@ViewBuilder _ left: () -> some View, @ViewBuilder right: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 20) {
+            left().frame(maxWidth: .infinity, alignment: .leading)
+            right().frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
-    private func run(_ body: () throws -> Void) {
-        do {
-            try body()
-            problem = nil
-        } catch {
-            problem = "\(error)"
+    /// Label, field, unit: three grid cells, so fields line up with or without a unit.
+    private func cap(_ title: String, _ value: Binding<Int>, _ unit: String?) -> some View {
+        GridRow {
+            Text(title)
+            TextField(title, value: value, format: .number.grouping(.never))
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .frame(width: 50)
+            Text(unit ?? "").foregroundStyle(.secondary)
         }
-        tokenSet = tokenIsSet()
+    }
+
+    /// Mark, name, word: the word takes what is left of its half, wraps onto
+    /// a second line, and is cut in the middle only past that.
+    private func line(_ row: Isolation.Row, indent: Bool) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Image(systemName: row.ok ? "checkmark.circle.fill" : "xmark.circle.fill").foregroundStyle(row.ok ? .green : .red)
+            Text(row.name).padding(.leading, indent ? 16 : 0).fixedSize()
+            Text(row.value).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Org field, Runner label, Runner field across the whole width: the two
+/// fields share what the label leaves, three fifths to Org.
+private struct EntryFields: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +) + gaps(subviews)
+        return CGSize(width: proposal.width ?? ideal, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let label = subviews[1].sizeThatFits(.unspecified).width
+        let free = max(0, bounds.width - label - gaps(subviews))
+        let widths = [free * 3 / 5, label, free * 2 / 5]
+        var x = bounds.minX
+        for (i, view) in subviews.enumerated() {
+            view.place(
+                at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: widths[i], height: bounds.height))
+            x += widths[i] + (i + 1 < subviews.count ? gap(subviews, i) : 0)
+        }
+    }
+
+    private func gap(_ subviews: Subviews, _ i: Int) -> CGFloat {
+        subviews[i].spacing.distance(to: subviews[i + 1].spacing, along: .horizontal)
+    }
+
+    private func gaps(_ subviews: Subviews) -> CGFloat {
+        subviews.indices.dropLast().map { gap(subviews, $0) }.reduce(0, +)
     }
 }
 
@@ -140,23 +247,59 @@ struct LogsView: View {
 
 /// One window per kind, made on first use and kept. Its view goes when it
 /// closes, so a typed token does not stay in memory.
-@MainActor final class Windows: NSObject, NSWindowDelegate {
+@MainActor public final class Windows: NSObject, NSWindowDelegate {
     private var all: [String: NSWindow] = [:]
 
-    func windowWillClose(_ notification: Notification) {
+    public override init() {}
+
+    public func windowWillClose(_ notification: Notification) {
         (notification.object as? NSWindow)?.contentViewController = nil
     }
 
-    func show<V: View>(_ title: String, _ view: V) {
+    /// Made or reused, with a fresh view, not shown. A window that is not
+    /// resizable takes its view's size.
+    func window<V: View>(_ title: String, _ view: V, resizable: Bool) -> NSWindow {
         let window = all[title] ?? NSWindow(
-            contentRect: .zero, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            contentRect: .zero, styleMask: resizable ? [.titled, .closable, .resizable] : [.titled, .closable],
+            backing: .buffered, defer: false)
         window.title = title
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentViewController = NSHostingController(rootView: view)
+        let host = NSHostingController(rootView: view)
+        if !resizable { host.sizingOptions = [.preferredContentSize] }
+        window.contentViewController = host
+        if !resizable { window.setContentSize(host.view.fittingSize) }
         all[title] = window
+        return window
+    }
+
+    func show<V: View>(_ title: String, _ view: V) { present(window(title, view, resizable: true)) }
+
+    /// The Settings window for `bar`, as the menu opens it.
+    public func settings<C>(_ bar: MenuBar<C>) -> NSWindow {
+        let window = window("Settings", SettingsView.of(bar), resizable: false)
+        window.level = .floating
+        bar.closeSettings = { [weak window] in window?.close() }
+        return window
+    }
+
+    public func showSettings<C>(_ bar: MenuBar<C>) { present(settings(bar)) }
+
+    private func present(_ window: NSWindow) {
         window.center()
-        NSApp.activate()
+        // Deprecated, but the cooperative `activate()` is refused to an
+        // accessory app while another app is frontmost; this still forces it.
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        // In front even if activation comes late.
+        window.orderFrontRegardless()
+    }
+}
+
+extension SettingsView {
+    static func of<C>(_ bar: MenuBar<C>) -> SettingsView {
+        SettingsView(
+            save: { try await bar.save($0) }, canSave: { bar.canSave($0) },
+            isolation: { bar.isolation }, form: bar.form(), problem: bar.settingsProblem)
     }
 }

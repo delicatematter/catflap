@@ -39,27 +39,32 @@ public struct CheckReport: Sendable {
     /// The check's failing lines as `catflap check` prints them: each failed
     /// probe's line, then each other reason.
     public var failingLines: [String] {
-        probes.filter { !$0.ok }.map(\.line) + failures.filter { !$0.hasPrefix("probe ") || $0.hasPrefix("probe VM") }
+        probes.filter { !$0.ok }.map(\.line) + otherFailures.map(\.line)
     }
 
     /// One line per reason the check fails.
     public var failures: [String] {
-        var out = probes.filter { !$0.ok }.map { "probe \($0.kind.rawValue) \($0.target) \($0.result)" }
-        if outcome != .exited(0) { out.append("probe VM: \(outcome)") }
-        if probes.filter({ $0.kind == .public }).count < 2 { out.append("fewer than two public probes") }
+        probes.filter { !$0.ok }.map { "probe \($0.kind.rawValue) \($0.target) \($0.result)" } + otherFailures.map(\.line)
+    }
+
+    /// The reasons that are not a probe's own line, each with its category.
+    var otherFailures: [(category: CheckCategory, line: String)] {
+        var out: [(category: CheckCategory, line: String)] = []
+        if outcome != .exited(0) { out.append((.sandbox, "probe VM: \(outcome)")) }
+        if probes.filter({ $0.kind == .public }).count < 2 { out.append((.internet, "fewer than two public probes")) }
         if probes.filter({ $0.kind == .guest }).map(\.target).sorted() != Self.guestExpected.keys.sorted() {
-            out.append("guest probes missing")
+            out.append((.mounts, "guest probes missing"))
         }
         if probes.filter({ $0.kind == .host }).map(\.target).sorted() != Self.hostExpected.keys.sorted() {
-            out.append("host probes missing")
+            out.append((.sandbox, "host probes missing"))
         }
         if probes.filter({ $0.kind == .app }).map(\.target).sorted() != Self.appExpected.keys.sorted() {
-            out.append("app probes missing")
+            out.append((.sandbox, "app probes missing"))
         }
         if expectedListenerProbes == 0 || listenerProbes != expectedListenerProbes {
-            out.append("listener probes: \(listenerProbes) of \(expectedListenerProbes)")
+            out.append((.localNetwork, "listener probes: \(listenerProbes) of \(expectedListenerProbes)"))
         }
-        out += leftovers.map { "leftover \($0)" }
+        out += leftovers.map { (.leftovers, "leftover \($0)") }
         return out
     }
 
@@ -76,7 +81,33 @@ public struct CheckReport: Sendable {
     }
 }
 
+/// What a check line is about, as the Settings window shows it.
+public enum CheckCategory: String, Sendable, CaseIterable {
+    case sandbox = "Sandbox"
+    case mounts = "Mounts"
+    case devices = "Devices"
+    case network = "Network"
+    case leftovers = "Leftovers"
+    case localNetwork = "Local network"
+    case internet = "Internet"
+
+    /// The five above Local network are the Mac's.
+    public var onMac: Bool { self != .localNetwork && self != .internet }
+}
+
 extension Probe {
+    public var category: CheckCategory {
+        switch (kind, target) {
+        case (.local, _): .localNetwork
+        case (.public, _): .internet
+        case (.guest, "devices"): .devices
+        case (.guest, _): .mounts
+        case (.host, "network"): .network
+        // Entitlements, and the code each binary links.
+        case (.host, _), (.app, _): .sandbox
+        }
+    }
+
     /// As `catflap check` prints it.
     public var line: String {
         "\(ok ? "ok  " : "FAIL") \(kind.rawValue.padding(toLength: 6, withPad: " ", startingAt: 0)) \(target) \(result)"

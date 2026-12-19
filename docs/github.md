@@ -6,15 +6,9 @@ Catflap takes jobs for one runner scale set. Each job gets a fresh VM, which is 
 
 Open your profile picture, then **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
 
-For an organization:
-- **Resource owner:** the organization.
+- **Resource owner:** your organization.
 - **Repository access:** Public repositories (read-only). Catflap needs no repository.
 - **Permissions**, **Organization permissions:** **Self-hosted runners**: Read and write. Nothing else.
-
-For one repository instead:
-- **Resource owner:** the repository's owner.
-- **Repository access:** Only select repositories, then that repository.
-- **Permissions**, **Repository permissions:** **Administration**: Read and write. Nothing else.
 
 An organization may need to approve the token before it works. Copy it once it is shown.
 
@@ -28,7 +22,7 @@ Paste the token and press Return; it is not shown. `catflap credential remove gi
 
 ## 3. Run Catflap
 
-Write a settings file, here `github.json`. Put your organization or repository in `url`, and pick a `name`:
+Write a settings file, here `github.json`. Put your organization's name in `organization`. `name` is the label a workflow's `runs-on` names:
 
 ```json
 {
@@ -36,7 +30,7 @@ Write a settings file, here `github.json`. Put your organization or repository i
   "setup": "actions-runner",
   "command": ["/usr/local/bin/catflap-github-runner"],
   "schedulers": [
-    {"kind": "github", "options": {"url": "https://github.com/ORG", "name": "catflap"}}
+    {"kind": "github", "options": {"organization": "ORG", "name": "catflap"}}
   ]
 }
 ```

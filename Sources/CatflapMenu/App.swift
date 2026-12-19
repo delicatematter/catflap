@@ -26,6 +26,7 @@ struct LoginItem: LoginSwitch {
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
+    installMainMenu(app)
     app.run()
     exit(0)
 }
@@ -37,28 +38,21 @@ struct LoginItem: LoginSwitch {
     private var quitting = false
     private var quitDone = false
 
+    private var runLock: RunLock?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let relaunched = RelaunchNote.inContainer().take()
         Task {
-            // One copy only: a second one, however started, does nothing. A
-            // relaunched copy first waits up to 30 s for the one that started it.
-            for _ in 0..<150 where relaunched != nil && othersRunning() {
+            // One Catflap only: a second one, however started, does nothing.
+            // A relaunched copy first waits up to 30 s for the one that started it.
+            for attempt in 0..<150 {
+                runLock = try? RunLock.take(RunLock.inContainer)
+                if runLock != nil || relaunched == nil || attempt == 149 { break }
                 try? await Task.sleep(for: .milliseconds(200))
             }
-            if !staysAsTheOneCopy(Self.copy(.current), others: others().map(Self.copy)) { exit(0) }
+            if runLock == nil { exit(0) }
             launch(relaunchedAt: relaunched.flatMap { $0.afterLoss ? $0.at : nil })
         }
-    }
-
-    private func others() -> [NSRunningApplication] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-            .filter { $0.processIdentifier != getpid() && !$0.isTerminated }
-    }
-
-    private func othersRunning() -> Bool { !others().isEmpty }
-
-    private static func copy(_ app: NSRunningApplication) -> (pid: Int32, launched: Date) {
-        (app.processIdentifier, app.launchDate ?? .distantPast)
     }
 
     private func launch(relaunchedAt: Date?) {
@@ -128,12 +122,7 @@ struct LoginItem: LoginSwitch {
         case .checkIsolation: bar.recheck()
         case .menuOpen(let open): bar.menuOpen(open)
         case .logs(let id): windows.show("Logs", LogsView(entries: { bar.logs.entries }, selected: id))
-        case .settings:
-            windows.show(
-                "Settings",
-                SettingsView(
-                    save: { try await bar.save($0) }, setToken: { try bar.setToken($0) }, removeToken: { try bar.removeToken() },
-                    tokenIsSet: { bar.tokenIsSet }, form: SettingsForm(bar.settings), problem: bar.settingsProblem))
+        case .settings: windows.showSettings(bar)
         case .quit: NSApp.terminate(nil)
         }
     }

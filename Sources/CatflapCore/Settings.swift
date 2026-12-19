@@ -214,14 +214,46 @@ public struct SettingsFile: Sendable {
 
 /// What the Settings window edits: the GitHub schedulers and the caps. The
 /// image, setup script, command and other schedulers' kinds stay as they are.
+/// The Token row. A stored token shows as a stand-in that is never the token
+/// nor its length. Focus clears the stand-in for typing; leaving it empty
+/// brings it back.
+public struct TokenField: Sendable, Equatable {
+    public static let standIn = String(repeating: "\u{2022}", count: 12)
+
+    public let stored: Bool
+    private var typing: String?
+
+    public init(stored: Bool) { self.stored = stored }
+
+    /// What the secure field shows and edits.
+    public var text: String {
+        get { typing ?? (stored ? Self.standIn : "") }
+        set { typing = newValue }
+    }
+
+    /// What Save would store; empty keeps the stored token.
+    public var typed: String { typing ?? "" }
+
+    public mutating func focus() {
+        if typing == nil { typing = "" }
+    }
+
+    public mutating func blur() {
+        if typing == "" { typing = nil }
+    }
+}
+
 public struct SettingsForm: Sendable, Equatable {
     public struct GitHub: Sendable, Equatable, Identifiable {
+        /// A new entry's runs-on label, as a workflow reads `runs-on: catflap`.
+        public static let defaultName = "catflap"
+
         public var id = UUID()
-        public var url: String
+        public var organization: String
         public var name: String
 
-        public init(url: String = "", name: String = "") {
-            self.url = url
+        public init(organization: String = "", name: String = defaultName) {
+            self.organization = organization
             self.name = name
         }
     }
@@ -233,11 +265,16 @@ public struct SettingsForm: Sendable, Equatable {
     public var maxVMs: Int
     public var jobLimitMinutes: Int
     public var startLimitMinutes: Int
+    public var token: TokenField
 
-    public init(_ settings: Settings) {
+    /// With no GitHub scheduler the form holds one empty row, so the window
+    /// can be typed into at once.
+    public init(_ settings: Settings, tokenStored: Bool = false) {
+        token = TokenField(stored: tokenStored)
         github = settings.schedulers.filter { $0.kind == "github" }.map {
-            GitHub(url: $0.options["url"] ?? "", name: $0.options["name"] ?? "")
+            GitHub(organization: $0.options["organization"] ?? "", name: $0.options["name"] ?? "")
         }
+        if github.isEmpty { github = [GitHub()] }
         cpus = settings.cpus
         memoryGiB = settings.memoryGiB
         diskGiB = settings.diskGiB
@@ -246,8 +283,48 @@ public struct SettingsForm: Sendable, Equatable {
         startLimitMinutes = Int(settings.startLimit.components.seconds / 60)
     }
 
+    /// Adds a new entry after the last and returns its id.
+    @discardableResult public mutating func add() -> UUID {
+        let new = GitHub()
+        github.append(new)
+        return new.id
+    }
+
+    /// Removes the last entry. The window always shows at least one.
+    public mutating func removeLast() {
+        if canRemove { github.removeLast() }
+    }
+
+    public var canRemove: Bool { github.count > 1 }
+
+    /// The entries with more than the default, trimmed: what a save would keep.
+    var entries: [[String]] {
+        github.map { [$0.organization, $0.name].map { $0.trimmingCharacters(in: .whitespaces) } }
+            .filter { $0 != ["", ""] && $0 != ["", GitHub.defaultName] }
+    }
+
+    private var caps: [(String, Int)] {
+        [
+            ("cpus", cpus), ("memoryGiB", memoryGiB), ("diskGiB", diskGiB), ("maxVMs", maxVMs),
+            ("jobLimitMinutes", jobLimitMinutes), ("startLimitMinutes", startLimitMinutes),
+        ]
+    }
+
+    /// Every kept entry has a valid organization and name, and every cap is
+    /// in its range.
+    public var isComplete: Bool {
+        entries.allSatisfy { GitHubTarget.isOrganization($0[0]) && GitHubTarget.isName($0[1]) } && caps.allSatisfy { Settings.ranges[$0.0]?.contains($0.1) ?? false }
+    }
+
+    /// A save would change something: an entry, a cap or a typed token.
+    public func differs(from saved: Settings) -> Bool {
+        let s = SettingsForm(saved)
+        return !token.typed.isEmpty || entries != s.entries || caps.map(\.1) != s.caps.map(\.1)
+    }
+
     /// `base` with this form's values, checked as `catflap serve` checks a
-    /// file. The GitHub schedulers go after any others.
+    /// file. The GitHub schedulers go after any others; an entry with only the
+    /// default is dropped.
     public func settings(over base: Settings) throws -> Settings {
         var s = base
         s.cpus = cpus
@@ -256,8 +333,8 @@ public struct SettingsForm: Sendable, Equatable {
         s.maxVMs = maxVMs
         s.jobLimit = .seconds(jobLimitMinutes * 60)
         s.startLimit = .seconds(startLimitMinutes * 60)
-        let github = try github.map { g in
-            let options = ["url": g.url.trimmingCharacters(in: .whitespaces), "name": g.name.trimmingCharacters(in: .whitespaces)]
+        let github = try entries.map { e in
+            let options = ["organization": e[0], "name": e[1]]
             _ = try GitHubTarget(options: options)
             return SchedulerSettings(kind: "github", options: options)
         }

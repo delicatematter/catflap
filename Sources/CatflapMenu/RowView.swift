@@ -98,7 +98,7 @@ final class RowView: NSView {
             let dot: NSColor? = switch word {
             case .running: .systemGreen
             case .blocked: .systemRed
-            case .idle, .paused, .checking: nil
+            case .idle, .paused, .checking, .pending: nil
             }
             if let dot {
                 dot.setFill()

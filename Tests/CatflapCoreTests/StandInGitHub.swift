@@ -7,6 +7,8 @@ import Network
 /// GitHub's side of the scale set calls, on loopback, for the tests. It acts
 /// like the service where the tests need it: an acquired job is assigned
 /// soon after, and an unacknowledged message comes back on the next poll.
+/// GitHub's own client never relies on the JobAssigned message, so a test can
+/// turn it off.
 final class StandInGitHub: @unchecked Sendable {
     struct Request {
         var method: String
@@ -57,6 +59,10 @@ final class StandInGitHub: @unchecked Sendable {
     var acquireDelay: TimeInterval = 0
     /// Registration-token asks answered with a 500.
     var failedRegistrations = 0
+    /// Whether an acquire queues a JobAssigned message.
+    var assignedMessages = true
+    /// The statistics a new session reports.
+    var sessionStatistics: [String: Int] = ["totalAvailableJobs": 0, "totalAssignedJobs": 0]
 
     /// Every admin token given so far stops working.
     func revokeAdminTokens() { lock.withLock { adminTokens = [] } }
@@ -90,7 +96,7 @@ final class StandInGitHub: @unchecked Sendable {
     func target(name: String = "catflap-test") throws -> GitHubTarget {
         let api = api
         return try GitHubTarget(
-            url: "https://github.com/acme", name: name,
+            organization: "acme", name: name,
             hosts: GitHubHosts(api: api) { $0.scheme == "http" && $0.host() == "127.0.0.1" && $0.port == api.port })
     }
 
@@ -264,7 +270,7 @@ final class StandInGitHub: @unchecked Sendable {
                 available.subtract(got)
                 return got
             }
-            for id in got {
+            for id in got where assignedMessages {
                 let j = lock.withLock { jobs[id] } ?? ("acme/app", "build")
                 push([job("JobAssigned", id, repo: j.repo, name: j.name)])
             }
@@ -337,7 +343,7 @@ final class StandInGitHub: @unchecked Sendable {
         }
         return [
             "sessionId": id, "ownerName": "catflap", "messageQueueUrl": queueAddress ?? "\(api.absoluteString)/queue",
-            "messageQueueAccessToken": token, "statistics": ["totalAssignedJobs": 0],
+            "messageQueueAccessToken": token, "statistics": sessionStatistics,
         ]
     }
 
