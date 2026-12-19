@@ -95,7 +95,7 @@ final class Checks: @unchecked Sendable {
         engine: FakeEngine = FakeEngine(hang: true), maxVMs: Int = 2,
         grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         relaunchedAt: Date? = nil, hostNow: @escaping @Sendable () -> Duration = Deadlines.uptime,
-        host: (any VMHost)? = nil
+        host: (any VMHost)? = nil, checkLeftovers: Bool = false
     ) throws {
         let fixture = try Fixture()
         self.fixture = fixture
@@ -108,10 +108,16 @@ final class Checks: @unchecked Sendable {
             Settings(
                 image: "alpine:3", command: ["true"], cpus: 3, memoryGiB: 5, diskGiB: 1, maxVMs: maxVMs,
                 schedulers: [SchedulerSettings(kind: "github", options: ["url": "https://github.com/example", "name": "cats"])]))
-        let checks = checks, schedulers = schedulers, relaunches = relaunches
+        let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor
         bar = MenuBar(
             .init(
-                supervisor: supervisor, clock: clock, check: { await checks.next() },
+                supervisor: supervisor, clock: clock,
+                check: {
+                    var report = await checks.next()
+                    // As the real check reads them, after its own VM.
+                    if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
+                    return report
+                },
                 makeScheduler: { _, _, _ in
                     let s = FakeScheduler()
                     schedulers.add(s)
@@ -325,6 +331,21 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        @Test func checkIsolationDuringAJobDoesNotCallItsRelayALeftover() async throws {
+            let b = try Bar(checkLeftovers: true)
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1")
+            try await until { b.jobBoots.count == 1 && b.clock.sleeping == 2 }
+            b.checks.add(.fake(passing: true))
+            b.bar.recheck()
+            await b.bar.checked()
+            #expect(b.model().check == .passed)
+            #expect(b.model().vms.count == 1 && b.scheduler.ending("1") == nil, "the job still runs")
+            await b.shutDown()
+        }
+
         @Test func aCheckThatFailsLaterStopsEveryVM() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))
@@ -355,7 +376,7 @@ extension VMSuites {
             form.cpus = 2
             form.maxVMs = 3
             form.github[0].name = "dogs"
-            try b.bar.save(form)
+            try await b.bar.save(form)
             try await until { b.made.count == 2 && b.scheduler.asked >= 1 }
             #expect(try b.file.load().cpus == 2)
             #expect(b.model().vms.count == 1 && first.ending("1") == nil, "the running VM goes on")
@@ -381,7 +402,7 @@ extension VMSuites {
             try b.bar.setToken(Data("\(fake)\n".utf8))
             #expect(b.bar.tokenIsSet && b.token.stored == fake)
             try await until { b.made.count == 2 }
-            try b.bar.save(SettingsForm(b.bar.settings))
+            try await b.bar.save(SettingsForm(b.bar.settings))
             b.scheduler.add("1", label: "labelled")
             try await until { b.model().vms.count == 1 }
 
@@ -426,7 +447,7 @@ extension VMSuites {
             try await until { b.jobBoots.count == 1 }
             var form = SettingsForm(b.bar.settings)
             form.cpus = 2
-            try b.bar.save(form)
+            try await b.bar.save(form)
             b.scheduler.add("2")
             try await until { b.jobBoots.count == 2 }
             #expect(b.made.count == 1, "the scheduler was not restarted")

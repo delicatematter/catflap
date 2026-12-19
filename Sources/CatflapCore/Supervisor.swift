@@ -107,7 +107,11 @@ public struct Supervisor: Sendable {
     /// Sleeps for how long the VM host has to answer an ask, or a cancel. A
     /// host that does not is lost.
     var grace: @Sendable (Duration) async throws -> Void
+    /// This bundle's relays; nil if the processes could not be listed. Tests give their own.
+    var listRelays: @Sendable () -> [RelayProcess]?
     let loss = HostLoss()
+    /// The relays of the runs going on now: not leftovers.
+    let liveRelays = OSAllocatedUnfairLock(initialState: Set<pid_t>())
 
     /// Added to a VM's own bounds for the VM host's deadline, so the app's
     /// clock always acts first.
@@ -126,6 +130,7 @@ public struct Supervisor: Sendable {
         self.relay = relay
         self.hostBundle = hostBundle
         self.grace = grace
+        listRelays = { relayProcesses(running: relay) }
     }
 
     /// The setup scripts inside the signed app.
@@ -257,7 +262,11 @@ public struct Supervisor: Sendable {
     ) async throws -> (Outcome, started: Duration)? {
         try Task.checkCancellation()
         let relay = try Relay(executable: relay)
-        defer { relay.stop() }
+        liveRelays.withLock { _ = $0.insert(relay.pid) }
+        defer {
+            relay.stop()
+            liveRelays.withLock { _ = $0.remove(relay.pid) }
+        }
         let console = ConsoleReader(output: output)
         defer { console.stop() }
         let host = host
@@ -389,17 +398,19 @@ public struct Supervisor: Sendable {
         }
     }
 
-    /// Kills relays a crashed run of this app left. Call once when the process starts.
-    public func sweep() {
-        for p in relayProcesses() where p.parent == 1 { kill(p.pid, SIGKILL) }
-    }
-
     /// What a run of ours would have left behind: run folders no live run
-    /// holds, and relays that are ours or orphaned. Empty after every run.
+    /// holds, and relays of this bundle that no run going on now holds:
+    /// orphaned, or this process's own. Empty after every run.
+    /// Relays that cannot be listed are a leftover too, so the check fails.
     public func leftovers() async throws -> [String] {
         let host = host
-        return try await ask(.ignore) { try await host.leftovers() }
-            + relayProcesses().filter { $0.parent == 1 || $0.parent == getpid() }
+        let folders = try await ask(.ignore) { try await host.leftovers() }
+        // Read on both sides of the listing, so a run starting or ending meanwhile is not a leftover.
+        let before = liveRelays.withLock { $0 }
+        guard let relays = listRelays() else { return folders + ["relays unlisted"] }
+        let live = before.union(liveRelays.withLock { $0 })
+        return folders
+            + relays.filter { $0.parent == 1 || ($0.parent == getpid() && !live.contains($0.pid)) }
             .map { "\(Relay.processName) pid \($0.pid)" }
     }
 
@@ -511,18 +522,34 @@ struct RelayProcess {
     var parent: pid_t
 }
 
-/// This user's processes named `catflap-relay`.
-func relayProcesses() -> [RelayProcess] {
-    var pids = [pid_t](repeating: 0, count: 8192)
-    let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-    guard count > 0 else { return [] }
+/// This user's processes running `executable`, matched by its path, not by
+/// name: another copy of Catflap has relays of its own. Nil if the
+/// processes cannot be listed. Inside the App Sandbox `proc_listpids` is
+/// refused, while `sysctl` and `proc_pidpath` answer.
+func relayProcesses(running executable: URL) -> [RelayProcess]? {
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(bitPattern: getuid())]
+    var size = 0
+    guard sysctl(&mib, 4, nil, &size, nil, 0) == 0 else { return nil }
+    // Room for processes started between the two calls.
+    size += 32 * MemoryLayout<kinfo_proc>.stride
+    var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride)
+    guard sysctl(&mib, 4, &procs, &size, nil, 0) == 0 else { return nil }
+    // Not `resolvingSymlinksInPath`, which drops `/private` where the kernel's path keeps it.
+    guard let real = realpath(executable.path, nil) else { return nil }
+    let wanted = String(cString: real)
+    free(real)
     var found: [RelayProcess] = []
-    for pid in pids.prefix(Int(count)) where pid > 0 {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid() else { continue }
-        let name = withUnsafeBytes(of: info.pbi_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        if name == Relay.processName { found.append(RelayProcess(pid: pid, parent: pid_t(info.pbi_ppid))) }
+    for p in procs.prefix(size / MemoryLayout<kinfo_proc>.stride) {
+        let name = withUnsafeBytes(of: p.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        guard name == Relay.processName else { continue }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let n = proc_pidpath(p.kp_proc.p_pid, &path, UInt32(path.count))
+        // A relay that ended since the listing has no path; any other refusal is a failed listing.
+        guard n > 0 else {
+            if errno == ESRCH { continue }
+            return nil
+        }
+        if String(cString: path) == wanted { found.append(RelayProcess(pid: p.kp_proc.p_pid, parent: p.kp_eproc.e_ppid)) }
     }
     return found
 }

@@ -63,7 +63,6 @@ struct LoginItem: LoginSwitch {
 
     private func launch(relaunchedAt: Date?) {
         let supervisor = Supervisor.bundled()
-        supervisor.sweep()
         let token = GitHubCredential()
         let bar = MenuBar(
             .init(
@@ -133,7 +132,7 @@ struct LoginItem: LoginSwitch {
             windows.show(
                 "Settings",
                 SettingsView(
-                    save: { try bar.save($0) }, setToken: { try bar.setToken($0) }, removeToken: { try bar.removeToken() },
+                    save: { try await bar.save($0) }, setToken: { try bar.setToken($0) }, removeToken: { try bar.removeToken() },
                     tokenIsSet: { bar.tokenIsSet }, form: SettingsForm(bar.settings), problem: bar.settingsProblem))
         case .quit: NSApp.terminate(nil)
         }

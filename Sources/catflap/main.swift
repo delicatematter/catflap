@@ -136,7 +136,6 @@ if args.first == "credential" {
     exit(0)
 }
 let supervisor = Supervisor.bundled()
-supervisor.sweep()
 
 switch args.first {
 case "run":

@@ -28,7 +28,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Base store | `BaseStore`, `bases/` | The folder of base disks in the VM host's Application Support, with one lock for building them. |
 | Scratch disk | `scratch.img` | A sparse file a job VM formats and lays over the base. Unlinked once the VM has it open. |
 | Config disk | `ConfigDisk`, `config.img` | The command and environment as raw bytes, read-only to the VM. Written only after it is unlinked. |
-| Sweep | `VMHostCore.sweep`, `Supervisor.sweep` | When the VM host starts, removes run folders no live process holds and base disks past their age. When the app starts, kills relays whose parent is gone. |
+| Sweep | `VMHostCore.sweep` | When the VM host starts, removes run folders no live process holds and base disks past their age. |
 | Leftovers | `Supervisor.leftovers` | What a run left on the Mac. Empty after every run; a check with leftovers fails. |
 | Guest init | `guest/init` | PID 1 of every VM. Sets up the network, then builds a base, runs the Job or runs the probes, and prints the exit line. |
 | Initrd | `Resources/initrd` | An Alpine minirootfs with the guest init and `probe.sh`, built by `scripts/build.sh` into the VM host's bundle. |

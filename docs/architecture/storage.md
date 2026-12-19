@@ -14,9 +14,9 @@ How [invariant 4](../../INVARIANTS.md) holds. Code: `VMHost.swift`, `Storage.swi
 **Because:** the VM keeps them open, so they are gone from the Mac's folders even after a `kill -9`. Virtualization.framework opens a disk file during `start`: a file unlinked after the attachment is made, or after `validate`, makes `start` fail. Its file-handle attachment refuses a regular file. So the files have names for the 80 to 100 ms that `start` takes. A `kill -9` then leaves files of zeros until the next start, never config bytes. Decided while building.
 
 ### A crash leaves nothing a job wrote
-**Chose:** each run folder is locked while its run lives. When the VM host starts, its sweep removes unlocked folders and base disks past their age. When the app starts, it kills relays whose parent is gone. Ctrl-C, SIGTERM and SIGHUP stop the VM like a time limit.
+**Chose:** each run folder is locked while its run lives. When the VM host starts, its sweep removes unlocked folders and base disks past their age. A relay ends itself when its parent is gone; one that is hung stays, and the check names it ([check.md](check.md)). Ctrl-C, SIGTERM and SIGHUP stop the VM like a time limit.
 **Over:** a cleanup that trusts the last run ended well.
-**Because:** a crash can leave a folder and a relay until the next start. Its disks are already unlinked once the VM runs. Decided while building.
+**Because:** a crash can leave a folder until the next start. Its disks are already unlinked once the VM runs. Decided while building.
 **Given up:** a prep VM's disk is not unlinked, so a `kill -9` during a prep leaves a half-written base in its run folder until the next start.
 
 ### The console is never a file

@@ -215,20 +215,22 @@ public enum LoginState: Sendable {
     }
 
     /// Checks and saves the form. New VMs get the new settings; running VMs
-    /// go on. The schedulers restart only if they changed.
-    public func save(_ form: SettingsForm) throws {
+    /// go on. The schedulers restart only if they changed. Returns once the
+    /// dispatcher has them, so an offer taken after Save gets them.
+    public func save(_ form: SettingsForm) async throws {
         let new = try form.settings(over: settings)
         try parts.settingsFile.save(new)
         let restart = new.schedulers != settings.schedulers
         settings = new
         settingsProblem = nil
-        if restart {
-            restartSchedulers()
-        } else if let dispatcher {
-            let setup = try? new.setup.map(parts.loadSetup)
-            Task { await dispatcher.apply(new, setup: setup, schedulers: nil) }
-        }
         changed()
+        guard let dispatcher else { return }
+        if restart {
+            let (setup, schedulers) = build(new)
+            await dispatcher.apply(new, setup: setup, schedulers: schedulers)
+        } else {
+            await dispatcher.apply(new, setup: try? new.setup.map(parts.loadSetup), schedulers: nil)
+        }
     }
 
     /// Stops every VM, and returns once all have ended or `limit` has passed,

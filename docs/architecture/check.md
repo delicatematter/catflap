@@ -10,6 +10,21 @@ How [invariant 6](../../INVARIANTS.md) is meant to hold. Code: `Check.swift`, `S
 **Because:** a check that probes nothing passes for any relay. The probes against the Mac's addresses and its listening ports show the relay refuses what is really there. Two public hosts show the VM is online, so a refusal is the relay and not a dead network.
 **Given up:** a fresh VM host sweeps its container when it starts, before the check asks. So `leftovers: none` after a host was killed shows that the sweep worked, not that nothing was ever left. The check needs `localtest.me` and `<address>.nip.io` to resolve, since those probe a public name that leads to a local address. If they do not, it fails with `unresolved`.
 
+### Leftover relays are listed with sysctl and matched by path
+**Chose:** the app lists this user's processes with `sysctl` and takes each relay whose executable, read with `proc_pidpath`, is this bundle's relay. A listing that fails is the leftover `relays unlisted`, so the check fails. A relay of a job running now is not a leftover, so Check Isolation during a job does not fail on it.
+**Over:** `proc_listallpids` and the relay's name.
+**Because:** a check that cannot look must not read as none. A name alone would take another copy's relays. Measured in the signed app, while a run's relay was alive:
+
+| Call | Answer |
+|---|---|
+| `proc_listallpids` | refused, `EPERM`: the relay was not found |
+| `sysctl` `KERN_PROC_UID` | the list, with the relay |
+| `proc_pidpath` on the relay | this bundle's relay path |
+| `kill` on an orphaned relay | refused, `EPERM` |
+
+A relay stopped by hand, its run killed, was named by `catflap check` as `leftover catflap-relay pid <pid>`, and the check failed.
+**Given up:** the app cannot end that relay: the sandbox refuses the signal, so nothing tries. A relay exits when its stdin closes or its parent changes, which it checks each second, so only a relay that is truly hung can stay. Then the check names its pid for the owner and fails until it is gone: no job runs beside a relay nobody owns. Decided while building (issue 19).
+
 ### The VM host shows its own sandbox
 **Chose:** the app reads the VM host's signed entitlements, which must be `app-sandbox` and `virtualization` and nothing else. The VM host itself tries a TCP connection to a public address, which the sandbox must deny. These two probes prove the split. The app also reads both binaries for code of the other side, which must be `none`. That covers load commands and code linked in, not `dlopen` or a class reached by name at run time ([isolation.md](isolation.md)).
 **Over:** trusting the entitlements file in the build.

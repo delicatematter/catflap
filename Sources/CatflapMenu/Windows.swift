@@ -5,7 +5,7 @@ import SwiftUI
 /// The schedulers, the caps and the token. Saving restarts the schedulers;
 /// running VMs go on.
 struct SettingsView: View {
-    var save: (SettingsForm) throws -> Void
+    var save: (SettingsForm) async throws -> Void
     var setToken: (Data) throws -> Void
     var removeToken: () throws -> Void
     var tokenIsSet: () -> Bool
@@ -65,7 +65,17 @@ struct SettingsView: View {
             HStack {
                 if let problem { Text(problem).foregroundStyle(.red).lineLimit(2) }
                 Spacer()
-                Button("Save") { run { try save(form) } }.keyboardShortcut(.defaultAction)
+                Button("Save") {
+                    let form = form
+                    Task {
+                        do {
+                            try await save(form)
+                            problem = nil
+                        } catch {
+                            problem = "\(error)"
+                        }
+                    }
+                }.keyboardShortcut(.defaultAction)
             }
         }
         .formStyle(.grouped)

@@ -433,6 +433,44 @@ extension VMSuites {
             #expect(try await s.leftovers().isEmpty)
         }
 
+        @Test func leftoversNameARelayOfThisBundleAndNotAnotherCopysOfTheSameName() async throws {
+            let ours = try Fixture(), theirs = try Fixture()
+            defer {
+                ours.remove()
+                theirs.remove()
+            }
+            let relay = try Relay(executable: theirs.relay)
+            defer { relay.stop() }
+            #expect(try await ours.supervisor(FakeEngine()).leftovers().isEmpty, "another copy's relay")
+            #expect(try await theirs.supervisor(FakeEngine()).leftovers() == ["catflap-relay pid \(relay.pid)"])
+        }
+
+        @Test func aRunningJobsRelayIsNotALeftover() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(hang: true)
+            let s = f.supervisor(engine)
+            let run = Task { try await s.run(job()) { _ in } }
+            try await waitFor { engine.machines.count == 1 && !s.liveRelays.withLock { $0.isEmpty } }
+            #expect(relayProcesses(running: f.relay)?.count == 1, "the relay is listed")
+            #expect(try await s.leftovers().isEmpty)
+            run.cancel()
+            _ = await run.result
+        }
+
+        @Test func relaysThatCannotBeListedFailTheCheck() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            var s = f.supervisor(FakeEngine())
+            s.listRelays = { nil }
+            let leftovers = try await s.leftovers()
+            #expect(leftovers == ["relays unlisted"], "never none")
+            var report = CheckReport.fake(passing: true)
+            report.leftovers = leftovers
+            #expect(!report.passed)
+            #expect(report.failingLines.contains("leftover relays unlisted"))
+        }
+
         @Test func theTimeLimitDestroysTheVM() async throws {
             let f = try Fixture()
             defer { f.remove() }
@@ -478,7 +516,7 @@ extension VMSuites {
             #expect(try await s.leftovers().isEmpty)
         }
 
-        @Test func aStartRemovesWhatACrashLeftButNotALiveRun() async throws {
+        @Test func aStartRemovesWhatACrashLeftButNotALiveRunAndTheCheckNamesAnOrphanedRelay() async throws {
             let f = try Fixture()
             defer { f.remove() }
             let stale = f.state.appending(path: "catflap-crashed")
@@ -496,13 +534,14 @@ extension VMSuites {
             sh.arguments = ["-c", "'\(f.relay.path)' 60 </dev/null >/dev/null 2>&1 &"]
             try sh.run()
             sh.waitUntilExit()
-            try await waitFor { relayProcesses().contains { $0.parent == 1 } }
+            try await waitFor { relayProcesses(running: f.relay)?.contains { $0.parent == 1 } == true }
+            let orphan = try #require(relayProcesses(running: f.relay)?.first { $0.parent == 1 })
+            defer { kill(orphan.pid, SIGKILL) }
 
-            f.supervisor(FakeEngine()).sweep()
             f.host(FakeEngine()).sweep()
 
             #expect(f.ourFiles() == ["catflap-live"])
-            try await waitFor { !relayProcesses().contains { $0.parent == 1 } }
+            #expect(try await f.supervisor(FakeEngine()).leftovers() == ["catflap-relay pid \(orphan.pid)"])
         }
     }
 }
