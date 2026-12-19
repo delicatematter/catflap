@@ -62,7 +62,7 @@ struct LoginItem: LoginSwitch {
                 supervisor: supervisor, clock: ContinuousClock(), check: { try await supervisor.check() },
                 makeScheduler: { try makeScheduler($0, cap: $1, token: $2, log: $3) },
                 loadSetup: { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) },
-                settingsFile: .inContainer(), token: GitHubCredential(), login: LoginItem(), relaunch: { [weak self] in self?.relaunch(afterLoss: $0) },
+                settingsFile: .inContainer(), token: GitHubCredential(), login: LoginItem(), notifier: SystemNotifier(), relaunch: { [weak self] in self?.relaunch(afterLoss: $0) },
                 relaunchedAt: relaunchedAt))
         let status = StatusMenu(model: { bar.model() }, logs: { bar.logs.entries }) { [weak self] in self?.handle($0) }
         bar.changed = { status.refresh() }
@@ -118,6 +118,7 @@ struct LoginItem: LoginSwitch {
         case .pause(let on): bar.setPaused(on)
         case .stop(let id): bar.stop(id)
         case .startAtLogin(let on): bar.setStartsAtLogin(on)
+        case .notifications(let on): bar.setNotifications(on)
         case .checkIsolation: bar.recheck()
         case .menuOpen(let open): bar.menuOpen(open)
         case .logs(let id): windows.show("Logs", LogsView(entries: { bar.logs.entries }, selected: id))

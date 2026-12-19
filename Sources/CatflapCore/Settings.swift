@@ -22,11 +22,14 @@ public struct Settings: Sendable, Equatable {
     /// From VM start, until the scheduler says the job started.
     public var startLimit: Duration
     public var schedulers: [SchedulerSettings]
+    /// Notifications when a job starts and ends. A file without the field reads as on.
+    public var notifications: Bool
 
     public init(
         image: String, setup: String? = nil, command: [String], cpus: Int = 4, memoryGiB: Int = 8,
         diskGiB: Int = 32, maxVMs: Int = 1, jobLimit: Duration = Settings.defaultJobLimit,
-        startLimit: Duration = Settings.defaultStartLimit, schedulers: [SchedulerSettings] = []
+        startLimit: Duration = Settings.defaultStartLimit, schedulers: [SchedulerSettings] = [],
+        notifications: Bool = true
     ) {
         self.image = image
         self.setup = setup
@@ -38,6 +41,7 @@ public struct Settings: Sendable, Equatable {
         self.jobLimit = jobLimit
         self.startLimit = startLimit
         self.schedulers = schedulers
+        self.notifications = notifications
     }
 
     public static func load(_ url: URL) throws -> Settings {
@@ -79,7 +83,7 @@ public struct Settings: Sendable, Equatable {
             memoryGiB: file.memoryGiB ?? 8, diskGiB: file.diskGiB ?? 32, maxVMs: file.maxVMs ?? 1,
             jobLimit: file.jobLimitMinutes.map { .seconds($0 * 60) } ?? defaultJobLimit,
             startLimit: file.startLimitMinutes.map { .seconds($0 * 60) } ?? defaultStartLimit,
-            schedulers: file.schedulers ?? [])
+            schedulers: file.schedulers ?? [], notifications: file.notifications ?? true)
         try settings.validate()
         return settings
     }
@@ -97,7 +101,7 @@ public struct Settings: Sendable, Equatable {
     private struct File: Decodable {
         static let keys: Set<String> = [
             "image", "setup", "command", "cpus", "memoryGiB", "diskGiB", "maxVMs", "jobLimitMinutes",
-            "startLimitMinutes", "schedulers",
+            "startLimitMinutes", "schedulers", "notifications",
         ]
 
         var image: String
@@ -110,9 +114,10 @@ public struct Settings: Sendable, Equatable {
         var jobLimitMinutes: Int?
         var startLimitMinutes: Int?
         var schedulers: [SchedulerSettings]?
+        var notifications: Bool?
 
         private enum Keys: String, CodingKey {
-            case image, setup, command, cpus, memoryGiB, diskGiB, maxVMs, jobLimitMinutes, startLimitMinutes, schedulers
+            case image, setup, command, cpus, memoryGiB, diskGiB, maxVMs, jobLimitMinutes, startLimitMinutes, schedulers, notifications
         }
 
         init(from decoder: any Decoder) throws {
@@ -128,6 +133,7 @@ public struct Settings: Sendable, Equatable {
             jobLimitMinutes = try c.decodeIfPresent(Int.self, forKey: .jobLimitMinutes)
             startLimitMinutes = try c.decodeIfPresent(Int.self, forKey: .startLimitMinutes)
             schedulers = try c.decodeIfPresent([SchedulerSettings].self, forKey: .schedulers)
+            notifications = try c.decodeIfPresent(Bool.self, forKey: .notifications)
         }
     }
 }
@@ -183,6 +189,7 @@ extension Settings {
             "maxVMs": maxVMs, "jobLimitMinutes": Int(jobLimit.components.seconds / 60),
             "startLimitMinutes": Int(startLimit.components.seconds / 60),
             "schedulers": schedulers.map { ["kind": $0.kind, "options": $0.options] },
+            "notifications": notifications,
         ]
         if let setup { file["setup"] = setup }
         // Every value is a string, a number or a list or map of those, so this cannot throw.

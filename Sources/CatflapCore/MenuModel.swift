@@ -131,7 +131,8 @@ public struct MenuModel: Sendable, Equatable {
     }
 
     public enum Action: String, Sendable {
-        case pause = "Pause", resume = "Resume", startAtLogin = "Start at Login", checkIsolation = "Check Isolation"
+        case pause = "Pause", resume = "Resume", startAtLogin = "Start at Login", notifications = "Notifications"
+        case checkIsolation = "Check Isolation"
         case logs = "Logs", settings = "Settings…", quit = "Quit Catflap"
     }
 
@@ -148,6 +149,7 @@ public struct MenuModel: Sendable, Equatable {
     public var checkLines: [String]
     public var actions: [Action]
     public var startsAtLogin: Bool
+    public var notifies: Bool
     /// One word beside Start at Login when it did not simply turn on or off.
     public var loginWord: String?
 
@@ -158,7 +160,7 @@ public struct MenuModel: Sendable, Equatable {
     /// `unstarted` holds the problems of schedulers that could not be made.
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
-        configured: Bool = true, unstarted: [String] = [], startsAtLogin: Bool, loginWord: String? = nil,
+        configured: Bool = true, unstarted: [String] = [], startsAtLogin: Bool, loginWord: String? = nil, notifies: Bool = true,
         used: [UUID: Used] = [:], now: Date
     ) {
         let blocked = !running && check == .failed
@@ -228,8 +230,9 @@ public struct MenuModel: Sendable, Equatable {
         self.checkLines = checkLines.map { Offer.cleanLabel($0) }
         actions =
             (running ? [state.paused ? .resume : .pause] : [])
-            + [.startAtLogin, .checkIsolation, .logs, .settings, .quit]
+            + [.startAtLogin, .notifications, .checkIsolation, .logs, .settings, .quit]
         self.startsAtLogin = startsAtLogin
+        self.notifies = notifies
         self.loginWord = loginWord
     }
 

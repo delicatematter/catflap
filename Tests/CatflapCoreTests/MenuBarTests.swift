@@ -56,6 +56,32 @@ final class MemoryToken: TokenStore, @unchecked Sendable {
     func remove() throws -> Bool { lock.withLock { defer { value = nil }; return value != nil } }
 }
 
+/// A notifier that posts nothing real: it records the bodies.
+final class FakeNotifier: JobNotifier, @unchecked Sendable {
+    private let lock = NSLock()
+    private var bodies: [String] = []
+    private var denied = false
+    private var opens = 0
+    var posted: [String] { lock.withLock { bodies } }
+    var settingsOpened: Int { lock.withLock { opens } }
+    var isDeniedNow: Bool {
+        get { lock.withLock { denied } }
+        set { lock.withLock { denied = newValue } }
+    }
+    private var delay: Duration = .zero
+    /// How long each post takes, so a test can see quit wait for the posts.
+    var postTime: Duration {
+        get { lock.withLock { delay } }
+        set { lock.withLock { delay = newValue } }
+    }
+    func post(_ body: String) async {
+        try? await Task.sleep(for: postTime)
+        lock.withLock { bodies.append(body) }
+    }
+    func isDenied() async -> Bool { isDeniedNow }
+    func openSettings() { lock.withLock { opens += 1 } }
+}
+
 final class FakeLogin: LoginSwitch, @unchecked Sendable {
     private let lock = NSLock()
     private var current = LoginState.off
@@ -121,6 +147,7 @@ final class Checks: @unchecked Sendable {
     let checks = Checks()
     let token = MemoryToken()
     let login = FakeLogin()
+    let notifier = FakeNotifier()
     let file: SettingsFile
     let bar: MenuBar<ManualClock>
     private let schedulers = Made()
@@ -144,7 +171,7 @@ final class Checks: @unchecked Sendable {
             Settings(
                 image: "alpine:3", command: ["true"], cpus: 3, memoryGiB: 5, diskGiB: 1, maxVMs: maxVMs,
                 schedulers: [SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"])]))
-        let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor
+        let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor, notifier = notifier
         bar = MenuBar(
             .init(
                 supervisor: supervisor, clock: clock,
@@ -160,7 +187,7 @@ final class Checks: @unchecked Sendable {
                     return s
                 },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: token,
-                login: login, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt))
+                login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt))
     }
 
     func model() -> MenuModel { bar.model() }
@@ -201,7 +228,7 @@ extension VMSuites {
             #expect(m.glyph == .flap)
             #expect(m.vms.isEmpty && m.totals == nil && m.recent.isEmpty)
             #expect(m.check == .passed)
-            #expect(m.actions.map(\.rawValue) == ["Pause", "Start at Login", "Check Isolation", "Logs", "Settings…", "Quit Catflap"])
+            #expect(m.actions.map(\.rawValue) == ["Pause", "Start at Login", "Notifications", "Check Isolation", "Logs", "Settings…", "Quit Catflap"])
 
             b.scheduler.add("1", label: "repo · build")
             b.scheduler.add("2", label: "repo · test")
@@ -821,6 +848,82 @@ extension VMSuites {
             b.bar.setStartsAtLogin(false)
             #expect(b.model().startsAtLogin == false)
             await b.shutDown()
+        }
+
+        @Test func aJobThatStartsAndEndsPostsTwoNotificationsAndNoneWhenTheItemIsOff() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "repo · build")
+            try await until { b.jobBoots.count == 1 && b.model().vms.first?.word == nil && b.model().vms.count == 1 }
+            try await until { b.notifier.posted.count == 1 }
+            #expect(b.notifier.posted == ["repo · build started"])
+            b.bar.stop(b.model().vms[0].id)
+            try await until { b.notifier.posted.count == 2 }
+            let end = b.notifier.posted[1]
+            #expect(end.hasPrefix("repo · build stopped in ") && end.hasSuffix("s"))
+
+            b.bar.setNotifications(false)
+            b.scheduler.add("2", label: "repo · test")
+            try await until { b.jobBoots.count == 2 && b.model().vms.first?.word == nil && b.model().vms.count == 1 }
+            b.bar.stop(b.model().vms[0].id)
+            try await until { b.model().recent.count == 2 }
+            #expect(b.notifier.posted.count == 2, "off posts nothing")
+            await b.shutDown()
+        }
+
+        @Test func quitReturnsOnlyOnceTheStoppedJobIsPosted() async throws {
+            let b = try Bar()
+            b.notifier.postTime = .milliseconds(300)
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "repo · build")
+            try await until { b.notifier.posted.count == 1 }
+            await b.bar.quit(within: .seconds(15))
+            #expect(b.notifier.posted.count == 2)
+            #expect(b.notifier.posted.last?.hasPrefix("repo · build stopped") == true)
+            b.fixture.remove()
+        }
+
+        @Test func theNotificationsChoiceIsKeptInTheSettingsFileAndAFileWithoutItReadsAsOn() async throws {
+            let b = try Bar()
+            #expect(b.model().notifies && b.bar.settings.notifications, "on by default")
+            b.bar.setNotifications(false)
+            #expect(!b.model().notifies)
+            #expect(try b.file.load().notifications == false, "read back from the file")
+            b.bar.setNotifications(true)
+            #expect(try b.file.load().notifications == true)
+
+            let bare = #"{"image": "alpine:3", "command": ["true"]}"#
+            #expect(try Settings.parse(Data(bare.utf8)).notifications)
+            await b.shutDown()
+        }
+
+        @Test func turningNotificationsOnWhileMacOSDeniesThemOpensItsPaneOnce() async throws {
+            let b = try Bar()
+            await b.bar.setNotifications(true).value
+            #expect(b.notifier.settingsOpened == 0, "not denied: nothing opens")
+            b.notifier.isDeniedNow = true
+            await b.bar.setNotifications(false).value
+            #expect(b.notifier.settingsOpened == 0, "off: nothing opens")
+            await b.bar.setNotifications(true).value
+            #expect(b.notifier.settingsOpened == 1)
+            await b.shutDown()
+        }
+
+        @Test func aNotificationCarriesOnlyTheNameTheOutcomeWordAndTheRunTime() {
+            let cases: [(Ending, TimeInterval?, String)] = [
+                (.outcome(.exited(0)), 134, "x finished in 2m 14s"),
+                (.outcome(.exited(7)), 5, "x failed in 5s"),
+                (.outcome(.timedOut), 1800, "x timed out in 30m 00s"),
+                (.stopped, 0, "x stopped in 0s"),
+                (.failed("secret detail"), nil, "x failed"),
+            ]
+            for (ending, time, body) in cases {
+                #expect(JobEvent.ended(label: "x", ending: ending, runTime: time).body == body)
+            }
         }
 
         @Test func aFailedOrUnapprovedLoginItemSaysSoInOneWord() async throws {

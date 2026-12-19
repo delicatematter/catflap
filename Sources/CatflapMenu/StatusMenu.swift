@@ -4,7 +4,7 @@ import CatflapCore
 /// The status item and its menu, drawn from a `MenuModel`.
 @MainActor final class StatusMenu: NSObject, NSMenuDelegate {
     enum Command {
-        case pause(Bool), stop(UUID), startAtLogin(Bool), checkIsolation, logs(UUID), settings, quit
+        case pause(Bool), stop(UUID), startAtLogin(Bool), notifications(Bool), checkIsolation, logs(UUID), settings, quit
         case menuOpen(Bool)
     }
 
@@ -94,6 +94,7 @@ import CatflapCore
                 switch $0 {
                 case .checkIsolation: .row(.check(m.check))
                 case .startAtLogin: .row(.login(on: m.startsAtLogin, word: m.loginWord))
+                case .notifications: .row(.notifications(on: m.notifies))
                 default: .action($0)
                 }
             }
@@ -140,13 +141,14 @@ import CatflapCore
                         switch row {
                         case .check: self?.act(.checkIsolation)
                         case .login(let on, _): self?.act(.startAtLogin(!on))
+                        case .notifications(let on): self?.act(.notifications(!on))
                         default: break
                         }
                     })
                 // A VM row highlights for its Stop button; Check Isolation and Start at Login are actions.
                 switch r {
                 case .vm(let v): item.isEnabled = v.stoppable
-                case .check, .login: item.isEnabled = true
+                case .check, .login, .notifications: item.isEnabled = true
                 default: item.isEnabled = false
                 }
                 menu.addItem(item)
@@ -193,7 +195,7 @@ import CatflapCore
         case .resume: act(.pause(false))
         case .settings: act(.settings)
         case .quit: act(.quit)
-        case .logs, .checkIsolation, .startAtLogin: break
+        case .logs, .checkIsolation, .startAtLogin, .notifications: break
         }
     }
 

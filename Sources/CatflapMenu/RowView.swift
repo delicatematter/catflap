@@ -18,6 +18,8 @@ final class RowView: NSView {
         case check(MenuModel.CheckWord)
         /// Start at Login, with a word if it failed or waits for approval.
         case login(on: Bool, word: String?)
+        /// Notifications, with a check mark when on.
+        case notifications(on: Bool)
 
         /// Same key, same row: its view is updated in place, so an open menu keeps its highlight.
         var key: String {
@@ -31,6 +33,7 @@ final class RowView: NSView {
             case .checkLine(let l): "check \(l)"
             case .check: "check isolation"
             case .login: "login"
+            case .notifications: "notifications"
             }
         }
     }
@@ -75,7 +78,7 @@ final class RowView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         switch row {
-        case .check, .login: break
+        case .check, .login, .notifications: break
         default: return super.mouseUp(with: event)
         }
         enclosingMenuItem?.menu?.cancelTracking()
@@ -146,21 +149,27 @@ final class RowView: NSView {
             }
             text(word.rawValue, body, hot ? .white : color, right: Self.right)
         case .login(let on, let word):
-            if on {
-                let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-                    .applying(.init(paletteColors: [primary]))
-                if let image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(config)
-                {
-                    let s = image.size
-                    image.draw(in: NSRect(x: 16 - s.width / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
-                }
-            }
+            if on { checkMark(primary) }
             text(MenuModel.Action.startAtLogin.rawValue, body, primary, x: Self.textX)
             if let word { text(word, body, hot ? .white : word == "Failed" ? .systemRed : secondary, right: Self.right) }
+        case .notifications(let on):
+            if on { checkMark(primary) }
+            text(MenuModel.Action.notifications.rawValue, body, primary, x: Self.textX)
         case .checkLine(let line):
             let mono = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
             text(line, mono, secondary, x: Self.textX, maxWidth: Self.right - Self.textX)
+        }
+    }
+
+    private func checkMark(_ color: NSColor) {
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        if let image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        {
+            let s = image.size
+            image.draw(
+                in: NSRect(x: 16 - s.width / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
         }
     }
 

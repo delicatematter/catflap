@@ -30,7 +30,7 @@ This downloads `Catflap.zip` from the latest GitHub release, puts `Catflap.app` 
 
 ## Start
 
-Open `Catflap.app`. It lives in the menu bar: a closed flap when nothing runs, a cat and a count when VMs run, and a red dot when the isolation check has not passed. It runs the check, then the schedulers from Settings. Settings takes the GitHub address and name, the token, and the caps. Start at Login is a switch in the menu, off until you turn it on.
+Open `Catflap.app`. It lives in the menu bar: a closed flap when nothing runs, a cat and a count when VMs run, and a red dot when the isolation check has not passed. It runs the check, then the schedulers from Settings. Settings takes the GitHub address and name, the token, and the caps. Start at Login is a switch in the menu, off until you turn it on. Notifications, on by default, announces when a job starts and ends.
 
 ## Build
 

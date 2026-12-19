@@ -29,6 +29,7 @@ public enum LoginState: Sendable {
         public var settingsFile: SettingsFile
         public var token: any TokenStore
         public var login: any LoginSwitch
+        public var notifier: any JobNotifier
         /// Starts a fresh copy of the app and ends this one. `afterLoss`
         /// tells the copy a lost VM host caused it.
         public var relaunch: @MainActor (_ afterLoss: Bool) -> Void
@@ -42,8 +43,9 @@ public enum LoginState: Sendable {
                 @escaping @Sendable (SchedulerSettings, Int, String?, @escaping @Sendable (String) -> Void) throws
                 -> any Scheduler,
             loadSetup: @escaping @Sendable (String) throws -> SetupScript, settingsFile: SettingsFile,
-            token: any TokenStore, login: any LoginSwitch, relaunch: @escaping @MainActor (Bool) -> Void,
-            relaunchedAt: Date? = nil, now: @escaping @Sendable () -> Date = { Date() }
+            token: any TokenStore, login: any LoginSwitch, notifier: any JobNotifier,
+            relaunch: @escaping @MainActor (Bool) -> Void, relaunchedAt: Date? = nil,
+            now: @escaping @Sendable () -> Date = { Date() }
         ) {
             self.relaunch = relaunch
             self.relaunchedAt = relaunchedAt
@@ -56,6 +58,7 @@ public enum LoginState: Sendable {
             self.settingsFile = settingsFile
             self.token = token
             self.login = login
+            self.notifier = notifier
         }
     }
 
@@ -70,6 +73,7 @@ public enum LoginState: Sendable {
     public var closeSettings: () -> Void = {}
 
     private let parts: Parts
+    private let announcer: JobAnnouncer
     private var dispatcher: Dispatcher<C>?
     private var running: Task<Void, Never>?
     private var watching: Task<Void, Never>?
@@ -123,13 +127,15 @@ public enum LoginState: Sendable {
             settings = .standard
             settingsProblem = Offer.cleanLabel("\(error)")
         }
+        announcer = JobAnnouncer(notifier: parts.notifier, enabled: settings.notifications)
     }
 
     public func model(now: Date = Date()) -> MenuModel {
         let login = parts.login.state
         return MenuModel(
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
-            configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
+            configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off,
+            loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil, notifies: settings.notifications,
             used: usage.used, now: now)
     }
 
@@ -225,6 +231,22 @@ public enum LoginState: Sendable {
             loginFailed = true
             log("Start at Login: \(error)")
         }
+    }
+
+    /// Kept in the settings file. Turned on while macOS has notifications
+    /// denied, it opens their pane of System Settings.
+    /// Returns the check for a denial, which a test may wait for.
+    @discardableResult public func setNotifications(_ on: Bool) -> Task<Void, Never> {
+        defer { changed() }
+        settings.notifications = on
+        announcer.enabled = on
+        // A file that could not be read is the owner's to fix, not ours to overwrite.
+        if settingsProblem == nil {
+            do { try parts.settingsFile.save(settings) } catch { log("Notifications: \(error)") }
+        }
+        guard on else { return Task {} }
+        let notifier = parts.notifier
+        return Task { if await notifier.isDenied() { notifier.openSettings() } }
     }
 
     public var tokenIsSet: Bool {
@@ -324,8 +346,10 @@ public enum LoginState: Sendable {
     public func quit(within limit: Duration) async {
         willQuit()
         let done = OneShot<Void>()
+        let announcer = announcer
         Task {
             await stopDispatcher()
+            await announcer.drain()
             done.set(.success(()))
         }
         Task.detached {
@@ -423,11 +447,11 @@ public enum LoginState: Sendable {
 
     private func startDispatcher(_ report: CheckReport) {
         let (setup, schedulers) = build(settings)
-        let logs = logs
+        let logs = logs, announcer = announcer
         let d = Dispatcher(
             supervisor: parts.supervisor, settings: settings, setup: setup, schedulers: schedulers,
             clock: parts.clock, check: { report }, log: { logs.note($0) },
-            output: { logs.feed($0, $1) }, ended: { logs.end($0) })
+            output: { logs.feed($0, $1) }, ended: { logs.end($0) }, announce: { announcer.announce($0) })
         dispatcher = d
         let paused = paused
         let loss = parts.supervisor.loss

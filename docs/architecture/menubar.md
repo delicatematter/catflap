@@ -36,7 +36,7 @@ Code: `Sources/CatflapMenu/`, `MenuBar.swift`, `MenuModel.swift`, `LogBook.swift
 The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.Virtualization.VirtualMachine`, a child of launchd. The host takes the one such process of this user that appeared while it started the VM. It finds none if two appear at once, and the row then shows the given amounts. Each reading checks the process's start time, so a reused pid reads as gone. Measured by hand, not repeatable from the repo: a temporary probe in a local build of `catflap run` sent the usage ask every 2 seconds and printed the readings. With the busybox image, two busy loops on 4 cores read 2.0 cores and an idle VM 0.0. Resident memory was about 250 MB idle, and 1.7 GB while a shell in the guest held a 700 MB string. Resident memory counts the process's own code and Virtualization.framework's buffers too. Not measured: the menu app with a busy VM.
 
 ### Values are drawn, actions are menu items
-**Chose:** the header, VM rows, totals, recent jobs, check lines, Check Isolation and Start at Login are custom views. Pause, Logs, Settings and Quit are standard items.
+**Chose:** the header, VM rows, totals, recent jobs, check lines, Check Isolation and Start at Login and Notifications are custom views. Pause, Logs, Settings and Quit are standard items.
 **Over:** all standard items.
 **Because:** a standard item cannot hold columns, a Stop button that shows on hover, or a word flush with the key equivalents. Decided while building.
 
@@ -120,6 +120,11 @@ Catflap's own lines also go to the unified system log through `os.Logger`, subsy
 ### Start at Login is `SMAppService.mainApp`
 **Chose:** the switch registers the app as a login item. It is off until turned on. A failed change shows Failed beside it; a login item waiting in System Settings shows Approve.
 **Measured:** an ad hoc signed, sandboxed copy of the app, run from a temporary folder, turned it on (`enabled`) and off (`notRegistered`) with no prompt. Not measured: that it starts after a logout and login.
+
+### Notifications announce a job's start and end
+**Chose:** the dispatcher reports two events, the same moments that write `starting` and `ended` and move the menu rows: the VM runs the job, and the job ends. `JobAnnouncer` turns each into one `UNUserNotificationCenter` notification through the `JobNotifier` protocol, so tests post nothing real. Title `Catflap`; body the row's name then `started`, or the name, `finished`, `failed`, `timed out` or `stopped`, and `in` the run time (left out when the job never started). Nothing else goes in: no token, path, failure reason or console output. No sound. The menu item `Notifications` sits under Start at Login with a check mark, on by default, kept as `notifications` in the settings file; a file without it reads as on. macOS is asked for permission the first time one is posted. Turning the item on while macOS denies notifications opens the Notifications pane of System Settings. Nothing is in the Settings window. Quit waits until the posts are made, within its 15 seconds, so the jobs it stops are announced.
+**Over:** a second source of events, or per-event and sound choices.
+**Because:** a job's start and its end are the moments worth a notification. Decided in issue 39. Not measured: that an ad hoc signed app is allowed to post.
 
 ### Quit waits at most 15 seconds
 **Chose:** Quit stops every VM and exits when they have ended or after 15 seconds.

@@ -112,6 +112,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private let output: @Sendable (UUID, Data) -> Void
     /// Called once a VM's output is over.
     private let ended: @Sendable (UUID) -> Void
+    /// Called when a job starts running and when it ends.
+    private let announce: @Sendable (JobEvent) -> Void
 
     /// Below zero after `apply` lowered the cap while more VMs ran.
     private var free: Int
@@ -154,9 +156,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         supervisor: Supervisor, settings: Settings, setup: SetupScript?, schedulers: [any Scheduler], clock: C,
         check: (@Sendable () async throws -> CheckReport)? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in },
-        ended: @escaping @Sendable (UUID) -> Void = { _ in }
+        ended: @escaping @Sendable (UUID) -> Void = { _ in },
+        announce: @escaping @Sendable (JobEvent) -> Void = { _ in }
     ) {
         self.ended = ended
+        self.announce = announce
         self.supervisor = supervisor
         self.settings = settings
         self.setup = setup
@@ -652,6 +656,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private func markStarted(_ id: UUID) {
         guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
         state.vms[i].startedAt = Date()
+        announce(.started(label: state.vms[i].label))
         publish.yield(state)
     }
 
@@ -660,10 +665,14 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         ended(id)
         if let i = state.vms.firstIndex(where: { $0.id == id }) {
             let vm = state.vms.remove(at: i)
+            let endedAt = Date()
             state.recent.insert(
-                Ended(id: id, label: vm.label, startedAt: vm.startedAt, endedAt: Date(), ending: ending), at: 0)
+                Ended(id: id, label: vm.label, startedAt: vm.startedAt, endedAt: endedAt, ending: ending), at: 0)
             state.recent = Array(state.recent.prefix(Self.recentCount))
             log("ended \(vm.label): \(ending)")
+            announce(
+                .ended(
+                    label: vm.label, ending: ending, runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
         }
         publish.yield(state)
         releaseSlot()
