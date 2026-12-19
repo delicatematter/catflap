@@ -3,8 +3,8 @@ import Foundation
 
 /// A source of jobs. The core names no scheduler; each kind sits behind this.
 /// A scheduler is not trusted: it chooses the job, and settings set
-/// everything else.
-public protocol Scheduler: Sendable {
+/// everything else. A class, so a save can tell a kept scheduler from a new one.
+public protocol Scheduler: AnyObject, Sendable {
     /// Returns once a job waits. Called only while a slot is free.
     func nextOffer() async throws -> Offer
     /// Returns once the scheduler says the offer's job started. Cancelled when
@@ -16,8 +16,8 @@ public protocol Scheduler: Sendable {
     /// How the offer's VM ended.
     func ended(_ id: Offer.ID, _ ending: Ending) async
     /// Runs alongside `serve` until cancelled, for a scheduler that keeps a
-    /// connection. Cleans up before it returns.
-    func run() async
+    /// connection, and tells `report` each change of it. Cleans up before it returns.
+    func run(_ report: @escaping @Sendable (Connection) -> Void) async
 }
 
 extension Scheduler {
@@ -25,7 +25,16 @@ extension Scheduler {
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
 
-    public func run() async {}
+    /// A scheduler that keeps no connection can always offer.
+    public func run(_ report: @escaping @Sendable (Connection) -> Void) async { report(.connected) }
+}
+
+/// Whether a scheduler can hand over jobs now. The reason is the entry's name
+/// and what failed, like `example-org: HTTP 403`: no secret, no address.
+public enum Connection: Sendable, Equatable {
+    /// Nil until a try has failed.
+    case notConnected(String?)
+    case connected
 }
 
 /// One job a scheduler has waiting.

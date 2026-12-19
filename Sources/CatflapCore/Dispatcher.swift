@@ -13,6 +13,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     /// What the menu bar shows. CPU and memory are what each VM was given.
     public struct State: Sendable, Equatable {
         public var vms: [VM]
+        /// Offers that wait for a free slot.
+        public var queued: [Queued]
+        /// A base disk is being built before any scheduler is asked.
+        public var building: Bool
+        /// One per scheduler, in the settings' order.
+        public var connections: [Connection]
         /// The last few ended jobs, newest first. Kept in memory only.
         public var recent: [Ended]
         /// No new offer is taken; running VMs go on.
@@ -20,17 +26,33 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         public var cpusGiven: Int { vms.reduce(0) { $0 + $1.cpus } }
         public var memoryGiBGiven: Int { vms.reduce(0) { $0 + $1.memoryGiB } }
 
-        public init(vms: [VM] = [], recent: [Ended] = [], paused: Bool = false) {
+        public init(
+            vms: [VM] = [], queued: [Queued] = [], building: Bool = false, connections: [Connection] = [],
+            recent: [Ended] = [], paused: Bool = false
+        ) {
             self.vms = vms
+            self.queued = queued
+            self.building = building
+            self.connections = connections
             self.recent = recent
             self.paused = paused
+        }
+    }
+
+    public struct Queued: Sendable, Equatable, Identifiable {
+        public var id: UUID
+        public var label: String
+
+        public init(id: UUID, label: String) {
+            self.id = id
+            self.label = label
         }
     }
 
     public struct VM: Sendable, Equatable, Identifiable {
         public var id: UUID
         public var label: String
-        /// Once the VM is running; nil while it boots.
+        /// Once the VM is running; nil while it is prepared or boots.
         public var startedAt: Date?
         public var cpus: Int
         public var memoryGiB: Int
@@ -82,7 +104,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private let supervisor: Supervisor
     private var settings: Settings
     private var setup: SetupScript?
-    private var schedulers: [any Scheduler]
+    /// What `run` starts; `apply` before then replaces it.
+    private var initial: [any Scheduler]
     private let clock: C
     private let check: @Sendable () async throws -> CheckReport
     private let log: @Sendable (String) -> Void
@@ -94,21 +117,35 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private var free: Int
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
-    /// Offer ids with a VM, per scheduler by its settings and place in the list.
+    /// Offer ids with a VM, per entry.
     private var live: Set<LiveOffer> = []
+    /// By entry.
     private var pausedUntil: [Int: C.Instant] = [:]
+    private var started = false
     private var stopping = false
+    private let stopped = Latch()
     private var state = State()
-    /// Counts `apply` calls, so a VM of earlier settings touches no later scheduler.
-    private var generation = 0
-    /// Prepares the base and runs the schedulers of one generation.
-    private var phase: Task<Void, Never>?
+    /// The running schedulers, in the settings' order.
+    private var entries: [Entry] = []
+    /// Each entry's task, also of a retired entry until it has cleaned up.
+    private var entryTasks: [Int: Task<Void, Never>] = [:]
+    private var connections: [Int: Connection] = [:]
+    private var nextEntry = 0
+    /// Builds the base for the image and setup script of now; a new entry waits for it.
+    private var base: Task<Void, Never>?
     /// The `nextOffer` calls in flight, dropped by a pause.
     private var asking: [UUID: Task<Offer, Error>] = [:]
 
+    /// One scheduler while it runs. A retired one is asked for nothing more,
+    /// and its VMs go on.
+    private struct Entry {
+        var id: Int
+        var scheduler: any Scheduler
+        var retired: Flag
+    }
+
     private struct LiveOffer: Hashable {
-        var generation: Int
-        var scheduler: Int
+        var entry: Int
         var id: Offer.ID
     }
 
@@ -123,7 +160,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         self.supervisor = supervisor
         self.settings = settings
         self.setup = setup
-        self.schedulers = schedulers
+        initial = schedulers
         self.clock = clock
         self.check = check ?? { try await supervisor.check() }
         self.log = log
@@ -140,7 +177,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         let report = try await check()
         guard report.passed else { throw CheckFailed(report: report) }
         log("the isolation check passed")
+        started = true
+        replaceEntries(initial)
         let loss = supervisor.loss
+        let stopped = stopped
         let lost = await withTaskCancellationHandler {
             await withTaskGroup(of: Bool.self) { group in
                 group.addTask {
@@ -148,7 +188,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                     return loss.isLost
                 }
                 group.addTask {
-                    await self.runPhases()
+                    await stopped.wait()
                     return false
                 }
                 // The first to end, a lost host or a stop, ends the other.
@@ -166,6 +206,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             Task { await self.stopAll() }
         }
         stopAll()
+        // Each gives its scheduler at most `cleanupGrace` to close.
+        while let task = entryTasks.values.first {
+            await task.value
+        }
         // VM tasks are ours and never wait on a scheduler.
         while let task = tasks.values.first {
             await task.value
@@ -174,30 +218,94 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         if lost { throw CatflapError.hostLost }
     }
 
-    /// A phase ends when cancelled, by `apply` or by a stop.
-    private func runPhases() async {
-        while !stopping && !Task.isCancelled && !supervisor.loss.isLost {
-            let phase = Task { await self.runPhase() }
-            self.phase = phase
-            await withTaskCancellationHandler {
-                await phase.value
-            } onCancel: {
-                phase.cancel()
+    /// Starts an entry for each scheduler not running yet, and retires each
+    /// running one not in `schedulers`. A kept entry goes on untouched. A new
+    /// one starts once the retired ones have closed and the base is built.
+    private func replaceEntries(_ schedulers: [any Scheduler]) {
+        let keep = Set(schedulers.map { ObjectIdentifier($0) })
+        var retired: [Task<Void, Never>] = []
+        for e in entries where !keep.contains(ObjectIdentifier(e.scheduler)) {
+            e.retired.set()
+            pausedUntil[e.id] = nil
+            connections[e.id] = nil
+            if let task = entryTasks[e.id] {
+                task.cancel()
+                retired.append(task)
             }
         }
+        let running = Dictionary(entries.map { (ObjectIdentifier($0.scheduler), $0) }, uniquingKeysWith: { a, _ in a })
+        entries = schedulers.map { running[ObjectIdentifier($0)] ?? startEntry($0, after: retired) }
+        publishConnections()
     }
 
-    private func runPhase() async {
-        let generation = generation, settings = settings, setup = setup, schedulers = schedulers
-        // So no job's time limit holds a first-time prep. A Mac may start
-        // Catflap before its network is up, so a failed build is tried again.
-        // With no scheduler no job comes, so nothing is built.
+    private func startEntry(_ scheduler: any Scheduler, after retired: [Task<Void, Never>]) -> Entry {
+        let entry = Entry(id: nextEntry, scheduler: scheduler, retired: Flag())
+        nextEntry += 1
+        connections[entry.id] = .notConnected(nil)
+        let (reports, report) = AsyncStream.makeStream(of: Connection.self)
+        entryTasks[entry.id] = Task {
+            // A token change reopens one scale set's session: the old must close first.
+            for task in retired { await task.value }
+            await self.baseReady()
+            if !Task.isCancelled {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await self.serve(entry) }
+                    group.addTask {
+                        await self.keepRunning(scheduler) { report.yield($0) }
+                        report.finish()
+                    }
+                    group.addTask {
+                        for await c in reports { await self.setConnection(entry.id, c) }
+                    }
+                }
+            }
+            self.entryEnded(entry.id)
+        }
+        return entry
+    }
+
+    private func entryEnded(_ id: Int) {
+        entryTasks[id] = nil
+    }
+
+    private func setConnection(_ id: Int, _ c: Connection) {
+        guard connections[id] != nil else { return }
+        // Shown in the menu: cleaned and cut like a label.
+        if case .notConnected(let reason?) = c {
+            connections[id] = .notConnected(Offer.cleanLabel(reason))
+        } else {
+            connections[id] = c
+        }
+        publishConnections()
+    }
+
+    private func publishConnections() {
+        let now = entries.map { connections[$0.id] ?? .notConnected(nil) }
+        guard now != state.connections else { return }
+        state.connections = now
+        publish.yield(state)
+    }
+
+    /// Returns once the base is built, or its build was cancelled. So no job's
+    /// time limit holds a first-time prep. A Mac may start Catflap before its
+    /// network is up, so a failed build is tried again.
+    private func baseReady() async {
+        if base == nil {
+            let settings = settings, setup = setup
+            base = Task { await self.buildBase(settings.image, setup) }
+        }
+        await base?.value
+    }
+
+    private func buildBase(_ image: String, _ setup: SetupScript?) async {
+        setBuilding(true)
+        defer { setBuilding(false) }
         var backoff = Backoff(first: Self.pause, most: .seconds(120))
-        while !schedulers.isEmpty {
+        while true {
             do {
-                try await supervisor.prepare(settings.image, setup: setup)
+                try await supervisor.prepare(image, setup: setup)
                 log("the base disk is ready")
-                break
+                return
             } catch {
                 if Task.isCancelled || supervisor.loss.isLost { return }
                 let wait = backoff.next()
@@ -206,16 +314,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 if Task.isCancelled { return }
             }
         }
-        await withTaskGroup(of: Void.self) { group in
-            // Until cancelled, even with no scheduler.
-            group.addTask {
-                while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-            }
-            for (i, scheduler) in schedulers.enumerated() {
-                group.addTask { await self.serve(generation, i, scheduler) }
-                group.addTask { await self.keepRunning(scheduler) }
-            }
-        }
+    }
+
+    private func setBuilding(_ on: Bool) {
+        state.building = on
+        publish.yield(state)
     }
 
     /// Stops one VM. Its scheduler hears `stopped`.
@@ -235,31 +338,41 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         wakeAll()
     }
 
-    /// New settings for VMs started from now on. With `schedulers`, the old
-    /// schedulers stop and these start, after their base is built; with nil,
-    /// the running schedulers go on. Running VMs go on with what they were
-    /// given, and their ending goes to the scheduler that offered them.
+    /// New settings for VMs started from now on. No running or starting VM
+    /// is stopped or resized: each keeps what it was given. A lower cap only
+    /// holds the next start. With `schedulers`, one already running goes on
+    /// untouched, one not in the list stops asking, and a new one starts.
+    /// A stopped scheduler's VMs go on, and their ending goes to it.
     public func apply(_ settings: Settings, setup: SetupScript?, schedulers: [any Scheduler]?) {
         free += settings.maxVMs - self.settings.maxVMs
+        if settings.image != self.settings.image || setup?.content != self.setup?.content {
+            base?.cancel()
+            base = nil
+        }
         self.settings = settings
         self.setup = setup
         if let schedulers {
-            self.schedulers = schedulers
-            generation += 1
-            pausedUntil = [:]
-            phase?.cancel()
+            // Before `run`, the check has not passed: nothing may start yet.
+            if !started {
+                initial = schedulers
+            } else if !stopping {
+                replaceEntries(schedulers)
+            }
         }
         wakeAll()
     }
 
     private func stopAll() {
         stopping = true
-        phase?.cancel()
+        base?.cancel()
+        for task in entryTasks.values { task.cancel() }
         for task in tasks.values { task.cancel() }
         wakeAll()
+        stopped.open()
     }
 
-    private func serve(_ generation: Int, _ index: Int, _ scheduler: any Scheduler) async {
+    private func serve(_ entry: Entry) async {
+        let scheduler = entry.scheduler, index = entry.id
         while !Task.isCancelled && !stopping {
             await waitForSlot()
             if let until = pausedUntil[index], clock.now < until {
@@ -278,7 +391,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 pause(index)
                 continue
             }
-            let key = LiveOffer(generation: generation, scheduler: index, id: offer.id)
+            let key = LiveOffer(entry: index, id: offer.id)
             if live.contains(key) {
                 log("dropped an offer whose id already has a VM: \(Offer.cleanLabel(offer.id.raw))")
                 pause(index)
@@ -291,7 +404,17 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 continue
             }
             // Another scheduler may have taken the last slot meanwhile.
-            guard await takeSlot(within: settings.startLimit) else {
+            let queued = Queued(id: UUID(), label: Offer.cleanLabel(offer.label))
+            if free <= 0 {
+                state.queued.append(queued)
+                publish.yield(state)
+            }
+            let took = await takeSlot(within: settings.startLimit)
+            if let i = state.queued.firstIndex(where: { $0.id == queued.id }) {
+                state.queued.remove(at: i)
+                if !took { publish.yield(state) }
+            }
+            guard took else {
                 if stopping || Task.isCancelled {
                     tell(scheduler, offer.id, .stopped)
                     break
@@ -299,7 +422,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 tell(scheduler, offer.id, .failed("no free slot within the start limit"))
                 continue
             }
-            start(offer, key, scheduler, taken: clock.now)
+            start(offer, key, scheduler, retired: entry.retired, taken: clock.now)
         }
     }
 
@@ -318,10 +441,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     /// Runs `scheduler.run` until cancelled, then gives it `cleanupGrace` of
     /// real time to clean up before abandoning it.
-    private nonisolated func keepRunning(_ scheduler: any Scheduler) async {
+    private nonisolated func keepRunning(
+        _ scheduler: any Scheduler, _ report: @escaping @Sendable (Connection) -> Void
+    ) async {
         let done = OneShot<Void>()
         let task = Task.detached {
-            await scheduler.run()
+            await scheduler.run(report)
             done.set(.success(()))
         }
         await withTaskCancellationHandler {
@@ -397,7 +522,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     // MARK: VMs
 
-    private func start(_ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, taken: C.Instant) {
+    private func start(_ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, retired: Flag, taken: C.Instant) {
         let label = Offer.cleanLabel(offer.label)
         let id = UUID()
         live.insert(key)
@@ -412,16 +537,16 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         let startLimit = settings.startLimit, jobLimit = settings.jobLimit
         tasks[id] = Task {
             await self.runVM(
-                id, job, offer, key, scheduler, startBy: taken.advanced(by: startLimit), startLimit: startLimit,
-                jobLimit: jobLimit)
+                id, job, offer, key, scheduler, retired: retired, startBy: taken.advanced(by: startLimit),
+                startLimit: startLimit, jobLimit: jobLimit)
         }
     }
 
     /// `startBy` ends the start limit, which covers the wait for the store and
     /// the boot. A base rebuilt for the job starts the limit again.
     private func runVM(
-        _ id: UUID, _ job: Job, _ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, startBy: C.Instant,
-        startLimit: Duration, jobLimit: Duration
+        _ id: UUID, _ job: Job, _ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, retired: Flag,
+        startBy: C.Instant, startLimit: Duration, jobLimit: Duration
     ) async {
         let startBy = OSAllocatedUnfairLock(initialState: startBy)
         let ending: Ending
@@ -430,7 +555,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             let clock = clock
             let outcome = try await supervisor.run(
                 job, id: id, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
-                limit: limit(for: offer.id, scheduler, over: over, startBy: startBy, jobLimit: jobLimit),
+                limit: limit(
+                    for: offer.id, scheduler, retired: retired, over: over, startBy: startBy, jobLimit: jobLimit),
                 lifetime: startLimit + jobLimit,
                 prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
                 started: { Task { await self.markStarted(id) } },
@@ -442,18 +568,19 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         } catch {
             ending = .failed(Offer.cleanLabel("\(error)"))
         }
-        if case .failed = ending, key.generation == generation { pause(key.scheduler) }
+        if case .failed = ending, !retired.isSet { pause(key.entry) }
         live.remove(key)
         finish(id, ending)
         tell(scheduler, offer.id, ending)
     }
 
     /// Returns when the VM must stop: at the job limit, at `startBy` unless
-    /// the scheduler said the job started before it, or `doneGrace` after the
-    /// scheduler said the job is over.
+    /// the scheduler said the job started before it or was retired, or
+    /// `doneGrace` after the scheduler said the job is over. A retired
+    /// scheduler hears nothing more, so its VMs run to their end.
     private nonisolated func limit(
-        for offer: Offer.ID, _ scheduler: any Scheduler, over: Flag, startBy: OSAllocatedUnfairLock<C.Instant>,
-        jobLimit: Duration
+        for offer: Offer.ID, _ scheduler: any Scheduler, retired: Flag, over: Flag,
+        startBy: OSAllocatedUnfairLock<C.Instant>, jobLimit: Duration
     ) -> @Sendable () async throws -> Void {
         let clock = clock
         return {
@@ -482,12 +609,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                                 // error, even a CancellationError, means not started.
                                 if Task.isCancelled { throw CancellationError() }
                                 try await clock.sleep(until: startBy, tolerance: nil)
-                                return false
+                                return retired.isSet
                             }
                         }
                         race.addTask {
                             try await clock.sleep(until: startBy, tolerance: nil)
-                            return false
+                            return retired.isSet
                         }
                         let first = try await race.next() ?? false
                         race.cancelAll()

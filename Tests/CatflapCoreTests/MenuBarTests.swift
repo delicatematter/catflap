@@ -99,7 +99,7 @@ final class Checks: @unchecked Sendable {
         engine: FakeEngine = FakeEngine(hang: true), maxVMs: Int = 2,
         grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         relaunchedAt: Date? = nil, hostNow: @escaping @Sendable () -> Duration = Deadlines.uptime,
-        host: (any VMHost)? = nil, checkLeftovers: Bool = false
+        host: (any VMHost)? = nil, checkLeftovers: Bool = false, connects: Bool = true
     ) throws {
         let fixture = try Fixture()
         self.fixture = fixture
@@ -123,7 +123,7 @@ final class Checks: @unchecked Sendable {
                     return report
                 },
                 makeScheduler: { _, _, _ in
-                    let s = FakeScheduler()
+                    let s = FakeScheduler(connects: connects)
                     schedulers.add(s)
                     return s
                 },
@@ -157,14 +157,15 @@ final class Checks: @unchecked Sendable {
 
 extension VMSuites {
     @MainActor @Suite struct MenuBarTests {
-        @Test func theMenuShowsIdleRunningVMsTheirTotalsAndRecentJobs() async throws {
+        @Test func theMenuShowsWaitingForJobsRunningVMsTheirTotalsAndRecentJobs() async throws {
             let b = try Bar()
             try b.token.set(Data(fakeToken.utf8))
             b.checks.add(.fake(passing: true))
             b.bar.start()
             try await until { b.made.count == 1 && b.scheduler.asked == 1 }
             var m = b.model()
-            #expect(m.word == .idle)
+            try await until { b.model().word == .waiting }
+            m = b.model()
             #expect(m.glyph == .flap)
             #expect(m.vms.isEmpty && m.totals == nil && m.recent.isEmpty)
             #expect(m.check == .passed)
@@ -512,7 +513,7 @@ extension VMSuites {
             var form = SettingsForm(b.bar.settings)
             form.token.text = fakeToken
             try await b.bar.save(form)
-            #expect(b.model().word == .idle, "entry and token, without a restart")
+            try await until { b.model().word == .waiting }
 
             form = SettingsForm(b.bar.settings)
             form.github.removeAll()

@@ -45,6 +45,11 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Because:** settings are many and structured. An unknown key is refused, so a typo cannot silently take a default. Each number has a range. Decided while building.
 
 ### The menu reads a state stream
-**Chose:** `Dispatcher.states` carries each change. Per VM it gives the label, the start time, and the CPUs and memory the VM was given. It also gives the last 5 ended jobs, kept in memory only. The state also says whether the dispatcher is paused.
+**Chose:** `Dispatcher.states` carries each change. Per VM it gives the label, the start time, and the CPUs and memory the VM was given. It also gives the offers waiting for a slot, whether a base disk is being built, each scheduler's connection, and the last 5 ended jobs, kept in memory only. The state also says whether the dispatcher is paused.
 **Over:** use in the state.
 **Because:** use is asked of the VM host only while the menu is open ([menubar.md](menubar.md)). Decided while building.
+
+### A scheduler reports its connection as a value
+**Chose:** `run` gets a callback and calls it with `Connection` on each change: `notConnected(reason)` or `connected`. A scheduler starts as not connected with no reason. A scheduler that keeps no connection reports connected at once. The reason is the entry's name, then the failing step's short form: `example-org: HTTP 403`, `example-org: no answer`. It holds no secret and no address. The dispatcher cleans and cuts it like a label and puts it in the state, one per scheduler in the settings' order. The GitHub scheduler is connected once its session opens and after each poll that works. A failed open or a dropped poll is not connected.
+**Over:** the menu reading the log.
+**Because:** a log line is for people and changes with its wording. Decided in issue 29.

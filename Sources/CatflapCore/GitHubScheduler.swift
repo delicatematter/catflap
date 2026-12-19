@@ -41,6 +41,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private var waiter: (id: UUID, c: CheckedContinuation<Offer, Error>)?
     private var runners: [String: Runner] = [:]
     private var signals: [Signal: [UUID: CheckedContinuation<Void, Error>]] = [:]
+    private var report: @Sendable (Connection) -> Void = { _ in }
+    private var connection: Connection?
 
     private struct Waiting {
         var job: Int64
@@ -104,7 +106,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         runners[id.raw] = nil
     }
 
-    public func run() async {
+    public func run(_ report: @escaping @Sendable (Connection) -> Void) async {
+        self.report = report
         while !Task.isCancelled {
             do {
                 try await openSession()
@@ -113,10 +116,12 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 break
             } catch let e as GitHubError where e.status == 409 && e.step == Self.openStep {
                 // A crash leaves the old session open; how long GitHub keeps it is not known.
+                setConnection(.notConnected("\(target.organization): session already open"))
                 let wait = sessionBackoff.next()
                 log("a session for this scale set is already open; trying again in \(wait)")
                 try? await clock.sleep(for: wait)
             } catch {
+                setConnection(.notConnected("\(target.organization): \(Self.problem(error))"))
                 let wait = sessionBackoff.next()
                 log("\(error); trying again in \(wait)")
                 await closeSession()
@@ -126,6 +131,25 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         // Cancelled: the close must still reach GitHub.
         await Task.detached { await self.closeSession() }.value
         http.close()
+    }
+
+    /// Told only on a change.
+    private func setConnection(_ c: Connection) {
+        guard c != connection else { return }
+        connection = c
+        report(c)
+    }
+
+    /// `HTTP 403`, or a few constant words: never an address or a body.
+    static func problem(_ error: any Error) -> String {
+        guard let e = error as? GitHubError else { return "failed" }
+        if let status = e.status { return "HTTP \(status)" }
+        let known = [
+            ("refused the host", "refused a host"), ("unreadable answer", "unreadable answer"),
+            ("unusable answer", "unusable answer"), ("answer over", "answer too large"),
+            ("more than one", "more than one scale set"), ("tried less than a minute ago", "token used under a minute ago"),
+        ]
+        return known.first { e.step.contains($0.0) }?.1 ?? "no answer"
     }
 
     // MARK: Offers
@@ -349,6 +373,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         let (id, queue, token, statistics) = try readSession(answer.body, step: Self.openStep)
         session = (id, queue, token)
         lastMessageID = 0
+        setConnection(.connected)
         log("listening for jobs as \(target.name)")
         // Jobs queued before the session opened come as messages; these only explain the wait.
         let available = statistics?.totalAvailableJobs ?? 0, assigned = statistics?.totalAssignedJobs ?? 0
@@ -453,6 +478,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 }
             } catch let e as GitHubError where e.status == nil {
                 // A dropped connection: the same session, after a pause.
+                setConnection(.notConnected("\(target.organization): \(Self.problem(e))"))
                 let wait = backoff.next()
                 log("\(e); trying again in \(wait)")
                 try await clock.sleep(for: wait)
@@ -474,6 +500,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             }
             backoff.reset()
             sessionBackoff.reset()
+            setConnection(.connected)
             await pump()
             if answer.status == 200 { logWaiting() }
         }

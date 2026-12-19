@@ -6,6 +6,8 @@ import CatflapCore
 final class RowView: NSView {
     enum Row: Equatable {
         case header(MenuModel.Word)
+        /// Under the state: why a scheduler is not connected.
+        case problem(String)
         case vm(MenuModel.VMRow)
         case totals(MenuModel.Totals)
         case section(String)
@@ -21,6 +23,7 @@ final class RowView: NSView {
         var key: String {
             switch self {
             case .header: "header"
+            case .problem: "problem"
             case .vm(let r): "vm \(r.id)"
             case .totals: "totals"
             case .section(let s): "section \(s)"
@@ -55,7 +58,7 @@ final class RowView: NSView {
         self.press = press
         let height: CGFloat = if case .section = row { 20 } else { 22 }
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: height))
-        if case .vm = row, let stop {
+        if case .vm(let r) = row, r.stoppable, let stop {
             let button = StopButton { [weak self] in
                 if case .vm(let r) = self?.row { stop(r.id) }
             }
@@ -98,12 +101,18 @@ final class RowView: NSView {
             let dot: NSColor? = switch word {
             case .running: .systemGreen
             case .blocked: .systemRed
-            case .idle, .paused, .checking, .pending: nil
+            case .paused, .checking, .pending, .connecting, .waiting: nil
             }
             if let dot {
                 dot.setFill()
                 NSBezierPath(ovalIn: NSRect(x: Self.right - w - 12, y: 7.5, width: 7, height: 7)).fill()
             }
+        case .problem(let line):
+            text(line, .systemFont(ofSize: 11), secondary, right: Self.right, maxWidth: Self.right - Self.textX)
+        case .vm(let r) where r.word != nil:
+            text(r.label, body, primary, x: Self.textX, maxWidth: Self.right - 90 - Self.textX)
+            // Under the pointer the Stop button takes its place.
+            if let word = r.word, !(hot && r.stoppable) { text(word.rawValue, body, secondary, right: Self.right) }
         case .vm(let r):
             // Room for `12.5/16 GB` and the meter with `15.9/16`, and the label as wide as with given amounts.
             let memLeft = Self.right - 68

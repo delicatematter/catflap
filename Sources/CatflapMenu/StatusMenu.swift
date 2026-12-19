@@ -73,7 +73,7 @@ import CatflapCore
 
     // MARK: Items
 
-    private enum Entry {
+    enum Entry {
         case row(RowView.Row)
         case separator
         case action(MenuModel.Action)
@@ -87,8 +87,8 @@ import CatflapCore
         }
     }
 
-    private func entries(_ m: MenuModel) -> [Entry] {
-        var out: [Entry] = [.row(.header(m.word)), .separator]
+    static func entries(_ m: MenuModel) -> [Entry] {
+        var out: [Entry] = [.row(.header(m.word))] + (m.problem.map { [.row(.problem($0))] } ?? []) + [.separator]
         let actions = { (list: [MenuModel.Action]) -> [Entry] in
             list.map {
                 switch $0 {
@@ -116,7 +116,7 @@ import CatflapCore
     /// Updates the items in place when the rows are the same ones, so an open
     /// menu keeps its highlight; otherwise builds them again.
     private func fill(_ m: MenuModel) {
-        let list = entries(m)
+        let list = Self.entries(m)
         if list.map(\.key) == keys {
             for (entry, item) in zip(list, menu.items) {
                 switch entry {
@@ -145,7 +145,8 @@ import CatflapCore
                     })
                 // A VM row highlights for its Stop button; Check Isolation and Start at Login are actions.
                 switch r {
-                case .vm, .check, .login: item.isEnabled = true
+                case .vm(let v): item.isEnabled = v.stoppable
+                case .check, .login: item.isEnabled = true
                 default: item.isEnabled = false
                 }
                 menu.addItem(item)

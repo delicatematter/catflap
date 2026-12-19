@@ -63,14 +63,14 @@ extension CheckCategory {
 /// The views draw this and nothing else.
 public struct MenuModel: Sendable, Equatable {
     public enum Word: String, Sendable {
-        case idle = "Idle", running = "Running", paused = "Paused", checking = "Checking", blocked = "Blocked"
-        case pending = "Pending Configuration"
+        case running = "Running", paused = "Paused", checking = "Checking", blocked = "Blocked"
+        case pending = "Pending Configuration", connecting = "Connecting", waiting = "Waiting for jobs"
     }
 
     public enum Glyph: Sendable, Equatable {
         /// The closed flap: nothing runs.
         case flap
-        /// The cat, with the number of running VMs.
+        /// The cat, with the number of jobs.
         case cat(Int)
         /// The closed flap with the red dot: the check failed.
         case blocked
@@ -89,13 +89,25 @@ public struct MenuModel: Sendable, Equatable {
         public var memoryBytes: UInt64
     }
 
+    /// A row that is not yet a running VM shows this word in place of its values.
+    public enum RowWord: String, Sendable {
+        case queued = "Queued", starting = "Starting", building = "Building"
+    }
+
     public struct VMRow: Sendable, Equatable, Identifiable {
         public var id: UUID
         public var label: String
+        /// Nil once the VM runs its job.
+        public var word: RowWord?
         public var time: String
         public var cpu: Amount
         public var memory: Amount
+        /// A VM, starting or running, can be stopped; a queued job or a base disk cannot.
+        public var stoppable: Bool
     }
+
+    /// The base disk's row.
+    public static let baseDiskID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 
     public struct Totals: Sendable, Equatable {
         public var cpu: Amount
@@ -124,6 +136,8 @@ public struct MenuModel: Sendable, Equatable {
     }
 
     public var word: Word
+    /// Under the state while Connecting: the first scheduler's last problem.
+    public var problem: String?
     public var glyph: Glyph
     public var vms: [VMRow]
     /// Nil when nothing runs.
@@ -141,20 +155,42 @@ public struct MenuModel: Sendable, Equatable {
     /// Until a check has failed, that reads Checking, not Blocked. A VM in
     /// `used` shows its use over what it was given, bounded by that.
     /// `configured` is false while no scheduler could offer a job.
+    /// `unstarted` holds the problems of schedulers that could not be made.
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
-        configured: Bool = true, startsAtLogin: Bool, loginWord: String? = nil, used: [UUID: Used] = [:], now: Date
+        configured: Bool = true, unstarted: [String] = [], startsAtLogin: Bool, loginWord: String? = nil,
+        used: [UUID: Used] = [:], now: Date
     ) {
         let blocked = !running && check == .failed
         let checking = !running && !blocked
+        let jobs = state.vms.count + state.queued.count
+        // The schedulers not connected, each with its last problem if it has one.
+        var down: [String?] = []
+        for case .notConnected(let reason) in state.connections { down.append(reason) }
+        down += unstarted.map(Optional.some)
         word =
             blocked
             ? .blocked
             : checking
                 ? .checking
-                : state.paused ? .paused : !state.vms.isEmpty ? .running : configured ? .idle : .pending
-        glyph = blocked ? .blocked : state.vms.isEmpty || checking ? .flap : .cat(state.vms.count)
-        vms = state.vms.map { vm in
+                : state.paused
+                    ? .paused
+                    : jobs > 0 ? .running : !configured ? .pending : down.isEmpty ? .waiting : .connecting
+        problem = word == .connecting ? down.lazy.compactMap { $0 }.first : nil
+        glyph = blocked ? .blocked : jobs == 0 || checking ? .flap : .cat(jobs)
+        let base =
+            state.building
+            ? [
+                VMRow(
+                    id: Self.baseDiskID, label: "Base disk", word: .building, time: "", cpu: Amount(text: "", fraction: nil),
+                    memory: Amount(text: "", fraction: nil), stoppable: false)
+            ] : []
+        let queued = state.queued.map {
+            VMRow(
+                id: $0.id, label: $0.label, word: .queued, time: "", cpu: Amount(text: "", fraction: nil),
+                memory: Amount(text: "", fraction: nil), stoppable: false)
+        }
+        vms = base + state.vms.map { vm in
             let u = used[vm.id]
             var cpu = Amount(text: Self.cores(vm.cpus), fraction: nil)
             var memory = Amount(text: "\(vm.memoryGiB) GB", fraction: nil)
@@ -167,9 +203,10 @@ public struct MenuModel: Sendable, Equatable {
                 memory.text = "\(Self.tenths(gib))/\(memory.text)"
             }
             return VMRow(
-                id: vm.id, label: vm.label, time: Self.clock(vm.startedAt.map { now.timeIntervalSince($0) } ?? 0),
-                cpu: cpu, memory: memory)
-        }
+                id: vm.id, label: vm.label, word: vm.startedAt == nil ? .starting : nil,
+                time: Self.clock(vm.startedAt.map { now.timeIntervalSince($0) } ?? 0), cpu: cpu, memory: memory,
+                stoppable: true)
+        } + queued
         let cpuCap = settings.maxVMs * settings.cpus, memoryCap = settings.maxVMs * settings.memoryGiB
         totals =
             state.vms.isEmpty

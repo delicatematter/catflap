@@ -157,6 +157,9 @@ public struct SchedulerSettings: Sendable, Equatable, Decodable {
         self.options = options
     }
 
+    /// How the menu names the entry: its organization, or its kind.
+    public var entryName: String { Offer.cleanLabel(options["organization"] ?? kind) }
+
     private enum Keys: String, CodingKey { case kind, options }
 
     public init(from decoder: any Decoder) throws {

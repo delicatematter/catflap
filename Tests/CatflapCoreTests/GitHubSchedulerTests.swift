@@ -128,6 +128,16 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        @Test func aRefusedRegistrationReportsItsProblemAndAnOpenSessionClearsIt() async throws {
+            let g = try GitHubServed()
+            g.github.failedRegistrations = 1
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: HTTP 500")] }
+            // Past the once-a-minute floor on the owner's token.
+            g.clock.advance(by: .seconds(60))
+            try await waitForAsync { await g.state().connections == [.connected] }
+            await g.shutDown()
+        }
+
         @Test func aDroppedConnectionReconnects() async throws {
             let g = try GitHubServed()
             try await g.waitForPolls()

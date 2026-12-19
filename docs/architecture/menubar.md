@@ -41,7 +41,7 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Because:** a standard item cannot hold columns, a Stop button that shows on hover, or a word flush with the key equivalents. Decided while building.
 
 ### Glyphs are drawn from the SVG shapes
-**Chose:** `Glyph` draws the shapes of `design/glyph-*.svg` with Core Graphics. Idle and running are template images. Blocked is not a template: its flap takes the menu bar's text color and its dot stays red.
+**Chose:** `Glyph` draws the shapes of `design/glyph-*.svg` with Core Graphics. The closed flap and the cat are template images. Blocked is not a template: its flap takes the menu bar's text color and its dot stays red.
 **Over:** loading the SVG files.
 **Because:** `NSImage` renders the SVG masks blurred. Measured: the drawn glyphs differ from a resvg render of the SVGs only in edge antialiasing. Decided while building.
 
@@ -50,10 +50,10 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Over:** stopping VMs on pause.
 **Because:** a pause should not throw away work. Decided while building (issue 8).
 
-### Saving settings restarts changed schedulers, not the VMs
-**Chose:** if the schedulers changed, `Dispatcher.apply` stops the old ones, builds the new base if needed, and starts the new ones. If only the caps changed, the schedulers go on and new VMs get the new caps. A running VM keeps what it was given, and its ending goes to the scheduler that offered it.
-**Over:** restarting the app.
-**Given up:** when the schedulers restart, an old GitHub scheduler's session closes. A VM whose job did start ends when its runner exits. Planned: measure what GitHub does with a job that had not yet been seen to start.
+### A save never changes work under way
+**Chose:** a save stops, restarts and resizes no VM that runs or starts. Each keeps the caps it started with. New caps apply to the next VM. `VMs at once` set below the number running stops nothing; no VM starts until the count is under the cap. A save that changes only caps touches no scheduler. A changed GitHub entry restarts only its own scheduler, and a new token restarts all. The dispatcher tells them apart by the scheduler object: `MenuBar` hands it the ones it keeps. A replaced scheduler's VMs go on, and the start limit no longer stops them, since the old scheduler can no longer say their job started. The job limit still holds.
+**Over:** restarting every scheduler on any change, which stopped a VM whose job had not yet been seen to start.
+**Given up:** a replaced scheduler's VM whose job never starts runs to its job limit.
 
 ### Settings live in the container
 **Chose:** the same JSON `serve` reads, at `Application Support/Catflap/settings.json` in the app's container. The window edits the GitHub schedulers and the caps; the image, setup script and command stay as the file has them. With no file, the app runs the Actions runner image with no scheduler, and builds no base.
@@ -85,9 +85,24 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Chose:** the Isolation section has two halves. The left one shows Mac, and under it five categories, indented: Sandbox, Mounts, Devices, Network and Leftovers. The right one shows Local network and Internet. Each half is a grid: marks in one column, names in one, words in one. Each check line gets its category where the line is made. The binaries' links and the probe VM's exit count as Sandbox. Each line shows a mark, its name and one word when every line in it passed: `Enforced`, `None`, `Denied`, `Blocked` or `Reachable`. Otherwise the mark is red and the word is its first failed line. The word takes the rest of its half, wraps onto a second line, and is cut in the middle only past that. Mac reads `Isolated` when all five pass, and `Failed` when one fails; the failed category carries the reason. Before a check ends the section reads Checking. While a check runs, the header shows a spinner. The window reads the result every second. It has no button: Check Isolation in the menu runs the check. The full report stays in `catflap check` and the Logs window.
 **Over:** one row per check line, which ran to 60 rows on a Mac with many listening ports.
 
-### Pending Configuration
-**Chose:** the menu reads Pending Configuration instead of Idle when no scheduler could offer a job. That is when no GitHub entry is saved, or no token is stored. Checking, Blocked and Paused come first. The glyph is the closed flap. The menu reads Idle as soon as an entry and a token are saved.
-**Because:** Idle said all was well when no job could ever run. Decided in issue 24.
+### The state says whether a job can reach this Mac
+**Chose:** the header reads the first that holds:
+
+| State | When |
+|---|---|
+| Checking | the first isolation check has not ended |
+| Blocked | the check failed |
+| Paused | paused |
+| Running | a job has a row |
+| Pending Configuration | no GitHub entry, or no token |
+| Connecting | a scheduler has not opened its job session, or is retrying |
+| Waiting for jobs | every scheduler is connected |
+
+While Connecting, one line under the state shows the first scheduler's last problem as it reported it, like `example-org: HTTP 403`. It goes when that session opens. The glyph is the closed flap until a job has a row; then the cat shows the number of jobs.
+**Because:** Idle hid whether a job could reach this Mac, even while connected and fetching. Decided in issue 29.
+
+### A job has a row from the moment it is handed over
+**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then the run time and use. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. A queued job and the base disk have no Stop.
 
 ### Logs are the last lines in memory
 **Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file or the system log.

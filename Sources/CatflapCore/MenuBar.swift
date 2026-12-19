@@ -86,6 +86,10 @@ public enum LoginState: Sendable {
     private var usage = UsageMeter()
     private var usageTask: Task<Void, Never>?
     private var usageAsked: C.Instant?
+    /// The schedulers the dispatcher runs, with the entry each was made from.
+    private var made: [(entry: SchedulerSettings, scheduler: any Scheduler)] = []
+    /// Why an entry has no scheduler, like `example-org: no token`.
+    private var unstarted: [String] = []
 
     /// The VMs' usage is asked at most this often, and only while the menu is open.
     public static var usageEvery: Duration { .seconds(2) }
@@ -109,7 +113,7 @@ public enum LoginState: Sendable {
         let login = parts.login.state
         return MenuModel(
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
-            configured: configured, startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
+            configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
             used: usage.used, now: now)
     }
 
@@ -221,10 +225,11 @@ public enum LoginState: Sendable {
     public func form() -> SettingsForm { SettingsForm(settings, tokenStored: tokenIsSet) }
 
     /// Checks and saves the form, and stores a typed token. Nothing is stored
-    /// unless all of it passes. New VMs get the new settings; running VMs go
-    /// on. The schedulers restart only if they or the token changed. Returns
-    /// once the dispatcher has them, so an offer taken after Save gets them,
-    /// and only then asks the window to close.
+    /// unless all of it passes. New VMs get the new settings; no VM that runs
+    /// or starts is stopped or resized. Only a scheduler whose entry changed
+    /// starts again, or every one if the token changed. Returns once the
+    /// dispatcher has them, so an offer taken after Save gets them, and only
+    /// then asks the window to close.
     public func save(_ form: SettingsForm) async throws {
         saving = true
         defer { saving = false }
@@ -240,7 +245,7 @@ public enum LoginState: Sendable {
         changed()
         if let dispatcher {
             if restart {
-                let (setup, schedulers) = build(new)
+                let (setup, schedulers) = build(new, keeping: typed.isEmpty ? made : [])
                 await dispatcher.apply(new, setup: setup, schedulers: schedulers)
             } else {
                 await dispatcher.apply(new, setup: try? new.setup.map(parts.loadSetup), schedulers: nil)
@@ -305,28 +310,35 @@ public enum LoginState: Sendable {
 
     private func log(_ line: String) { logs.note(line) }
 
-    private func restartSchedulers() {
-        guard let dispatcher else { return }
-        let (setup, schedulers) = build(settings)
-        let settings = settings
-        Task { await dispatcher.apply(settings, setup: setup, schedulers: schedulers) }
-    }
-
-    /// A scheduler that cannot be made is left out, with a log line.
-    private func build(_ settings: Settings) -> (SetupScript?, [any Scheduler]) {
+    /// A scheduler in `keeping` made from an equal entry goes on; the rest
+    /// are made. One that cannot be made is left out, with a log line and
+    /// its problem in `unstarted`.
+    private func build(
+        _ settings: Settings, keeping: [(entry: SchedulerSettings, scheduler: any Scheduler)] = []
+    ) -> (SetupScript?, [any Scheduler]) {
+        made = []
         let setup: SetupScript?
         do { setup = try settings.setup.map(parts.loadSetup) } catch {
             log("no scheduler runs: \(error)")
+            unstarted = settings.schedulers.map { "\($0.entryName): no setup script" }
             return (nil, [])
         }
+        unstarted = []
+        var keeping = keeping
         let logs = logs
-        let schedulers = settings.schedulers.compactMap { s -> (any Scheduler)? in
-            do { return try parts.makeScheduler(s, settings.maxVMs) { logs.note($0) } } catch {
+        for s in settings.schedulers {
+            if let i = keeping.firstIndex(where: { $0.entry == s }) {
+                made.append(keeping.remove(at: i))
+                continue
+            }
+            do {
+                made.append((s, try parts.makeScheduler(s, settings.maxVMs) { logs.note($0) }))
+            } catch {
                 log("a scheduler was left out: \(error)")
-                return nil
+                unstarted.append("\(s.entryName): \(s.kind == "github" && !tokenIsSet ? "no token" : "cannot start")")
             }
         }
-        return (setup, schedulers)
+        return (setup, made.map(\.scheduler))
     }
 
     private func startDispatcher(_ report: CheckReport) {
@@ -361,7 +373,7 @@ public enum LoginState: Sendable {
         guard !quitting else { return }
         dispatcher = nil
         running = nil
-        state.vms = []
+        clearRows()
         if let at = parts.relaunchedAt, (0..<Self.relaunchWindow).contains(parts.now().timeIntervalSince(at)) {
             log("the VM host was lost again soon after a relaunch; no job runs")
             blockLost()
@@ -378,8 +390,15 @@ public enum LoginState: Sendable {
         await watching?.value
         dispatcher = nil
         self.running = nil
-        state.vms = []
+        clearRows()
         changed()
+    }
+
+    private func clearRows() {
+        state.vms = []
+        state.queued = []
+        state.building = false
+        state.connections = []
     }
 }
 

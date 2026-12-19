@@ -63,6 +63,26 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
 
     var asked: Int { lock.withLock { _asked } }
     var ended: [(Offer.ID, Ending)] { lock.withLock { _ended } }
+    /// False: `run` reports only what a test tells it.
+    let connects: Bool
+    private var reporter: (@Sendable (Connection) -> Void)?
+    private var _runs = 0
+    /// How many times `run` was called: once per connection.
+    var runs: Int { lock.withLock { _runs } }
+
+    init(connects: Bool = true) { self.connects = connects }
+
+    func run(_ report: @escaping @Sendable (Connection) -> Void) async {
+        lock.withLock {
+            _runs += 1
+            reporter = report
+        }
+        if connects { report(.connected) }
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
+
+    /// As the scheduler would report it, once `run` has started.
+    func report(_ c: Connection) { lock.withLock { reporter }?(c) }
 
     func add(_ id: String, label: String? = nil, config: Data = Data("cfg".utf8)) {
         let offer = Offer(id: Offer.ID(id), label: label ?? "job \(id)", config: config)

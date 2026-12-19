@@ -42,6 +42,8 @@ final class FakeEngine: Engine, @unchecked Sendable {
     let stopHangs: Bool
     /// Only job VMs' stops hang, so a base can still be built.
     let jobStopHangs: Bool
+    /// Job VMs boot only once this opens.
+    let jobBootGate: Latch?
     /// What this engine's prep VMs write, so two engines' bases differ.
     let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
@@ -54,8 +56,9 @@ final class FakeEngine: Engine, @unchecked Sendable {
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
         prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false,
-        jobStopHangs: Bool = false
+        jobStopHangs: Bool = false, jobBootGate: Latch? = nil
     ) {
+        self.jobBootGate = jobBootGate
         self.jobStopHangs = jobStopHangs
         self.stopHangs = stopHangs
         self.prepFailures = prepFailures
@@ -94,9 +97,17 @@ final class FakeEngine: Engine, @unchecked Sendable {
             }
             return machine
         }
+        if mode == "run", let jobBootGate { await jobBootGate.wait() }
         spec.console.write(Data(console.utf8))
         if !hang { machine.stopped.open() }
         return machine
+    }
+
+    /// Boot `number`'s guest exits with `code`, as a job that ended.
+    func exit(_ number: Int, code: Int32 = 0) {
+        let (boot, machine) = lock.withLock { (_boots[number], _machines[number]) }
+        boot.spec.console.write(Data("catflap-exit \(code)\n".utf8))
+        machine.stopped.open()
     }
 }
 
