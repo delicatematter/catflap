@@ -22,8 +22,9 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 | 9 | `POST AS/.../{id}/generatejitconfig`, `{name, workFolder}` | A one-job config for a new runner name | admin | source only, `client.go:780` |
 | 10 | `PATCH AS/.../{id}/sessions/{sessionId}` | A new queue token after a 401 | admin | source only, `session_client.go:81` |
 | 11 | `DELETE AS/.../{id}/sessions/{sessionId}` | Close the session at shutdown | admin | source only, `session_client.go:74` |
+| 12 | `DELETE AS/_apis/distributedtask/pools/0/agents/{runnerId}` | Remove a runner that took no job; the id is `runner.id` in call 9's answer | admin | source only, `client.go:881` |
 
-Not used: runner groups (the default group is id 1, as in the client's example), deleting the scale set, removing runners, GitHub App tokens.
+Not used: runner groups (the default group is id 1, as in the client's example), deleting the scale set, GitHub App tokens.
 
 ### Most of it is public preview
 **Chose:** calls 2 to 11 although only call 1 is documented. The client's README says "Public Preview".
@@ -31,12 +32,28 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Because:** Catflap does not poll GitHub every few seconds for job updates. GitHub's ARC uses this client as its only API client.
 **Given up:** if GitHub changes a path, a field or the version string, the scheduler logs the failing step with its HTTP status and retries with backoff. No job runs until the code follows. The VM, relay and check do not use these calls.
 
+### The statistics are the demand
+**Chose:** Catflap wants one runner per job assigned to the scale set, capped by the settings' most VMs. It reads `statistics.totalAssignedJobs` from the session when it opens and from each message. A runner of ours counts until its job completes, whether or not it has a job yet. So does a job a message named that waits for its runner, and the job being acquired. When the count is above them, Catflap starts the difference. Each runner gets a fresh name and its own one-job config, but only while the dispatcher has a free slot. A runner started this way has no job name: its row shows the scale set's name until `JobStarted` names its job.
+**Over:** starting a VM only when a message names a job. A job GitHub assigned before the session opened never gets such a message, so four real runs stayed queued for hours. Decided in issue 36.
+**Because:** this is what GitHub's client does, checked against github.com/actions/scaleset at f7a32d45:
+
+| | GitHub's client | Catflap |
+|---|---|---|
+| Field | `statistics.totalAssignedJobs`; its README says it counts running jobs too | the same |
+| When read | the session's statistics before the first poll, then each message's (`listener.go:140`, `listener.go:169`) | the same; a session refresh keeps the last count |
+| Cap | `min(maxRunners, minRunners + assigned)` (`examples/dockerscaleset/scaler.go:70`) | `min(most VMs, assigned)`; no idle runners |
+| Counted as covered | every runner it started, idle or busy, until `JobCompleted` names it | the same, plus a named job that waits for its runner and the job being acquired |
+| Too many runners | ignored: `JobCompleted` removes runners | the extra runners not yet asked for are dropped |
+| Runner that gets no job | kept | stopped at the start limit, its registration removed (call 12) |
+
+**Logs:** `github: 4 assigned, starting 4`, or `github: 4 assigned, starting 2: VM limit 2`. A count that asks for nothing logs nothing.
+**Not confirmed without a live call:** that a message always carries statistics. One without them leaves the count as it was.
+
 ### A job is acquired only for a free slot
-**Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job assigned to the scale set gets a fresh runner name and one one-job config: one offer per job. A job counts as assigned when the acquire answer names it or a `JobAssigned` message names it, whoever acquired it. A second assignment of a job that has a live runner adds nothing. `JobStarted` for our runner name and its job tells the core it started. `JobCompleted` tells it the job is over; a VM still running 30 s later is stopped. A `JobCompleted` with no runner name means GitHub took the assignment back, so that job's runner is stopped too, and the next `JobAssigned` gets a new one. Jobs seen with no free slot are remembered, at most 100.
-**Over:** the client's way: boot as many runners as `statistics.totalAssignedJobs` says. And over the first build, which started a VM only on a `JobAssigned` for a job it had acquired.
-**Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. GitHub's client never reads `JobAssigned`, and its README says to scale on the statistics, so waiting for that message could leave an acquired job with no runner. The first real job stayed queued that way, with no log line to say why. The capacity header sends the settings' cap, as advice to GitHub.
+**Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job acquired, or named by a `JobAssigned` message, gets a runner with its name on the row. A `JobAssigned` for a job that may already be in the count takes a runner the count wanted; while one of ours waits with no job, it starts none. A second assignment of a job that has a live runner adds nothing. `JobStarted` for one of our runner names tells the core it started, whatever job it names: GitHub gives any idle runner of the scale set any assigned job. `JobCompleted` tells it the job is over; a VM still running 30 s later is stopped. A `JobCompleted` with no runner name means GitHub took the assignment back, so a runner kept for that job that has not started is stopped too. Jobs seen with no free slot are remembered, at most 100.
+**Over:** booting runners without a free slot.
+**Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. The capacity header sends the settings' cap, as advice to GitHub.
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
-**Revisit if:** a real run logs assigned jobs at start that never get a `JobAssigned`: then the statistics must start runners with no job id.
 
 ### GitHub is not trusted
 **Chose:** every answer is cut off at 1 MiB before it is parsed; the largest known one is 50 job messages. Each call has a deadline. Redirects are refused; only HTTPS is called. Strings from GitHub are data: labels are cleaned, the session id must be a UUID, the config must be base64 of at most 64 KB. An unknown message type is acknowledged and ignored; a malformed one is logged without its body. Log lines name the step and status, never a URL, token or body.

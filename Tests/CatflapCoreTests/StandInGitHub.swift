@@ -37,6 +37,9 @@ final class StandInGitHub: @unchecked Sendable {
     private var available: Set<Int64> = []
     private var acquiredIDs: Set<Int64> = []
     private var jobs: [Int64: (repo: String, name: String)] = [:]
+    /// Jobs assigned to the scale set and not completed: the statistics' demand.
+    private var assignedIDs: Set<Int64> = []
+    private var nextRunnerID: Int64 = 1
 
     // Set by a test before or while the scheduler runs.
     var sessionConflicts = 0
@@ -61,8 +64,11 @@ final class StandInGitHub: @unchecked Sendable {
     var failedRegistrations = 0
     /// Whether an acquire queues a JobAssigned message.
     var assignedMessages = true
-    /// The statistics a new session reports.
-    var sessionStatistics: [String: Int] = ["totalAvailableJobs": 0, "totalAssignedJobs": 0]
+    /// The statistics a new session reports, if not the stand-in's own count.
+    var sessionStatistics: [String: Int]?
+
+    /// Jobs GitHub assigned to the scale set with no message, as before a session opens.
+    func assignWithoutMessage(_ ids: [Int64]) { lock.withLock { assignedIDs.formUnion(ids) } }
 
     /// Every admin token given so far stops working.
     func revokeAdminTokens() { lock.withLock { adminTokens = [] } }
@@ -102,8 +108,19 @@ final class StandInGitHub: @unchecked Sendable {
 
     // MARK: What a test sends
 
-    /// One message holding `jobs`, as GitHub batches them.
+    /// One message holding `jobs`, as GitHub batches them. Its statistics
+    /// count the assignments and completions it holds.
     func push(_ jobs: [[String: Any]]) {
+        lock.withLock {
+            for m in jobs {
+                guard let id = m["runnerRequestId"] as? Int64 else { continue }
+                switch m["messageType"] as? String {
+                case "JobAssigned": assignedIDs.insert(id)
+                case "JobCompleted": assignedIDs.remove(id)
+                default: break
+                }
+            }
+        }
         let text = String(decoding: (try? JSONSerialization.data(withJSONObject: jobs)) ?? Data(), as: UTF8.self)
         pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": text])
     }
@@ -112,7 +129,7 @@ final class StandInGitHub: @unchecked Sendable {
         lock.withLock {
             var envelope = fields
             envelope["messageId"] = nextMessageID
-            envelope["statistics"] = ["totalAssignedJobs": 999, "totalAvailableJobs": 999]
+            envelope["statistics"] = statistics
             messages.append((nextMessageID, (try? JSONSerialization.data(withJSONObject: envelope)) ?? Data()))
             nextMessageID += 1
         }
@@ -150,6 +167,17 @@ final class StandInGitHub: @unchecked Sendable {
     }
 
     var acquired: Set<Int64> { lock.withLock { acquiredIDs } }
+
+    /// Runner registrations removed, by id.
+    var removedRunners: [Int64] {
+        requests.filter { $0.method == "DELETE" && $0.path.hasPrefix("/as/_apis/distributedtask/pools/0/agents/") }
+            .compactMap { Int64($0.path.split(separator: "/").last ?? "") }
+    }
+
+    /// Called with the lock held.
+    private var statistics: [String: Int] {
+        ["totalAssignedJobs": assignedIDs.count, "totalAvailableJobs": available.count]
+    }
 
     // MARK: HTTP
 
@@ -268,6 +296,7 @@ final class StandInGitHub: @unchecked Sendable {
                 let got = ids.filter { available.contains($0) && !acquiredIDs.contains($0) }
                 acquiredIDs.formUnion(got)
                 available.subtract(got)
+                assignedIDs.formUnion(got)
                 return got
             }
             for id in got where assignedMessages {
@@ -284,7 +313,14 @@ final class StandInGitHub: @unchecked Sendable {
         case ("POST", "\(set)/\(scaleSetID)/generatejitconfig"):
             guard auth == admin else { return respond(c, 401) }
             let name = (try? JSONSerialization.jsonObject(with: r.body) as? [String: String])?["name"] ?? ""
-            respond(c, 200, ["runner": ["id": 1, "name": name, "runnerScaleSetId": scaleSetID], "encodedJITConfig": jitConfig(name)])
+            let id = lock.withLock { () -> Int64 in
+                defer { nextRunnerID += 1 }
+                return nextRunnerID
+            }
+            respond(c, 200, ["runner": ["id": id, "name": name, "runnerScaleSetId": scaleSetID], "encodedJITConfig": jitConfig(name)])
+        case ("DELETE", let p) where p.hasPrefix("/as/_apis/distributedtask/pools/0/agents/"):
+            guard auth == admin else { return respond(c, 401) }
+            respond(c, 204)
         case ("GET", "/queue"):
             if lock.withLock({ () -> Bool in
                 if expireQueueTokenOnce {
@@ -343,7 +379,7 @@ final class StandInGitHub: @unchecked Sendable {
         }
         return [
             "sessionId": id, "ownerName": "catflap", "messageQueueUrl": queueAddress ?? "\(api.absoluteString)/queue",
-            "messageQueueAccessToken": token, "statistics": sessionStatistics,
+            "messageQueueAccessToken": token, "statistics": lock.withLock { sessionStatistics ?? statistics },
         ]
     }
 

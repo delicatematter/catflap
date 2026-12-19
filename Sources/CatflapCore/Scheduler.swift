@@ -7,9 +7,9 @@ import Foundation
 public protocol Scheduler: AnyObject, Sendable {
     /// Returns once a job waits. Called only while a slot is free.
     func nextOffer() async throws -> Offer
-    /// Returns once the scheduler says the offer's job started. Cancelled when
-    /// the VM ends first.
-    func started(_ id: Offer.ID) async throws
+    /// Returns once the scheduler says the offer's job started, with the job's
+    /// label if the scheduler learned it only then. Cancelled when the VM ends first.
+    func started(_ id: Offer.ID) async throws -> String?
     /// Returns once the scheduler says the offer's job is over. The VM is
     /// stopped if it still runs `Dispatcher.doneGrace` later.
     func done(_ id: Offer.ID) async throws

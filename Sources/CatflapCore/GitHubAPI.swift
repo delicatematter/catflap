@@ -1,5 +1,6 @@
 import CatflapShared
 import Foundation
+import os
 
 /// Where a GitHub scheduler registers, from its settings: an organization
 /// (`https://github.com/ORG`) or a repository (`https://github.com/OWNER/REPO`).
@@ -111,6 +112,9 @@ final class GitHubHTTP: NSObject, URLSessionTaskDelegate, Sendable {
 
     private let hosts: GitHubHosts
     private let session: URLSession
+    /// A task made in an invalidated session raises an exception, so the
+    /// session is invalidated only once no call is in flight.
+    private let calls = OSAllocatedUnfairLock(initialState: (closed: false, inFlight: 0))
 
     init(hosts: GitHubHosts) {
         self.hosts = hosts
@@ -147,6 +151,18 @@ final class GitHubHTTP: NSObject, URLSessionTaskDelegate, Sendable {
         _ method: String, _ url: URL, headers: [String: String], body: Data?, timeout: TimeInterval, step: String
     ) async throws -> HTTPAnswer {
         guard hosts.allows(url) else { throw GitHubHosts.refused(url, step: step) }
+        guard calls.withLock({ c in
+            if c.closed { return false }
+            c.inFlight += 1
+            return true
+        }) else { throw GitHubError(step: "\(step): closed", status: nil) }
+        defer {
+            let last = calls.withLock { c in
+                c.inFlight -= 1
+                return c.closed && c.inFlight == 0
+            }
+            if last { session.invalidateAndCancel() }
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         request.httpBody = body
@@ -191,7 +207,13 @@ final class GitHubHTTP: NSObject, URLSessionTaskDelegate, Sendable {
         nil
     }
 
-    func close() { session.invalidateAndCancel() }
+    func close() {
+        let idle = calls.withLock { c in
+            c.closed = true
+            return c.inFlight == 0
+        }
+        if idle { session.invalidateAndCancel() } else { session.getAllTasks { $0.forEach { $0.cancel() } } }
+    }
 }
 
 /// Ignores fields we do not use, as GitHub may add them.
@@ -248,7 +270,7 @@ struct Session: Decodable {
     var statistics: Statistics?
 }
 
-/// Shown in the log only; nothing is sized by it.
+/// `totalAssignedJobs` is the scale set's demand; it counts running jobs too.
 struct Statistics: Decodable {
     var totalAvailableJobs: Int?
     var totalAssignedJobs: Int?
@@ -256,12 +278,18 @@ struct Statistics: Decodable {
 
 struct AcquiredJobs: Decodable { var value: [Int64] }
 
-struct JITConfig: Decodable { var encodedJITConfig: String }
+struct JITConfig: Decodable {
+    struct Runner: Decodable { var id: Int64 }
+    var encodedJITConfig: String
+    /// The registration to remove if the runner never takes a job.
+    var runner: Runner?
+}
 
 struct MessageEnvelope: Decodable {
     var messageId: Int
     var messageType: String
     var body: String?
+    var statistics: Statistics?
 }
 
 /// Every field is optional, so a message missing one is still read.

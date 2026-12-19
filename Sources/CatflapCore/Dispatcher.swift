@@ -567,7 +567,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             let outcome = try await supervisor.run(
                 job, id: id, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
                 limit: limit(
-                    for: offer.id, scheduler, retired: retired, over: over, startBy: startBy, jobLimit: jobLimit),
+                    for: offer.id, vm: id, scheduler, retired: retired, over: over, startBy: startBy,
+                    jobLimit: jobLimit),
                 lifetime: startLimit + jobLimit,
                 prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
                 started: { Task { await self.markStarted(id) } },
@@ -590,7 +591,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     /// `doneGrace` after the scheduler said the job is over. A retired
     /// scheduler hears nothing more, so its VMs run to their end.
     private nonisolated func limit(
-        for offer: Offer.ID, _ scheduler: any Scheduler, retired: Flag, over: Flag,
+        for offer: Offer.ID, vm: UUID, _ scheduler: any Scheduler, retired: Flag, over: Flag,
         startBy: OSAllocatedUnfairLock<C.Instant>, jobLimit: Duration
     ) -> @Sendable () async throws -> Void {
         let clock = clock
@@ -613,7 +614,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                     let startedInTime = try await withThrowingTaskGroup(of: Bool.self) { race in
                         race.addTask {
                             do {
-                                try await untrusted { try await scheduler.started(offer) }
+                                let label = try await untrusted { try await scheduler.started(offer) }
+                                if let label { await self.relabel(vm, label) }
                                 return true
                             } catch {
                                 // Only our own cancellation ends the race; a scheduler's
@@ -638,6 +640,13 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 group.cancelAll()
             }
         }
+    }
+
+    private func relabel(_ id: UUID, _ label: String) {
+        let label = Offer.cleanLabel(label)
+        guard let i = state.vms.firstIndex(where: { $0.id == id }), state.vms[i].label != label else { return }
+        state.vms[i].label = label
+        publish.yield(state)
     }
 
     private func markStarted(_ id: UUID) {

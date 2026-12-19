@@ -8,7 +8,7 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Because:** the Mac's spare cores can serve other work, such as re-encoding sent by a server.
 
 ### A scheduler is not trusted
-**Chose:** an offer is an id, a label and some bytes. The bytes reach the VM only on its config disk, as `CATFLAP_OFFER` in base64, at most 64 KB. The label is cut to 80 characters, with control and format characters removed. It is shown and never acted on. Settings set the image, setup script, command, CPU, memory, disk, limits and the most VMs at once.
+**Chose:** an offer is an id, a label and some bytes. The bytes reach the VM only on its config disk, as `CATFLAP_OFFER` in base64, at most 64 KB. The label is cut to 80 characters, with control and format characters removed. It is shown and never acted on. A scheduler may give the label only when the job starts; the row then takes it, cleaned the same way. Settings set the image, setup script, command, CPU, memory, disk, limits and the most VMs at once.
 **Over:** letting an offer choose any of those.
 **Because:** the service that sends the work can be wrong or hostile ([invariant 5](../../INVARIANTS.md)).
 

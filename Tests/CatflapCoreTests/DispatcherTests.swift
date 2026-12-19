@@ -126,7 +126,7 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         }
     }
 
-    func started(_ id: Offer.ID) async throws {
+    func started(_ id: Offer.ID) async throws -> String? {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                 let done = lock.withLock { () -> Result<Void, Error>? in
@@ -140,6 +140,7 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         } onCancel: {
             lock.withLock { startWaiters.removeValue(forKey: id) }?.resume(throwing: CancellationError())
         }
+        return nil
     }
 
     func markDone(_ id: String) {

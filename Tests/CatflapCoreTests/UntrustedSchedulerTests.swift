@@ -67,12 +67,13 @@ final class Hostile: Scheduler, @unchecked Sendable {
         return try await inner.nextOffer()
     }
 
-    func started(_ id: Offer.ID) async throws {
+    func started(_ id: Offer.ID) async throws -> String? {
         switch startedCall {
         case .hang: await hang()
         case .throwing: throw Failure(description: failure)
-        case .normal: try await inner.started(id)
+        case .normal: return try await inner.started(id)
         }
+        return nil
     }
 
     func ended(_ id: Offer.ID, _ ending: Ending) async {
