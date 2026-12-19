@@ -14,10 +14,20 @@ Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `Supervisor.swift`, 
 **Because:** the Mac never parses image layers, and a second run of an image starts its command with no download. A reference may hold only `A-Z a-z 0-9 . _ : / @ + -`, may not start with `-`, and is at most 512 bytes. Anything else is refused before a VM starts, since crane takes it as an argument and errors print it. Measured with `rust:1-slim`: the command started 8.1 s after the first `catflap run`, and 0.3 s after the second. Decided while building.
 **Given up:** the first run of an image waits for the prep VM.
 
+### A setup script finishes a base
+**Chose:** settings can name a setup script of ours, shipped in the app. The prep VM runs it once as root in the image's root, with the network, before the base is stored. The base is named by a hash of the image reference and the script's content. `setup/actions-runner.sh` adds `iptables` to the Actions runner image, and a `catflap-with-docker` command that starts `dockerd`, then runs its arguments as `runner`.
+**Over:** a runner image of our own in a registry, or setup at every job's boot.
+**Because:** nothing of ours is hosted, and a job downloads nothing before its command. The script is ours, so it is trusted like the guest init; no scheduler or job can supply one. Decided while building (issue 6).
+
 ### A job VM layers a scratch disk over the base
 **Chose:** the base is `vda`, attached read-only. A fresh scratch disk, `vdb`, is formatted in the guest and laid over the base with overlayfs. The job runs in a chroot of the overlay.
 **Over:** a copy of the base per job, or one writable disk per image.
 **Because:** a job sees a whole writable image but cannot change the base. Decided while building.
+
+### Some paths sit on the scratch disk's ext4
+**Chose:** each path in the base's `/etc/catflap/scratch-paths` gets a fresh folder on the scratch disk, bound over that path. Job VMs also mount cgroup2.
+**Over:** everything on the overlay.
+**Because:** overlayfs cannot use an overlay as its upper layer. Docker's own overlays failed with "invalid argument" until `/var/lib/docker` sat on ext4. Measured on the Actions runner image: `docker build` and `docker run` pass as `runner`, and a container reaches the internet through the relay. Decided while building (issue 6).
 
 ### The command travels on a config disk
 **Chose:** a read-only `vdc` of raw bytes: a `catflap-config` line, a byte count, then shell lines the Mac quoted, an `export` per variable and an `exec` of the command. The kernel command line carries only the mode.

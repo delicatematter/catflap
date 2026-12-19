@@ -19,6 +19,7 @@ cp "$(xcrun swift build -c release --show-bin-path)/catflap" "$app/Contents/MacO
 
 [ -f "$kernel_src" ] || { echo "no kernel: run 'container system kernel set --recommended'" >&2; exit 1; }
 cp "$kernel_src" "$app/Contents/Resources/kernel"
+rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
 
 tarball="$cache/alpine-minirootfs-$alpine-aarch64.tar.gz"
 if [ ! -f "$tarball" ]; then

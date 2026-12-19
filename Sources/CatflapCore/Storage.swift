@@ -83,9 +83,12 @@ public struct BaseStore: Sendable {
 
     public init(directory: URL) { self.directory = directory }
 
-    /// Named by a hash of the reference, so any reference makes a safe file name.
-    func url(for image: String) -> URL {
-        let hash = SHA256.hash(data: Data(image.utf8)).map { String(format: "%02x", $0) }.joined()
+    /// Named by a hash of the reference and the setup script's content, so a
+    /// changed script builds a new base.
+    func url(for image: String, setup: String? = nil) -> URL {
+        var key = Data(image.utf8)
+        if let setup { key += Data([0]) + Data(setup.utf8) }
+        let hash = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
         return directory.appending(path: "\(hash).img")
     }
 

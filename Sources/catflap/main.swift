@@ -3,8 +3,9 @@ import Foundation
 import os
 
 let usage = """
-    usage: catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--env NAME]... -- COMMAND...
+    usage: catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--setup NAME] [--env NAME]... -- COMMAND...
            catflap check
+           catflap serve --config FILE|-
     """
 
 func fail(_ message: String, code: Int32 = 2) -> Never {
@@ -24,7 +25,7 @@ func parseRun(_ args: ArraySlice<String>) -> Job {
             environment[name] = value
             continue
         }
-        guard ["--image", "--cpus", "--memory", "--disk", "--timeout"].contains(flag), let v = it.next() else { fail(usage) }
+        guard ["--image", "--setup", "--cpus", "--memory", "--disk", "--timeout"].contains(flag), let v = it.next() else { fail(usage) }
         values[String(flag.dropFirst(2))] = v
     }
     func number(_ key: String) -> Int {
@@ -32,9 +33,13 @@ func parseRun(_ args: ArraySlice<String>) -> Job {
         return n
     }
     guard let image = values["image"] else { fail(usage) }
+    var setup: SetupScript?
+    if let name = values["setup"] {
+        do { setup = try SetupScript.load(name, from: Supervisor.bundledSetupScripts) } catch { fail("\(error)") }
+    }
     return Job(
-        image: image, command: Array(args[(dash + 1)...]), environment: environment, cpus: number("cpus"),
-        memoryGiB: number("memory"),
+        image: image, setup: setup, command: Array(args[(dash + 1)...]), environment: environment,
+        cpus: number("cpus"), memoryGiB: number("memory"),
         diskGiB: number("disk"), timeout: .seconds(number("timeout")))
 }
 
@@ -80,6 +85,11 @@ func runToEnd(_ body: @escaping @Sendable () async throws -> Int32) async -> Nev
     }
 }
 
+/// The scheduler kinds this build knows. None yet: the GitHub scheduler is next.
+func makeScheduler(_ settings: SchedulerSettings) throws -> any Scheduler {
+    throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
+}
+
 let args = CommandLine.arguments.dropFirst()
 let supervisor = Supervisor.bundled()
 supervisor.sweep()
@@ -111,6 +121,46 @@ case "check":
         print("leftovers: \(report.leftovers.isEmpty ? "none" : report.leftovers.joined(separator: ", "))")
         print(report.passed ? "PASS" : "FAIL")
         return report.passed ? 0 : 1
+    }
+case "serve":
+    guard args.count == 3, args.dropFirst().first == "--config", let path = args.last else { fail(usage) }
+    let settings: Settings
+    let setup: SetupScript?
+    let schedulers: [any Scheduler]
+    do {
+        settings =
+            path == "-"
+            ? try Settings.parse(FileHandle.standardInput.readToEnd() ?? Data())
+            : try Settings.load(URL(fileURLWithPath: path))
+        setup = try settings.setup.map { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) }
+        schedulers = try settings.schedulers.map(makeScheduler)
+    } catch {
+        fail("\(error)")
+    }
+    let tty = isatty(STDOUT_FILENO) == 1
+    // Per VM: its line prefix, and the terminal filter when stdout is a terminal.
+    let shaping = OSAllocatedUnfairLock(initialState: [UUID: (LinePrefix, TerminalFilter)]())
+    let dispatcher = Dispatcher(
+        supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers, clock: ContinuousClock(),
+        log: { FileHandle.standardError.write(Data("catflap: \($0)\n".utf8)) },
+        output: { id, data in
+            let shown = shaping.withLock { all in
+                var (prefix, filter) = all[id] ?? (LinePrefix(id), TerminalFilter())
+                let out = prefix.feed(tty ? filter.filter(data) : data)
+                all[id] = (prefix, filter)
+                return out
+            }
+            try? FileHandle.standardOutput.write(contentsOf: shown)
+        })
+    await runToEnd {
+        // A signal cancels this; the dispatcher then stops every VM before it returns.
+        do {
+            try await dispatcher.run()
+        } catch let failed as Dispatcher<ContinuousClock>.CheckFailed {
+            for line in failed.report.failures { print("FAIL \(line)") }
+            fail("the isolation check failed; no job runs", code: 1)
+        }
+        return 0
     }
 default:
     fail(usage)

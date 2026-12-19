@@ -4,7 +4,7 @@ import os
 
 public struct CatflapError: Error, CustomStringConvertible {
     public var description: String
-    init(_ description: String) { self.description = description }
+    public init(_ description: String) { self.description = description }
     static func errno(_ what: String) -> CatflapError { CatflapError("\(what): \(String(cString: strerror(Darwin.errno)))") }
 }
 

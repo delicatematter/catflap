@@ -3,6 +3,8 @@ import Foundation
 
 public struct Job: Sendable {
     public var image: String
+    /// Run once in the prep VM, as part of the image's base disk.
+    public var setup: SetupScript?
     public var command: [String]
     /// Added to the image's environment. Travels only on the config disk, so it may hold a secret.
     public var environment: [String: String]
@@ -12,10 +14,11 @@ public struct Job: Sendable {
     public var timeout: Duration
 
     public init(
-        image: String, command: [String], environment: [String: String] = [:], cpus: Int, memoryGiB: Int,
-        diskGiB: Int, timeout: Duration
+        image: String, setup: SetupScript? = nil, command: [String], environment: [String: String] = [:], cpus: Int,
+        memoryGiB: Int, diskGiB: Int, timeout: Duration
     ) {
         self.image = image
+        self.setup = setup
         self.command = command
         self.environment = environment
         self.cpus = cpus
@@ -37,6 +40,29 @@ public enum Outcome: Sendable, Equatable, CustomStringConvertible {
         case .timedOut: "timed out"
         case .noExitCode: "no exit code"
         }
+    }
+}
+
+/// A script of ours that the prep VM runs once as root in the image's root,
+/// before the base is stored. It ships in the app and is trusted like the
+/// guest init; settings name it, and no scheduler or job can supply one.
+public struct SetupScript: Sendable, Equatable {
+    public var name: String
+    public var content: String
+
+    public init(name: String, content: String) {
+        self.name = name
+        self.content = content
+    }
+
+    /// `<name>.sh` from `directory`, the app's own scripts.
+    public static func load(_ name: String, from directory: URL) throws -> SetupScript {
+        guard name.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil else { throw CatflapError("bad setup script name") }
+        let url = directory.appending(path: "\(name).sh")
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            throw CatflapError("no setup script \(name)")
+        }
+        return SetupScript(name: name, content: content)
     }
 }
 
@@ -72,6 +98,9 @@ public struct Supervisor: Sendable {
         self.bases = bases
     }
 
+    /// The setup scripts inside the signed app.
+    public static var bundledSetupScripts: URL { Bundle.main.bundleURL.appending(path: "Contents/Resources/setup") }
+
     /// The supervisor for the signed app: assets from the bundle, run folders
     /// in the sandbox's temporary folder, base disks in its Application Support.
     public static func bundled() -> Supervisor {
@@ -90,6 +119,16 @@ public struct Supervisor: Sendable {
     /// Runs `job` in a fresh VM over the image's base disk, building that first
     /// if needed. Console output streams to `output` as it arrives and is not kept.
     public func run(_ job: Job, output: @escaping @Sendable (Data) -> Void) async throws -> Outcome {
+        try await run(job, limit: { try await Task.sleep(for: job.timeout) }, output: output)
+    }
+
+    /// As `run`, with the VM stopped when `limit` returns. `limit` starts once
+    /// the VM is running, and is cancelled when the VM stops first. `started`
+    /// is called then too.
+    func run(
+        _ job: Job, limit: @escaping @Sendable () async throws -> Void, started: @escaping @Sendable () -> Void = {},
+        output: @escaping @Sendable (Data) -> Void
+    ) async throws -> Outcome {
         guard !job.command.isEmpty else { throw CatflapError("no command") }
         var script = ""
         for (key, value) in job.environment.sorted(by: { $0.key < $1.key }) {
@@ -98,21 +137,22 @@ public struct Supervisor: Sendable {
         }
         script += "exec \(job.command.map(shellQuote).joined(separator: " "))\n"
         return try await runOnBase(
-            mode: .run, image: job.image, config: Data(script.utf8), cpus: job.cpus, memoryGiB: job.memoryGiB,
-            diskGiB: job.diskGiB, timeout: job.timeout, output: output
+            mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
+            memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, limit: limit, started: started, output: output
         ).0
     }
 
     /// Boots a job or check VM: base read-only, a fresh scratch disk, the config disk read-only.
     func runOnBase(
-        mode: GuestMode, image: String, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int, timeout: Duration,
+        mode: GuestMode, image: String, setup: SetupScript?, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int,
+        limit: @escaping @Sendable () async throws -> Void, started: @escaping @Sendable () -> Void = {},
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
         try validateImage(image)
         let lock = try await bases.lock()
         // Held until the VM has the base open, so no build replaces it in between.
         defer { lock.release() }
-        let base = try await ensureBase(image)
+        let base = try await ensureBase(image, setup: setup)
 
         let folder = try RunFolder(in: stateDirectory)
         defer { folder.remove() }
@@ -124,14 +164,26 @@ public struct Supervisor: Sendable {
                 Disk(url: base, readOnly: true), Disk(url: scratch, readOnly: false),
                 Disk(url: configDisk.url, readOnly: true),
             ],
-            scratch: [scratch], config: configDisk, cpus: cpus, memoryGiB: memoryGiB, timeout: timeout,
-            output: output, started: { lock.release() })
+            scratch: [scratch], config: configDisk, cpus: cpus, memoryGiB: memoryGiB, limit: limit,
+            output: output,
+            started: {
+                lock.release()
+                started()
+            })
+    }
+
+    /// Builds the base for `image` now if it is missing or stale.
+    func prepare(_ image: String, setup: SetupScript?) async throws {
+        try validateImage(image)
+        let lock = try await bases.lock()
+        defer { lock.release() }
+        _ = try await ensureBase(image, setup: setup)
     }
 
     /// The base disk for `image`, built by a prep VM if it is missing or stale.
     /// The caller holds the store's lock.
-    private func ensureBase(_ image: String) async throws -> URL {
-        let base = bases.url(for: image)
+    private func ensureBase(_ image: String, setup: SetupScript?) async throws -> URL {
+        let base = bases.url(for: image, setup: setup?.content)
         if bases.isFresh(base) { return base }
 
         let folder = try RunFolder(in: stateDirectory)
@@ -139,11 +191,13 @@ public struct Supervisor: Sendable {
         // Written in the run folder and moved into the store only on success, so a
         // half-written base is never used, and a crash leaves it to the sweep.
         let disk = try folder.makeDisk(name: "base.img", gib: BaseStore.diskGiB)
-        let config = try folder.makeConfig(Data("image=\(shellQuote(image))\n".utf8))
+        var prep = "image=\(shellQuote(image))\n"
+        if let setup { prep += "setup_script=\(shellQuote(setup.content))\n" }
+        let config = try folder.makeConfig(Data(prep.utf8))
         let log = Buffer(limit: 64 * 1024)
         let (outcome, _) = try await boot(
             mode: .prep, disks: [Disk(url: disk, readOnly: false), Disk(url: config.url, readOnly: true)],
-            scratch: [], config: config, cpus: 2, memoryGiB: 2, timeout: BaseStore.prepTimeout,
+            scratch: [], config: config, cpus: 2, memoryGiB: 2, limit: { try await Task.sleep(for: BaseStore.prepTimeout) },
             output: { log.append($0) })
         // The prep VM's word only: a base is trusted no more than its image.
         guard outcome == .exited(0) else {
@@ -161,7 +215,8 @@ public struct Supervisor: Sendable {
     /// config file are unlinked, and only then is the config written.
     func boot(
         mode: GuestMode, disks: [Disk], scratch: [URL], config: ConfigDisk, cpus: Int, memoryGiB: Int,
-        timeout: Duration, output: @escaping @Sendable (Data) -> Void, started: @Sendable () -> Void = {}
+        limit: @escaping @Sendable () async throws -> Void, output: @escaping @Sendable (Data) -> Void,
+        started: @Sendable () -> Void = {}
     ) async throws -> (Outcome, started: Duration) {
         try Task.checkCancellation()
         let commandLine = "console=hvc0 rdinit=/init quiet loglevel=0 catflap.mode=\(mode.rawValue)"
@@ -187,7 +242,7 @@ public struct Supervisor: Sendable {
         started()
 
         let timer = Task {
-            do { try await Task.sleep(for: timeout) } catch { return false }
+            do { try await limit() } catch { return false }
             await machine.stop()
             return true
         }

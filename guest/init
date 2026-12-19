@@ -55,6 +55,18 @@ prep)
 	crane config --platform linux/arm64 "$image" |
 		jq -r '((.config.Env // [])[] | @sh "export \(.)"),
 			"cd \(.config.WorkingDir // "" | if . == "" then "/" else . end | @sh)"' >/base/meta/env || finish 125
+	if [ -n "${setup_script:-}" ]; then
+		# Our own script, run as root in the image's root with the network.
+		r=/base/rootfs
+		printf '%s' "$setup_script" >$r/.catflap-setup
+		cp /etc/resolv.conf /tmp/resolv.conf
+		mkdir -p $r/proc $r/sys $r/dev $r/tmp $r/etc
+		mount -t proc proc $r/proc && mount -t sysfs sys $r/sys && mount -t devtmpfs dev $r/dev && mount -t tmpfs tmp $r/tmp
+		rm -f $r/etc/resolv.conf && cp /tmp/resolv.conf $r/etc/resolv.conf
+		(eval "$(grep '^export ' /base/meta/env)" && HOME=/root chroot $r /bin/sh /.catflap-setup) || { echo "catflap: the setup script failed"; finish 125; }
+		umount $r/proc $r/sys $r/dev $r/tmp
+		rm -f $r/.catflap-setup
+	fi
 	# Unmounted cleanly, so job VMs can mount it read-only with no journal to replay.
 	setup umount /base
 	finish 0
@@ -71,8 +83,21 @@ run)
 	for d in proc sys dev tmp; do mkdir -p /mnt/$d; done
 	mount -t proc proc /mnt/proc
 	mount -t sysfs sys /mnt/sys
+	mount -t cgroup2 cgroup2 /mnt/sys/fs/cgroup
 	mount -t devtmpfs dev /mnt/dev
 	mount -t tmpfs tmp /mnt/tmp
+	# Paths the base lists get a fresh folder on the scratch disk's ext4, since
+	# some tools cannot work on an overlay: Docker's own overlays among them.
+	i=0
+	paths=/base/rootfs/etc/catflap/scratch-paths
+	# A last line with no newline still counts. A path that cannot be made ends
+	# the VM now, not with a job that fails late.
+	[ ! -f $paths ] || while read -r p || [ -n "$p" ]; do
+		case "$p" in /*) ;; *) continue ;; esac
+		i=$((i + 1))
+		mkdir -p /scratch/paths/$i "/mnt$p" && mount --bind /scratch/paths/$i "/mnt$p" ||
+			{ echo "catflap: cannot make the scratch path $p"; finish 125; }
+	done <$paths
 	# The config may hold a secret: it stays in VM memory, and the script removes itself first.
 	{
 		echo 'rm -f /tmp/.catflap-job'

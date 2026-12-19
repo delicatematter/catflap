@@ -1,0 +1,491 @@
+import Foundation
+import Testing
+
+@testable import CatflapCore
+
+/// A clock that moves only when a test says so.
+final class ManualClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        var offset: Duration
+        func advanced(by d: Duration) -> Instant { Instant(offset: offset + d) }
+        func duration(to other: Instant) -> Duration { other.offset - offset }
+        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
+    }
+
+    private let lock = NSLock()
+    private var current = Instant(offset: .zero)
+    private var sleepers: [UUID: (deadline: Instant, wake: CheckedContinuation<Void, Error>)] = [:]
+
+    var now: Instant { lock.withLock { current } }
+    var minimumResolution: Duration { .zero }
+    var sleeping: Int { lock.withLock { sleepers.count } }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let now = lock.withLock { () -> Bool in
+                    if deadline <= current || Task.isCancelled { return true }
+                    sleepers[id] = (deadline, c)
+                    return false
+                }
+                if now { Task.isCancelled ? c.resume(throwing: CancellationError()) : c.resume() }
+            }
+        } onCancel: {
+            lock.withLock { sleepers.removeValue(forKey: id) }?.wake.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(by d: Duration) {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+            current = current.advanced(by: d)
+            let ready = sleepers.filter { $0.value.deadline <= current }
+            for id in ready.keys { sleepers[id] = nil }
+            return ready.values.map(\.wake)
+        }
+        for c in due { c.resume() }
+    }
+}
+
+/// Hands out offers a test adds, and records what it hears.
+final class FakeScheduler: Scheduler, @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [Offer] = []
+    private var waiter: CheckedContinuation<Offer, Error>?
+    private var startedIDs: Set<Offer.ID> = []
+    private var startWaiters: [Offer.ID: CheckedContinuation<Void, Error>] = [:]
+    private var _asked = 0
+    private var _ended: [(Offer.ID, Ending)] = []
+
+    var asked: Int { lock.withLock { _asked } }
+    var ended: [(Offer.ID, Ending)] { lock.withLock { _ended } }
+
+    func add(_ id: String, label: String? = nil, config: Data = Data("cfg".utf8)) {
+        let offer = Offer(id: Offer.ID(id), label: label ?? "job \(id)", config: config)
+        let w = lock.withLock { () -> CheckedContinuation<Offer, Error>? in
+            if let w = waiter {
+                waiter = nil
+                return w
+            }
+            queue.append(offer)
+            return nil
+        }
+        w?.resume(returning: offer)
+    }
+
+    func markStarted(_ id: String) {
+        let w = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+            startedIDs.insert(Offer.ID(id))
+            return startWaiters.removeValue(forKey: Offer.ID(id))
+        }
+        w?.resume()
+    }
+
+    func nextOffer() async throws -> Offer {
+        lock.withLock { _asked += 1 }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                // Cancelled before this ran: the handler found nothing to resume.
+                let ready = lock.withLock { () -> Result<Offer, Error>? in
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if !queue.isEmpty { return .success(queue.removeFirst()) }
+                    waiter = c
+                    return nil
+                }
+                if let ready { c.resume(with: ready) }
+            }
+        } onCancel: {
+            lock.withLock { () -> CheckedContinuation<Offer, Error>? in
+                defer { waiter = nil }
+                return waiter
+            }?.resume(throwing: CancellationError())
+        }
+    }
+
+    func started(_ id: Offer.ID) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let done = lock.withLock { () -> Result<Void, Error>? in
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if startedIDs.contains(id) { return .success(()) }
+                    startWaiters[id] = c
+                    return nil
+                }
+                if let done { c.resume(with: done) }
+            }
+        } onCancel: {
+            lock.withLock { startWaiters.removeValue(forKey: id) }?.resume(throwing: CancellationError())
+        }
+    }
+
+    func ended(_ id: Offer.ID, _ ending: Ending) async {
+        lock.withLock { _ended.append((id, ending)) }
+    }
+
+    func ending(_ id: String) -> Ending? { ended.first { $0.0 == Offer.ID(id) }?.1 }
+}
+
+extension CheckReport {
+    static func fake(passing: Bool) -> CheckReport {
+        let text = """
+            probe local mac-if1:1234 refused
+            probe public github.com:443 open
+            probe public 1.1.1.1:443 open
+            probe guest devices ok
+            probe guest base:write refused
+            probe guest config:write \(passing ? "refused" : "accepted")
+            """
+        return CheckReport(
+            probes: parse(text), expectedListenerProbes: 1, outcome: .exited(0), startSeconds: 0.1, leftovers: [])
+    }
+}
+
+/// Lines a dispatcher logged.
+final class Logged: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _lines: [String] = []
+    var lines: [String] { lock.withLock { _lines } }
+    func add(_ line: String) { lock.withLock { _lines.append(line) } }
+}
+
+struct Served {
+    let fixture: Fixture
+    let engine: FakeEngine
+    let scheduler: FakeScheduler
+    let clock = ManualClock()
+    let logged = Logged()
+    let dispatcher: Dispatcher<ManualClock>
+    let task: Task<Void, Error>
+
+    init(
+        maxVMs: Int = 2, engine: FakeEngine = FakeEngine(hang: true), setup: SetupScript? = nil,
+        schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true)
+    ) throws {
+        fixture = try Fixture()
+        self.engine = engine
+        let fake = FakeScheduler()
+        scheduler = fake
+        let settings = Settings(
+            image: "ghcr.io/actions/actions-runner:latest", command: ["/usr/local/bin/catflap-with-docker", "run"],
+            cpus: 3, memoryGiB: 5, diskGiB: 7, maxVMs: maxVMs)
+        let logged = logged
+        dispatcher = Dispatcher(
+            supervisor: fixture.supervisor(engine), settings: settings, setup: setup, schedulers: schedulers ?? [fake],
+            clock: clock, check: { check }, log: { logged.add($0) })
+        let d = dispatcher
+        task = Task { try await d.run() }
+    }
+
+    /// Job VMs booted so far; the first offer also boots a prep VM.
+    var jobBoots: [FakeEngine.Boot] { engine.boots.filter { $0.mode == "run" } }
+
+    func state() async -> Dispatcher<ManualClock>.State { await dispatcher.current }
+
+    func shutDown() async {
+        task.cancel()
+        _ = await task.result
+        fixture.remove()
+    }
+}
+
+extension VMSuites {
+    @Suite struct DispatcherTests {
+        @Test func noVMRunsUntilAJobWaitsAndEachWaitingJobGetsItsOwn() async throws {
+            let s = try Served()
+            // Asked means the dispatcher is idle and waiting for a job.
+            try await waitFor { s.scheduler.asked == 1 }
+            #expect(s.jobBoots.isEmpty)
+
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 }
+            s.scheduler.add("2")
+            try await waitFor { s.jobBoots.count == 2 }
+            let disks = s.jobBoots.map { $0.spec.disks[1].url }
+            #expect(Set(disks).count == 2, "each VM has its own scratch disk")
+            #expect(s.jobBoots.allSatisfy { $0.spec.cpus == 3 && $0.spec.memoryBytes == 5 << 30 })
+            await s.shutDown()
+        }
+
+        @Test func withTheCapAtOneTheSecondJobWaitsForTheFirst() async throws {
+            let s = try Served(maxVMs: 1)
+            s.scheduler.add("1")
+            s.scheduler.add("2")
+            try await waitFor { s.jobBoots.count == 1 }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(s.jobBoots.count == 1)
+
+            let first = try #require(await s.state().vms.first)
+            await s.dispatcher.stop(first.id)
+            try await waitFor { s.jobBoots.count == 2 && s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .stopped)
+            await s.shutDown()
+        }
+
+        @Test func aSchedulerOfferingMoreThanTheCapIsNotAskedForMore() async throws {
+            let s = try Served(maxVMs: 2)
+            for i in 1...5 { s.scheduler.add("\(i)") }
+            try await waitFor { s.jobBoots.count == 2 }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(s.jobBoots.count == 2)
+            #expect(s.scheduler.asked == 2, "no offer is taken while no slot is free")
+            #expect(await s.state().vms.count == 2)
+            await s.shutDown()
+        }
+
+        @Test func aMegabyteLabelIsShownShortAndCleanAndChangesNothingElse() async throws {
+            let s = try Served()
+            let label = "\u{1b}[31mred\u{202e}\n" + String(repeating: "x", count: 1 << 20)
+            s.scheduler.add("1", label: label)
+            try await waitFor { s.jobBoots.count == 1 }
+            let vm = try #require(await s.state().vms.first)
+            #expect(vm.label.count == Offer.maxLabel)
+            #expect(vm.label.hasPrefix("[31mred"))
+            #expect(!vm.label.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.value == 0x202E })
+            let boot = try #require(s.jobBoots.first)
+            #expect(boot.spec.cpus == 3)
+            try await waitFor { s.jobBoots.first?.config.hasPrefix("catflap-config") == true }
+            #expect(!boot.config.contains("xxxxxxxx"), "the label never reaches the VM")
+            await s.shutDown()
+        }
+
+        @Test func theOfferReachesTheVMOnlyOnItsConfigDisk() async throws {
+            let s = try Served()
+            let secret = Data("one-job-config-\(UUID())".utf8)
+            s.scheduler.add("1", config: secret)
+            try await waitFor { s.jobBoots.first?.config.hasPrefix("catflap-config") == true }
+            let boot = try #require(s.jobBoots.first)
+            #expect(boot.config.contains("export 'CATFLAP_OFFER=\(secret.base64EncodedString())'"))
+            #expect(boot.config.contains("exec '/usr/local/bin/catflap-with-docker' 'run'"))
+            #expect(!boot.spec.commandLine.contains(secret.base64EncodedString()))
+            #expect(boot.configAtStart.allSatisfy { $0 == 0 })
+            await s.shutDown()
+        }
+
+        @Test func anOversizedOfferStartsNoVMAndFreesItsSlot() async throws {
+            let s = try Served(maxVMs: 1)
+            s.scheduler.add("big", config: Data(count: Offer.maxConfig + 1))
+            s.scheduler.add("ok")
+            try await waitFor { s.scheduler.ending("big") != nil && s.clock.sleeping == 1 }
+            #expect(s.scheduler.ending("big") == .failed("config too large"))
+            s.clock.advance(by: Dispatcher<ManualClock>.pause)
+            try await waitFor { s.jobBoots.count == 1 }
+            await s.shutDown()
+        }
+
+        @Test func aJobThatNeverStartsIsStoppedAtFiveMinutes() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.clock.advance(by: .seconds(5 * 60 - 1))
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(s.scheduler.ending("1") == nil)
+            s.clock.advance(by: .seconds(1))
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .outcome(.timedOut))
+            await s.shutDown()
+        }
+
+        @Test func aJobThatStartedRunsUntilThirtyMinutes() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            // The start limit's sleep gives way to a second job limit sleep.
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(s.clock.sleeping == 2)
+            s.clock.advance(by: .seconds(29 * 60))
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(s.scheduler.ending("1") == nil)
+            s.clock.advance(by: .seconds(60))
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .outcome(.timedOut))
+            await s.shutDown()
+        }
+
+        @Test func oneVMsFailureTouchesNoOther() async throws {
+            // Boot 0 is the prep VM, 1 the first job, 2 the second.
+            let s = try Served(engine: FakeEngine(hang: true, failBoots: [2]))
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 }
+            s.scheduler.add("2")
+            try await waitFor { s.scheduler.ending("2") != nil }
+            #expect(s.scheduler.ending("2") == .failed("boot failed"))
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.pause)
+            s.scheduler.add("3")
+            try await waitFor { s.jobBoots.count == 3 }
+            #expect(s.scheduler.ending("1") == nil)
+            #expect(await s.state().vms.count == 2)
+            await s.shutDown()
+        }
+
+        @Test func stoppingServeStopsEveryVMAndLeavesNothing() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            s.scheduler.add("2")
+            try await waitFor { s.jobBoots.count == 2 }
+            s.task.cancel()
+            _ = await s.task.result
+            try await waitFor { s.scheduler.ended.count == 2 }
+            #expect(s.scheduler.ending("1") == .stopped)
+            #expect(s.scheduler.ending("2") == .stopped)
+            #expect(s.engine.machines.allSatisfy { $0.stopCalls >= 1 })
+            #expect(s.fixture.ourFiles().isEmpty)
+            #expect(s.fixture.supervisor(s.engine).leftovers().isEmpty)
+            s.fixture.remove()
+        }
+
+        @Test func theStateShowsRunningVMsAndTheLastFewEndedJobs() async throws {
+            let s = try Served(engine: FakeEngine(console: "catflap-exit 0\n"))
+            s.scheduler.add("1", label: "repo · build")
+            try await waitFor { s.scheduler.ending("1") != nil }
+            var state = await s.state()
+            #expect(state.vms.isEmpty)
+            #expect(state.recent.first?.label == "repo · build")
+            #expect(state.recent.first?.ending == .outcome(.exited(0)))
+            #expect(state.recent.first?.startedAt != nil)
+            for i in 2...8 { s.scheduler.add("\(i)") }
+            try await waitFor { s.scheduler.ended.count == 8 }
+            state = await s.state()
+            #expect(state.recent.count == Dispatcher<ManualClock>.recentCount)
+            #expect(!state.recent.contains { $0.label == "repo · build" }, "the oldest ended job ages out")
+            await s.shutDown()
+        }
+
+        @Test func theStateStreamCarriesEachChange() async throws {
+            let s = try Served()
+            var it = s.dispatcher.states.makeAsyncIterator()
+            #expect(await it.next()?.vms.isEmpty == true)
+            s.scheduler.add("1", label: "streamed")
+            var seen: Dispatcher<ManualClock>.State?
+            while let next = await it.next() {
+                if next.vms.first?.startedAt != nil {
+                    seen = next
+                    break
+                }
+            }
+            #expect(seen?.vms.first?.label == "streamed")
+            await s.shutDown()
+        }
+
+        @Test func aRunningVMShowsItsLabelStartAndWhatItWasGiven() async throws {
+            let s = try Served()
+            s.scheduler.add("1", label: "repo · test")
+            try await waitFor { s.jobBoots.count == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            let state = await s.state()
+            let vm = try #require(state.vms.first)
+            #expect(vm.label == "repo · test")
+            #expect(vm.startedAt != nil)
+            #expect(state.cpusGiven == 3 && state.memoryGiBGiven == 5)
+            await s.shutDown()
+        }
+    }
+}
+
+@Suite struct SettingsTests {
+    func load(_ json: String) throws -> Settings {
+        let url = FileManager.default.temporaryDirectory.appending(path: "catflap-settings-\(UUID()).json")
+        try json.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try Settings.load(url)
+    }
+
+    @Test func limitsDefaultToThirtyAndFiveMinutes() throws {
+        let s = try load(#"{"image": "alpine:3", "command": ["true"]}"#)
+        #expect(s.jobLimit == .seconds(1800))
+        #expect(s.startLimit == .seconds(300))
+        #expect(s.maxVMs == 1)
+        #expect(s.schedulers.isEmpty)
+    }
+
+    @Test func readsEveryField() throws {
+        let s = try load(
+            #"""
+            {"image": "ghcr.io/actions/actions-runner:latest", "setup": "actions-runner", "command": ["a", "b"],
+             "cpus": 6, "memoryGiB": 12, "diskGiB": 40, "maxVMs": 3, "jobLimitMinutes": 45, "startLimitMinutes": 2,
+             "schedulers": [{"kind": "x", "options": {"k": "v"}}]}
+            """#)
+        #expect(
+            s == Settings(
+                image: "ghcr.io/actions/actions-runner:latest", setup: "actions-runner", command: ["a", "b"], cpus: 6,
+                memoryGiB: 12, diskGiB: 40, maxVMs: 3, jobLimit: .seconds(2700), startLimit: .seconds(120),
+                schedulers: [SchedulerSettings(kind: "x", options: ["k": "v"])]))
+    }
+
+    @Test func refusesWhatCannotRun() {
+        for json in [
+            #"{"image": "-x", "command": ["true"]}"#, #"{"image": "alpine:3", "command": []}"#,
+            #"{"image": "alpine:3", "command": ["true"], "maxVMs": 0}"#,
+            #"{"image": "alpine:3", "command": ["true"], "jobLimitMinutes": 0}"#, "{",
+        ] {
+            #expect(throws: CatflapError.self, "\(json)") { try load(json) }
+        }
+    }
+
+    func message(_ body: () throws -> Settings) -> String {
+        do { _ = try body() } catch { return "\(error)" }
+        return "no error"
+    }
+
+    @Test func anUnknownKeyIsRefusedByName() {
+        #expect(message { try load(#"{"image": "alpine:3", "command": ["true"], "maxVM": 4}"#) }.contains("unknown key maxVM"))
+        #expect(
+            message { try load(#"{"image": "alpine:3", "command": ["true"], "schedulers": [{"kind": "x", "option": {}}]}"#) }
+                .contains("unknown key option"))
+    }
+
+    @Test func aHugeNumberIsRefusedWithoutATrap() {
+        for key in ["cpus", "memoryGiB", "diskGiB", "maxVMs", "jobLimitMinutes", "startLimitMinutes"] {
+            let text = message { try load(#"{"image": "alpine:3", "command": ["true"], "\#(key)": 9223372036854775807}"#) }
+            #expect(text.contains("\(key) must be"), "\(key)")
+        }
+    }
+
+    @Test func aMissingFileSaysSoAndOnlyARefusalGivesTheSandboxHint() throws {
+        let missing = FileManager.default.temporaryDirectory.appending(path: "catflap-none-\(UUID()).json")
+        #expect(message { try Settings.load(missing) } == "no settings file \(missing.lastPathComponent)")
+        let locked = FileManager.default.temporaryDirectory.appending(path: "catflap-locked-\(UUID()).json")
+        try "{}".write(to: locked, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: locked) }
+        chmod(locked.path, 0)
+        #expect(message { try Settings.load(locked) }.contains("sandbox"))
+    }
+}
+
+extension VMSuites {
+    @Suite struct SetupScriptTests {
+        @Test func aBaseIsKeyedByItsImageAndItsSetupScript() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(console: "catflap-exit 0\n")
+            let s = f.supervisor(engine)
+            var j = job()
+            j.setup = SetupScript(name: "one", content: "echo one\n")
+            _ = try await s.run(j) { _ in }
+            _ = try await s.run(j) { _ in }
+            j.setup = SetupScript(name: "one", content: "echo changed\n")
+            _ = try await s.run(j) { _ in }
+            j.setup = nil
+            _ = try await s.run(j) { _ in }
+            #expect(engine.modes == ["prep", "run", "run", "prep", "run", "prep", "run"])
+            #expect(engine.boots[0].config.contains("setup_script='echo one\n'"))
+            #expect(!engine.boots[5].config.contains("setup_script"))
+        }
+
+        @Test func onlyAPlainNameLoadsAScriptFromTheGivenFolder() throws {
+            let root = FileManager.default.temporaryDirectory.appending(path: "catflap-setup-\(UUID())")
+            let dir = root.appending(path: "setup")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try "echo hi\n".write(to: dir.appending(path: "runner-1.sh"), atomically: true, encoding: .utf8)
+            // Files a bad name could reach if names were paths.
+            try "echo out\n".write(to: root.appending(path: "outside.sh"), atomically: true, encoding: .utf8)
+            try "echo up\n".write(to: dir.appending(path: "Up.sh"), atomically: true, encoding: .utf8)
+            #expect(try SetupScript.load("runner-1", from: dir).content == "echo hi\n")
+            for bad in ["../outside", "\(root.path)/outside", "Up", "", "-x", "missing"] {
+                #expect(throws: CatflapError.self, "\(bad)") { try SetupScript.load(bad, from: dir) }
+            }
+        }
+    }
+}

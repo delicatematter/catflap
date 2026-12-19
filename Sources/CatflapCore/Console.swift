@@ -165,3 +165,21 @@ public struct TerminalFilter: Sendable {
         }
     }
 }
+
+/// Starts each line with a VM's short id, so two VMs' output can be told apart.
+public struct LinePrefix: Sendable {
+    private let prefix: Data
+    private var atLineStart = true
+
+    public init(_ id: UUID) { prefix = Data("[\(id.uuidString.prefix(8).lowercased())] ".utf8) }
+
+    public mutating func feed(_ data: Data) -> Data {
+        var out = Data()
+        for byte in data {
+            if atLineStart { out.append(prefix) }
+            out.append(byte)
+            atLineStart = byte == UInt8(ascii: "\n")
+        }
+        return out
+    }
+}

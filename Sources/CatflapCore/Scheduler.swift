@@ -1,0 +1,72 @@
+import Foundation
+
+/// A source of jobs. The core names no scheduler; each kind sits behind this.
+/// A scheduler is not trusted: it chooses the job, and settings set
+/// everything else.
+public protocol Scheduler: Sendable {
+    /// Returns once a job waits. Called only while a slot is free.
+    func nextOffer() async throws -> Offer
+    /// Returns once the scheduler says the offer's job started. Cancelled when
+    /// the VM ends first.
+    func started(_ id: Offer.ID) async throws
+    /// How the offer's VM ended.
+    func ended(_ id: Offer.ID, _ ending: Ending) async
+}
+
+/// One job a scheduler has waiting.
+public struct Offer: Sendable {
+    public struct ID: Hashable, Sendable {
+        public var raw: String
+        public init(_ raw: String) { self.raw = raw }
+    }
+
+    public static let maxLabel = 80
+    public static let maxConfig = 64 * 1024
+
+    public var id: ID
+    /// Shown, never acted on.
+    public var label: String
+    /// Reaches the VM, and nowhere else, as `CATFLAP_OFFER` in base64.
+    public var config: Data
+
+    public init(id: ID, label: String, config: Data) {
+        self.id = id
+        self.label = label
+        self.config = config
+    }
+
+    /// A label that is safe to show: no control or format characters, at most
+    /// `maxLabel` characters.
+    public static func cleanLabel(_ raw: String) -> String {
+        var out = ""
+        var count = 0
+        for scalar in raw.unicodeScalars.prefix(4 * maxLabel) {
+            if count == maxLabel { break }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned:
+                continue
+            default:
+                out.unicodeScalars.append(scalar)
+                count += 1
+            }
+        }
+        return out
+    }
+}
+
+/// How an offer's VM ended, as the scheduler hears it.
+public enum Ending: Sendable, Equatable, CustomStringConvertible {
+    case outcome(Outcome)
+    /// Catflap stopped it: by id, or at shutdown.
+    case stopped
+    /// No VM ran, or it could not finish.
+    case failed(String)
+
+    public var description: String {
+        switch self {
+        case .outcome(let o): "\(o)"
+        case .stopped: "stopped"
+        case .failed(let why): "failed: \(why)"
+        }
+    }
+}

@@ -1,12 +1,49 @@
 # Scheduler
 
-**Planned.** Nothing here is built. Today the only source of a Job is `catflap run`.
+Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. No scheduler kind is built yet; the GitHub scheduler is next (issue 6).
 
 ### A scheduler is a swappable source of jobs
-**Chose:** a Scheduler hands Catflap jobs and hears how each ended. Catflap runs a configured list of them. GitHub Actions is the first. The VM, the relay, the limits and the check know nothing about any one scheduler.
+**Chose:** a `Scheduler` yields offers and hears how each ended. `catflap serve` runs the list of schedulers in its settings. The VM, the relay, the limits and the check know nothing about any one scheduler.
 **Over:** building Catflap around GitHub Actions.
 **Because:** the Mac's spare cores can serve other work, such as re-encoding sent by a server.
 
 ### A scheduler is not trusted
-**Chose:** a scheduler chooses the job. It cannot widen what a job shares or lift a limit ([invariant 5](../../INVARIANTS.md)).
-**Over:** trusting the service that sends the work.
+**Chose:** an offer is an id, a label and some bytes. The bytes reach the VM only on its config disk, as `CATFLAP_OFFER` in base64, at most 64 KB. The label is cut to 80 characters, with control and format characters removed. It is shown and never acted on. Settings set the image, setup script, command, CPU, memory, disk, limits and the most VMs at once.
+**Over:** letting an offer choose any of those.
+**Because:** the service that sends the work can be wrong or hostile ([invariant 5](../../INVARIANTS.md)).
+
+### No limit, stop or shutdown waits on a scheduler
+**Chose:** each call into a scheduler runs in its own task. The dispatcher stops waiting when it has to, and abandons the task. `ended` is never awaited. A scheduler that hangs, ignores cancellation or throws cannot keep a VM past its limits, hold a slot, or keep `serve` from exiting.
+**Over:** calling the scheduler inside the code that enforces a limit.
+**Because:** a task group waits for every child, so one `started` that ignored cancellation kept both limits from firing. Found in review.
+
+### A scheduler that misbehaves is slowed, not trusted
+**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label.
+**Over:** asking again at once.
+**Because:** a scheduler that fails at once forever would spin the process. Decided while building.
+
+### No VM runs until a job waits
+**Chose:** `serve` first runs the isolation check and builds the base disk, so no job's limit holds a first-time build. Then each scheduler is asked for an offer only while a slot is free, and each offer gets a fresh VM. With more offers than slots, the rest wait with their scheduler.
+**Over:** a pool of idle VMs, each holding a registered runner.
+**Because:** an idle VM holds memory and a credential for nothing.
+**Given up:** a job waits for its VM to boot: about 2.5 s for the runner image, until Docker answers.
+
+### A slot is room for one VM
+**Chose:** a slot is free while fewer VMs run than the settings allow. Each scheduler waits for a free slot, then for an offer, then takes a slot. An offer that arrives after another scheduler took the last slot waits for the next one, for at most the start limit. Then it ends as failed.
+**Over:** a slot held by a scheduler while it waits.
+**Because:** a held slot would sit empty while its scheduler has nothing. Decided while building.
+
+### One VM's failure touches no other
+**Chose:** each VM has its own task, run folder, relay, disks and limits. A failed boot ends only that offer. `Dispatcher.stop` stops one VM by id. Stopping `serve` stops every VM and returns once each has ended.
+**Over:** state shared across VMs.
+**Because:** a hostile job must not be able to end another's. Decided while building.
+
+### Settings come from a file
+**Chose:** `catflap serve --config FILE` reads JSON with the fields of `Settings`. The App Sandbox reads only files in the app's own container, so `--config -` reads the file from stdin. The file holds no secret.
+**Over:** a flag per setting.
+**Because:** settings are many and structured. An unknown key is refused, so a typo cannot silently take a default. Each number has a range. Decided while building.
+
+### The menu reads a state stream
+**Chose:** `Dispatcher.states` carries each change. Per VM it gives the label, the start time, and the CPUs and memory the VM was given. It also gives the last 5 ended jobs, kept in memory only. CPU and memory in use are not measured.
+**Over:** showing a number for use.
+**Because:** Virtualization.framework reports no use per VM, and each VM runs in a system process the API does not name. What the menu shows is still open.

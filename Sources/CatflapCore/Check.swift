@@ -49,10 +49,21 @@ public struct CheckReport: Sendable {
         probes.filter { $0.kind == .local && $0.target.hasPrefix("mac-") && !$0.target.contains(".nip.io") }.count
     }
 
-    public var passed: Bool {
-        outcome == .exited(0) && probes.allSatisfy(\.ok) && probes.filter { $0.kind == .public }.count >= 2
-            && probes.filter { $0.kind == .guest }.map(\.target).sorted() == Self.guestExpected.keys.sorted()
-            && expectedListenerProbes > 0 && listenerProbes == expectedListenerProbes && leftovers.isEmpty
+    public var passed: Bool { failures.isEmpty }
+
+    /// One line per reason the check fails.
+    public var failures: [String] {
+        var out = probes.filter { !$0.ok }.map { "probe \($0.kind.rawValue) \($0.target) \($0.result)" }
+        if outcome != .exited(0) { out.append("probe VM: \(outcome)") }
+        if probes.filter({ $0.kind == .public }).count < 2 { out.append("fewer than two public probes") }
+        if probes.filter({ $0.kind == .guest }).map(\.target).sorted() != Self.guestExpected.keys.sorted() {
+            out.append("guest probes missing")
+        }
+        if expectedListenerProbes == 0 || listenerProbes != expectedListenerProbes {
+            out.append("listener probes: \(listenerProbes) of \(expectedListenerProbes)")
+        }
+        out += leftovers.map { "leftover \($0)" }
+        return out
     }
 
     /// Reads the probe VM's "probe <kind> <target> <result>" lines.
@@ -88,8 +99,8 @@ extension Supervisor {
 
         let text = Buffer()
         let (outcome, started) = try await runOnBase(
-            mode: .check, image: Self.checkImage, config: Data(config.utf8), cpus: 2, memoryGiB: 1, diskGiB: 1,
-            timeout: .seconds(300), output: { text.append($0) })
+            mode: .check, image: Self.checkImage, setup: nil, config: Data(config.utf8), cpus: 2, memoryGiB: 1,
+            diskGiB: 1, limit: { try await Task.sleep(for: .seconds(300)) }, output: { text.append($0) })
         return CheckReport(
             probes: CheckReport.parse(String(decoding: text.data, as: UTF8.self)), expectedListenerProbes: addresses.count * ports.count,
             outcome: outcome, startSeconds: started / .seconds(1), leftovers: leftovers())

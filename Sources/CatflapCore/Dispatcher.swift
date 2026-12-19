@@ -1,0 +1,375 @@
+import Foundation
+import os
+
+/// Runs the configured schedulers: takes an offer only while a slot is free,
+/// and runs each in its own VM with the settings' limits. Nothing runs while
+/// no job waits.
+///
+/// A scheduler is not trusted (invariant 5). No limit, VM stop or shutdown
+/// waits on one: each call runs in its own task, which is abandoned when
+/// Catflap stops waiting.
+public actor Dispatcher<C: Clock> where C.Duration == Duration {
+    /// What the menu bar shows. CPU and memory are what each VM was given;
+    /// use is not measured.
+    public struct State: Sendable, Equatable {
+        public var vms: [VM] = []
+        /// The last few ended jobs, newest first. Kept in memory only.
+        public var recent: [Ended] = []
+        public var cpusGiven: Int { vms.reduce(0) { $0 + $1.cpus } }
+        public var memoryGiBGiven: Int { vms.reduce(0) { $0 + $1.memoryGiB } }
+    }
+
+    public struct VM: Sendable, Equatable, Identifiable {
+        public var id: UUID
+        public var label: String
+        /// Once the VM is running; nil while it boots.
+        public var startedAt: Date?
+        public var cpus: Int
+        public var memoryGiB: Int
+    }
+
+    public struct Ended: Sendable, Equatable {
+        public var label: String
+        public var startedAt: Date?
+        public var endedAt: Date
+        public var ending: Ending
+    }
+
+    /// `run` throws this when the isolation check fails; no scheduler started.
+    public struct CheckFailed: Error, CustomStringConvertible {
+        public var report: CheckReport
+        public var description: String { "the isolation check failed" }
+    }
+
+    public static var recentCount: Int { 5 }
+    /// How long a scheduler waits after a failed VM, a refused offer or a thrown error.
+    public static var pause: Duration { .seconds(5) }
+
+    /// Every change of state, newest only, for one reader: the menu bar.
+    public nonisolated let states: AsyncStream<State>
+    public var current: State { state }
+    private let publish: AsyncStream<State>.Continuation
+
+    private let supervisor: Supervisor
+    private let settings: Settings
+    private let setup: SetupScript?
+    private let schedulers: [any Scheduler]
+    private let clock: C
+    private let check: @Sendable () async throws -> CheckReport
+    private let log: @Sendable (String) -> Void
+    private let output: @Sendable (UUID, Data) -> Void
+
+    private var free: Int
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// Offer ids with a VM, per scheduler by its place in the list.
+    private var live: Set<LiveOffer> = []
+    private var pausedUntil: [Int: C.Instant] = [:]
+    private var stopping = false
+    private var state = State()
+
+    private struct LiveOffer: Hashable {
+        var scheduler: Int
+        var id: Offer.ID
+    }
+
+    /// `check` defaults to the isolation check; tests give their own.
+    public init(
+        supervisor: Supervisor, settings: Settings, setup: SetupScript?, schedulers: [any Scheduler], clock: C,
+        check: (@Sendable () async throws -> CheckReport)? = nil,
+        log: @escaping @Sendable (String) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in }
+    ) {
+        self.supervisor = supervisor
+        self.settings = settings
+        self.setup = setup
+        self.schedulers = schedulers
+        self.clock = clock
+        self.check = check ?? { try await supervisor.check() }
+        self.log = log
+        self.output = output
+        free = settings.maxVMs
+        (states, publish) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        publish.yield(state)
+    }
+
+    /// Runs the isolation check and prepares the base, then runs until
+    /// cancelled. Stops every VM and returns once all have ended.
+    public func run() async throws {
+        defer { publish.finish() }
+        let report = try await check()
+        guard report.passed else { throw CheckFailed(report: report) }
+        log("the isolation check passed")
+        // So no job's time limit holds a first-time prep.
+        try await supervisor.prepare(settings.image, setup: setup)
+        log("the base disk is ready")
+
+        await withTaskCancellationHandler {
+            await withTaskGroup(of: Void.self) { group in
+                // Until cancelled, even with no scheduler.
+                group.addTask {
+                    while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+                }
+                for (i, scheduler) in schedulers.enumerated() {
+                    group.addTask { await self.serve(i, scheduler) }
+                }
+            }
+        } onCancel: {
+            Task { await self.stopAll() }
+        }
+        stopAll()
+        // VM tasks are ours and never wait on a scheduler.
+        while let task = tasks.values.first {
+            await task.value
+        }
+    }
+
+    /// Stops one VM. Its scheduler hears `stopped`.
+    public func stop(_ id: UUID) {
+        tasks[id]?.cancel()
+    }
+
+    private func stopAll() {
+        stopping = true
+        for task in tasks.values { task.cancel() }
+        wakeAll()
+    }
+
+    private func serve(_ index: Int, _ scheduler: any Scheduler) async {
+        while !Task.isCancelled && !stopping {
+            await waitForSlot()
+            if let until = pausedUntil[index] { try? await clock.sleep(until: until, tolerance: nil) }
+            if Task.isCancelled || stopping { break }
+            let offer: Offer
+            do {
+                offer = try await untrusted { try await scheduler.nextOffer() }
+            } catch {
+                if Task.isCancelled || stopping { break }
+                log("a scheduler failed: \(Offer.cleanLabel("\(error)"))")
+                pause(index)
+                continue
+            }
+            let key = LiveOffer(scheduler: index, id: offer.id)
+            if live.contains(key) {
+                log("dropped an offer whose id already has a VM: \(Offer.cleanLabel(offer.id.raw))")
+                pause(index)
+                continue
+            }
+            guard offer.config.count <= Offer.maxConfig else {
+                log("refused an offer: its config is over \(Offer.maxConfig) bytes")
+                tell(scheduler, offer.id, .failed("config too large"))
+                pause(index)
+                continue
+            }
+            // Another scheduler may have taken the last slot meanwhile.
+            guard await takeSlot(within: settings.startLimit) else {
+                if stopping || Task.isCancelled {
+                    tell(scheduler, offer.id, .stopped)
+                    break
+                }
+                tell(scheduler, offer.id, .failed("no free slot within the start limit"))
+                continue
+            }
+            start(offer, key, scheduler)
+        }
+    }
+
+    private func pause(_ index: Int) {
+        pausedUntil[index] = clock.now.advanced(by: Self.pause)
+    }
+
+    /// Never awaited: a scheduler's `ended` cannot hold anything up.
+    private nonisolated func tell(_ scheduler: any Scheduler, _ id: Offer.ID, _ ending: Ending) {
+        Task.detached { await scheduler.ended(id, ending) }
+    }
+
+    // MARK: Slots
+
+    /// Returns at the next slot release, stop or deadline.
+    private func waitForChange() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                if Task.isCancelled || stopping { c.resume() } else { waiters[id] = c }
+            }
+        } onCancel: {
+            Task { await self.wake(id) }
+        }
+    }
+
+    private func waitForSlot() async {
+        while free == 0 && !stopping && !Task.isCancelled { await waitForChange() }
+    }
+
+    /// False if Catflap is stopping or no slot came free in time.
+    private func takeSlot(within limit: Duration) async -> Bool {
+        let deadline = clock.now.advanced(by: limit)
+        let timer = Task { [clock] in
+            try await clock.sleep(until: deadline, tolerance: nil)
+            self.wakeAll()
+        }
+        defer { timer.cancel() }
+        while true {
+            if stopping || Task.isCancelled { return false }
+            if free > 0 {
+                free -= 1
+                return true
+            }
+            if deadline <= clock.now { return false }
+            await waitForChange()
+        }
+    }
+
+    private func releaseSlot() {
+        free += 1
+        wakeAll()
+    }
+
+    private func wakeAll() {
+        for waiter in waiters.values { waiter.resume() }
+        waiters = [:]
+    }
+
+    private func wake(_ id: UUID) {
+        waiters.removeValue(forKey: id)?.resume()
+    }
+
+    // MARK: VMs
+
+    private func start(_ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler) {
+        let label = Offer.cleanLabel(offer.label)
+        let id = UUID()
+        live.insert(key)
+        state.vms.append(VM(id: id, label: label, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB))
+        publish.yield(state)
+        log("starting \(label)")
+        tasks[id] = Task { await self.runVM(id, offer, key, scheduler) }
+    }
+
+    private func runVM(_ id: UUID, _ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler) async {
+        let job = Job(
+            image: settings.image, setup: setup, command: settings.command,
+            environment: ["CATFLAP_OFFER": offer.config.base64EncodedString()], cpus: settings.cpus,
+            memoryGiB: settings.memoryGiB, diskGiB: settings.diskGiB, timeout: settings.jobLimit)
+        let ending: Ending
+        do {
+            let outcome = try await supervisor.run(
+                job, limit: limit(for: offer.id, scheduler),
+                started: { Task { await self.markStarted(id) } },
+                output: { [output] in output(id, $0) })
+            ending = .outcome(outcome)
+        } catch is CancellationError {
+            ending = .stopped
+        } catch {
+            ending = .failed(Offer.cleanLabel("\(error)"))
+        }
+        if case .failed = ending { pause(key.scheduler) }
+        live.remove(key)
+        finish(id, ending)
+        tell(scheduler, offer.id, ending)
+    }
+
+    /// Returns when the VM must stop: at the job limit, or at the start limit
+    /// unless the scheduler said the job started before it.
+    private nonisolated func limit(
+        for offer: Offer.ID, _ scheduler: any Scheduler
+    ) -> @Sendable () async throws -> Void {
+        let clock = clock, jobLimit = settings.jobLimit, startLimit = settings.startLimit
+        return {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await clock.sleep(for: jobLimit) }
+                group.addTask {
+                    let startedInTime = try await withThrowingTaskGroup(of: Bool.self) { race in
+                        race.addTask {
+                            do {
+                                try await untrusted { try await scheduler.started(offer) }
+                                return true
+                            } catch {
+                                // Only our own cancellation ends the race; a scheduler's
+                                // error, even a CancellationError, means not started.
+                                if Task.isCancelled { throw CancellationError() }
+                                try await clock.sleep(for: startLimit)
+                                return false
+                            }
+                        }
+                        race.addTask {
+                            try await clock.sleep(for: startLimit)
+                            return false
+                        }
+                        let first = try await race.next() ?? false
+                        race.cancelAll()
+                        return first
+                    }
+                    // Started: only the job limit is left, which the other task holds.
+                    if startedInTime { try await clock.sleep(for: jobLimit) }
+                }
+                _ = try await group.next()
+                group.cancelAll()
+            }
+        }
+    }
+
+    private func markStarted(_ id: UUID) {
+        guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
+        state.vms[i].startedAt = Date()
+        publish.yield(state)
+    }
+
+    private func finish(_ id: UUID, _ ending: Ending) {
+        tasks[id] = nil
+        if let i = state.vms.firstIndex(where: { $0.id == id }) {
+            let vm = state.vms.remove(at: i)
+            state.recent.insert(
+                Ended(label: vm.label, startedAt: vm.startedAt, endedAt: Date(), ending: ending), at: 0)
+            state.recent = Array(state.recent.prefix(Self.recentCount))
+            log("ended \(vm.label): \(ending)")
+        }
+        publish.yield(state)
+        releaseSlot()
+    }
+}
+
+/// Runs `body` in its own task and returns its result, or throws
+/// CancellationError as soon as the caller is cancelled. The task is then
+/// cancelled and abandoned, so a body that ignores cancellation holds nothing.
+func untrusted<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+    let result = OneShot<T>()
+    let task = Task.detached {
+        do { result.set(.success(try await body())) } catch { result.set(.failure(error)) }
+    }
+    return try await withTaskCancellationHandler {
+        try await result.value()
+    } onCancel: {
+        task.cancel()
+        result.set(.failure(CancellationError()))
+    }
+}
+
+/// A result set once; later sets are ignored.
+final class OneShot<T: Sendable>: Sendable {
+    private struct State {
+        var result: Result<T, Error>?
+        var waiter: CheckedContinuation<T, Error>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func set(_ r: Result<T, Error>) {
+        let waiter = state.withLock { s -> CheckedContinuation<T, Error>? in
+            guard s.result == nil else { return nil }
+            s.result = r
+            defer { s.waiter = nil }
+            return s.waiter
+        }
+        waiter?.resume(with: r)
+    }
+
+    func value() async throws -> T {
+        try await withCheckedThrowingContinuation { c in
+            let ready = state.withLock { s -> Result<T, Error>? in
+                if s.result == nil { s.waiter = c }
+                return s.result
+            }
+            if let ready { c.resume(with: ready) }
+        }
+    }
+}
