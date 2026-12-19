@@ -590,7 +590,7 @@ extension VMSuites {
             try await until { b.bar.logs.entries.first?.running == false }
             let entry = try #require(b.bar.logs.entries.first)
             #expect(entry.label == "repo · build")
-            #expect(entry.lines == ["hello [31mred[0m", "bye"])
+            #expect(entry.lines == ["hello red", "bye"])
             await b.shutDown()
         }
     }
@@ -690,11 +690,28 @@ extension VMSuites {
         book.name(id, "job")
         book.feed(id, Data("a\u{1b}[2Jb\r\nc\u{07}".utf8))
         book.feed(id, Data("d\n".utf8))
-        #expect(book.entries.first?.lines == ["a[2Jb", "cd"])
+        #expect(book.entries.first?.lines == ["ab", "cd"])
         for i in 0..<510 { book.feed(id, Data("line \(i)\n".utf8)) }
         let lines = book.entries.first?.lines ?? []
         #expect(lines.count == 500)
         #expect(lines.first == "line 10" && lines.last == "line 509")
+    }
+
+    @Test func aColoredBuildLineReadsAsItsText() {
+        let book = LogBook()
+        let id = UUID()
+        book.feed(id, Data("\u{1b}[36m#5 [build 2/6] RUN cargo build --release\u{1b}[0m\n".utf8))
+        #expect(book.entries.first?.lines == ["#5 [build 2/6] RUN cargo build --release"])
+    }
+
+    @Test func aSequenceCutByTheLineLimitLeavesNothingBehind() {
+        let book = LogBook()
+        let id = UUID()
+        let text = String(repeating: "x", count: 998)
+        book.feed(id, Data((text + "\u{1b}[38;5;196;1myyyy\u{1b}]0;title\u{07}\n").utf8))
+        book.feed(id, Data((text + "\u{1b}[38;5;196").utf8))
+        book.end(id)
+        #expect(book.entries.first?.lines == [text + "yy", "yy", text])
     }
 
     @Test func aLineIsCutAt1000BytesAndALastLineWithoutNewlineIsKeptAtTheEnd() {

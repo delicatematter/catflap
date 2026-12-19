@@ -229,7 +229,49 @@ import Testing
 
     @Test func removesC0ExceptTabAndNewline() {
         let input: [UInt8] = [0x1B] + Array("[2J".utf8) + [0x07, 0x08, 0x0D, 0x00, 0x09, 0x41, 0x0A, 0x7F]
-        #expect(filtered([input]) == Array("[2J".utf8) + [0x09, 0x41, 0x0A, 0x7F])
+        #expect(filtered([input]) == [0x09, 0x41, 0x0A, 0x7F])
+    }
+
+    func bytes(_ s: String) -> [UInt8] { Array(s.utf8) }
+
+    @Test func removesWholeCSISequences() {
+        #expect(filtered([bytes("\u{1b}[36m#5 build\u{1b}[0m")]) == bytes("#5 build"))
+        // Parameters, intermediates, cursor movement, erase, private modes.
+        #expect(filtered([bytes("a\u{1b}[38;5;196mb\u{1b}[2;5Hc\u{1b}[Kd\u{1b}[?25le\u{1b}[1 qf")]) == bytes("abcdef"))
+    }
+
+    @Test func removesOSCUpToBellOrStringTerminator() {
+        #expect(filtered([bytes("a\u{1b}]0;my title\u{07}b\u{1b}]8;;http://x\u{1b}\\c")]) == bytes("abc"))
+    }
+
+    @Test func removesTwoByteEscapes() {
+        #expect(filtered([bytes("a\u{1b}7b\u{1b}Mc\u{1b}=d\u{1b}(Be")]) == bytes("abcde"))
+    }
+
+    @Test func removesASequenceSplitAcrossReads() {
+        let input = bytes("a\u{1b}[38;5;196mb\u{1b}]0;t\u{1b}\\c")
+        #expect(filtered(input.map { [$0] }) == bytes("abc"))
+    }
+
+    @Test func aSequenceCutByTheEndOfALineLeavesNothingAndKeepsTheNewline() {
+        #expect(filtered([bytes("a\u{1b}[31\nb\u{1b}]0;ti\nc\u{1b}\nd\u{1b}")]) == bytes("a\nb\nc\nd"))
+        // The next line is text again, not the rest of the sequence.
+        #expect(filtered([bytes("a\u{1b}[31\n"), bytes("m1\n")]) == bytes("a\nm1\n"))
+    }
+
+    @Test func aSequenceInterruptedByAnotherEscapeStartsAgain() {
+        #expect(filtered([bytes("\u{1b}[3\u{1b}[0mx\u{1b}]t\u{1b}[0my")]) == bytes("xy"))
+    }
+
+    @Test func aLineWithNoSequenceIsUnchanged() {
+        let text = "plain [36m? ]0; ] [ \\ text\t\u{e9} \u{732b}\n"
+        #expect(filtered([bytes(text)]) == bytes(text))
+    }
+
+    @Test func neverGrowsAHostileStream() {
+        let hostile = bytes(String(repeating: "\u{1b}[\u{1b}]\u{1b}", count: 500) + "\u{1b}[" + String(repeating: "9", count: 5000))
+        #expect(filtered([hostile]).count <= hostile.count)
+        #expect(filtered([hostile]).isEmpty)
     }
 
     @Test func removesC1InBothFormsEvenWhenSplitAcrossReads() {

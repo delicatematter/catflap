@@ -65,7 +65,7 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Because:** reading the secret could ask for keychain approval, and nothing needs it shown.
 
 ### Logs are the last lines in memory
-**Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file or the system log.
+**Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file or the system log.
 **Because:** [invariant 4](../../INVARIANTS.md).
 
 ### Start at Login is `SMAppService.mainApp`

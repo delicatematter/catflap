@@ -109,11 +109,17 @@ struct ConsoleParser {
     }
 }
 
-/// Removes terminal control bytes, C0 and C1 except tab and newline, so a job
-/// cannot drive the terminal that shows its output. C1 counts as UTF-8 (C2 80
-/// to C2 9F), as a lone byte, and in overlong forms; invalid lead bytes go too.
-/// Other UTF-8 passes.
+/// Removes terminal control sequences and bytes, so a job cannot drive the
+/// terminal that shows its output, and a colored line reads as its text. A
+/// sequence is CSI (`ESC [` to its final byte), OSC (`ESC ]` to BEL or
+/// `ESC \`) or a two-byte escape. It ends early, and is dropped whole, at a
+/// byte that cannot belong to it: a newline always does. Then C0 and C1 bytes
+/// go, except tab and newline. C1 counts as UTF-8 (C2 80 to C2 9F), as a lone
+/// byte, and in overlong forms; invalid lead bytes go too. Other UTF-8 passes.
+/// Output is never longer than input.
 public struct TerminalFilter: Sendable {
+    private enum Sequence: Sendable { case none, escape, csi, osc, oscEscape }
+    private var sequence = Sequence.none
     /// A lead byte whose next byte decides whether it is valid.
     private var lead: UInt8?
     private var continuations = 0
@@ -124,6 +130,7 @@ public struct TerminalFilter: Sendable {
         var out = Data()
         out.reserveCapacity(data.count)
         for b in data {
+            if sequence != .none, consumed(b) { continue }
             if let l = lead {
                 lead = nil
                 if Self.secondByteValid(lead: l, b) {
@@ -144,6 +151,7 @@ public struct TerminalFilter: Sendable {
             }
             switch b {
             case 0x09, 0x0A: out.append(b)
+            case 0x1B: sequence = .escape
             case 0x00...0x1F, 0x80...0x9F: continue
             case 0xC2, 0xE0, 0xF0: lead = b
             case 0xC3...0xDF: continuations = 1; out.append(b)
@@ -155,6 +163,41 @@ public struct TerminalFilter: Sendable {
             }
         }
         return out
+    }
+
+    /// Whether `b` belongs to the sequence under way. If not, the sequence is
+    /// dropped and `b` is judged as ordinary output.
+    private mutating func consumed(_ b: UInt8) -> Bool {
+        switch sequence {
+        case .none:
+            return false
+        case .escape:
+            switch b {
+            case 0x5B: sequence = .csi
+            case 0x5D: sequence = .osc
+            case 0x20...0x2F: break
+            case 0x30...0x7E: sequence = .none
+            default: sequence = .none; return false
+            }
+        case .csi:
+            switch b {
+            case 0x20...0x3F: break
+            case 0x40...0x7E: sequence = .none
+            default: sequence = .none; return false
+            }
+        case .osc:
+            switch b {
+            case 0x07: sequence = .none
+            case 0x1B: sequence = .oscEscape
+            case 0x0A: sequence = .none; return false
+            default: break
+            }
+        case .oscEscape:
+            // ESC not followed by a backslash starts a new sequence.
+            sequence = b == 0x5C ? .none : .escape
+            return b == 0x5C || consumed(b)
+        }
+        return true
     }
 
     /// C2 80 to 9F is C1. E0 80 to 9F and F0 80 to 8F are overlong.
