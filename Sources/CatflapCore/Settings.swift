@@ -223,7 +223,8 @@ public struct SettingsFile: Sendable {
 public struct TokenField: Sendable, Equatable {
     public static let standIn = String(repeating: "\u{2022}", count: 12)
 
-    public let stored: Bool
+    /// Turns true in an open window once a slow keychain read answers.
+    public var stored: Bool
     private var typing: String?
 
     public init(stored: Bool) { self.stored = stored }

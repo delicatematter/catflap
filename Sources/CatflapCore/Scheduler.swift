@@ -95,14 +95,14 @@ public enum Ending: Sendable, Equatable, CustomStringConvertible {
     }
 }
 
-/// The scheduler a settings entry names. `github` needs the token stored.
+/// The scheduler a settings entry names. `github` needs the token.
 public func makeScheduler(
-    _ settings: SchedulerSettings, cap: Int, token: GitHubCredential, log: @escaping @Sendable (String) -> Void
+    _ settings: SchedulerSettings, cap: Int, token: String?, log: @escaping @Sendable (String) -> Void
 ) throws -> any Scheduler {
     switch settings.kind {
     case "github":
         let target = try GitHubTarget(options: settings.options)
-        guard let token = try token.token() else {
+        guard let token else {
             throw CatflapError("no GitHub token: run 'catflap credential set github'")
         }
         return GitHubScheduler(target: target, token: token, cap: cap, clock: ContinuousClock(), log: log)

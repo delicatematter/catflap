@@ -81,6 +81,11 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Chose:** the Token row is always one secure field. With a token stored, it shows a fixed run of dots: never the token, nor its length. Focus clears the dots for typing; leaving the field empty brings them back. The dots are never stored and are no change, so they do not enable Save. Save sends a typed token to `GitHubCredential`, the code `catflap credential set github` uses. The window cannot remove a token; `catflap credential remove github` does. `TokenField` holds these states, so tests check them.
 **Because:** reading the secret could ask for keychain approval, and nothing needs it shown.
 
+### The token is read off the main thread
+**Chose:** every keychain call of the app runs on one serial queue, `KeychainQueue`, and `MenuBar.readToken` is the one read. It runs at start, on Check Isolation and on a save that types no token. A second ask while a read waits joins it, so a person sees one prompt. The check, the base disk build, the menu, Settings and Logs never wait for it. While it waits, no GitHub scheduler is made: the menu reads Connecting with `keychain: waiting for permission`, and the log gets that line once. Deny reads `keychain: access denied` and is read again only on those three. Settings open with the Token field empty and show the dots within a second of the answer.
+**Over:** reading on the main thread, which sat in macOS's prompt while the app showed nothing and its menu could not open.
+**Because:** each ad hoc build is a new program to the keychain, so macOS asks again after every update. Seen: four jobs stayed queued for two hours until a person answered.
+
 ### Settings show the last isolation check by category
 **Chose:** the Isolation section has two halves. The left one shows Mac, and under it five categories, indented: Sandbox, Mounts, Devices, Network and Leftovers. The right one shows Local network and Internet. Each half is a grid: marks in one column, names in one, words in one. Each check line gets its category where the line is made. The binaries' links and the probe VM's exit count as Sandbox. Each line shows a mark, its name and one word when every line in it passed: `Enforced`, `None`, `Denied`, `Blocked` or `Reachable`. Otherwise the mark is red and the word is its first failed line. The word takes the rest of its half, wraps onto a second line, and is cut in the middle only past that. Mac reads `Isolated` when all five pass, and `Failed` when one fails; the failed category carries the reason. Before a check ends the section reads Checking. While a check runs, the header shows a spinner. The window reads the result every second. It has no button: Check Isolation in the menu runs the check. The full report stays in `catflap check` and the Logs window.
 **Over:** one row per check line, which ran to 60 rows on a Mac with many listening ports.
@@ -96,6 +101,8 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 | Running | a job has a row |
 | Pending Configuration | no GitHub entry, or no token |
 | Connecting | a scheduler has not opened its job session, or is retrying |
+| Connecting, `keychain: waiting for permission` | macOS waits for a person to allow the token's read |
+| Connecting, `keychain: access denied` | a person pressed Deny on that prompt |
 | Waiting for jobs | every scheduler is connected |
 
 While Connecting, one line under the state shows the first scheduler's last problem as it reported it, like `example-org: HTTP 403`. It goes when that session opens. The glyph is the closed flap until a job has a row; then the cat shows the number of jobs.

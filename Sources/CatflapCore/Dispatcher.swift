@@ -179,6 +179,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         log("the isolation check passed")
         started = true
         replaceEntries(initial)
+        prepareBase()
         let loss = supervisor.loss
         let stopped = stopped
         let lost = await withTaskCancellationHandler {
@@ -290,11 +291,20 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     /// time limit holds a first-time prep. A Mac may start Catflap before its
     /// network is up, so a failed build is tried again.
     private func baseReady() async {
-        if base == nil {
-            let settings = settings, setup = setup
-            base = Task { await self.buildBase(settings.image, setup) }
-        }
+        startBase()
         await base?.value
+    }
+
+    /// Settings that name a scheduler get their base at once, so a scheduler
+    /// that cannot be made yet, like one waiting for the token, holds no build.
+    private func prepareBase() {
+        if !settings.schedulers.isEmpty { startBase() }
+    }
+
+    private func startBase() {
+        guard base == nil else { return }
+        let settings = settings, setup = setup
+        base = Task { await self.buildBase(settings.image, setup) }
     }
 
     private func buildBase(_ image: String, _ setup: SetupScript?) async {
@@ -351,6 +361,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
         self.settings = settings
         self.setup = setup
+        if started && !stopping { prepareBase() }
         if let schedulers {
             // Before `run`, the check has not passed: nothing may start yet.
             if !started {

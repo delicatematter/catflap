@@ -8,6 +8,7 @@ struct SettingsView: View {
     var save: (SettingsForm) async throws -> Void
     var canSave: (SettingsForm) -> Bool
     var isolation: () -> Isolation
+    var tokenStored: () -> Bool
 
     @State var form: SettingsForm
     @State var problem: String?
@@ -138,7 +139,11 @@ struct SettingsView: View {
             focus = form.github.first.map { .organization($0.id) }
         }
         // A check from the menu may end while the window is open.
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in shownIsolation = isolation() }
+        // The token's keychain read may answer while the window is open too.
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            shownIsolation = isolation()
+            if form.token.stored != tokenStored() { form.token.stored = tokenStored() }
+        }
     }
 
     /// Two equal halves of the section's box, so Caps and Isolation share one middle line.
@@ -300,6 +305,6 @@ extension SettingsView {
     static func of<C>(_ bar: MenuBar<C>) -> SettingsView {
         SettingsView(
             save: { try await bar.save($0) }, canSave: { bar.canSave($0) },
-            isolation: { bar.isolation }, form: bar.form(), problem: bar.settingsProblem)
+            isolation: { bar.isolation }, tokenStored: { bar.tokenIsSet }, form: bar.form(), problem: bar.settingsProblem)
     }
 }

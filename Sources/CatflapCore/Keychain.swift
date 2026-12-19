@@ -35,17 +35,12 @@ public struct Keychain: Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
+        // Deny on macOS's prompt answers one or the other.
+        if status == errSecUserCanceled || status == errSecAuthFailed { throw KeychainDenied() }
         guard status == errSecSuccess, let data = item as? Data, let s = String(data: data, encoding: .utf8) else {
             throw CatflapError("could not read the keychain: \(Self.message(status))")
         }
         return s
-    }
-
-    /// Whether an item is stored. Reads no secret, so it asks for no approval.
-    public func has(account: String) -> Bool {
-        var q = query(account)
-        q[kSecReturnAttributes as String] = true
-        return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
     }
 
     /// False if there was none.
@@ -58,6 +53,24 @@ public struct Keychain: Sendable {
 
     private static func message(_ status: OSStatus) -> String {
         (SecCopyErrorMessageString(status, nil) as String?) ?? "error \(status)"
+    }
+}
+
+/// A person pressed Deny on macOS's keychain prompt.
+public struct KeychainDenied: Error, CustomStringConvertible {
+    public init() {}
+    public var description: String { "access denied" }
+}
+
+/// Where every keychain call of the app runs: one serial queue, never the
+/// main thread. macOS can hold a call until a person answers its prompt.
+public struct KeychainQueue: Sendable {
+    private let queue = DispatchQueue(label: "com.delicatematter.catflap.keychain")
+
+    public init() {}
+
+    public func run<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async -> Result<T, any Error> {
+        await withCheckedContinuation { c in queue.async { c.resume(returning: Result { try body() }) } }
     }
 }
 
@@ -78,9 +91,10 @@ public struct NotAToken: Error, CustomStringConvertible {
     public var description: String { "Not a token" }
 }
 
-/// Where the Settings window puts the token. It is never read back to be shown.
+/// Where the token is kept. It is never read back to be shown.
 public protocol TokenStore: Sendable {
-    var isSet: Bool { get }
+    /// Nil if there is none. May wait for a person's answer to a prompt.
+    func token() throws -> String?
     func set(_ input: Data) throws
     @discardableResult func remove() throws -> Bool
 }
@@ -91,7 +105,6 @@ public struct GitHubCredential: TokenStore {
 
     public init(keychain: Keychain = Keychain()) { self.keychain = keychain }
 
-    public var isSet: Bool { keychain.has(account: "github") }
     public func token() throws -> String? { try keychain.get(account: "github") }
     public func set(_ input: Data) throws { try keychain.set(try readGitHubToken(input), account: "github") }
     /// False if there was none.

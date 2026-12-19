@@ -187,8 +187,10 @@ case "serve":
             ? try Settings.parse(FileHandle.standardInput.readToEnd() ?? Data())
             : try Settings.load(URL(fileURLWithPath: path))
         setup = try settings.setup.map { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) }
+        // A tool in a terminal may wait on the keychain prompt; the app never does.
+        let token = try settings.schedulers.contains { $0.kind == "github" } ? GitHubCredential().token() : nil
         schedulers = try settings.schedulers.map {
-            try makeScheduler($0, cap: settings.maxVMs, token: GitHubCredential(), log: log)
+            try makeScheduler($0, cap: settings.maxVMs, token: token, log: log)
         }
     } catch {
         fail("\(error)")

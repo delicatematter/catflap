@@ -23,7 +23,8 @@ public enum LoginState: Sendable {
         public var clock: C
         public var check: @Sendable () async throws -> CheckReport
         public var makeScheduler:
-            @Sendable (SchedulerSettings, _ cap: Int, _ log: @escaping @Sendable (String) -> Void) throws -> any Scheduler
+            @Sendable (SchedulerSettings, _ cap: Int, _ token: String?, _ log: @escaping @Sendable (String) -> Void) throws
+                -> any Scheduler
         public var loadSetup: @Sendable (String) throws -> SetupScript
         public var settingsFile: SettingsFile
         public var token: any TokenStore
@@ -38,7 +39,8 @@ public enum LoginState: Sendable {
         public init(
             supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
             makeScheduler:
-                @escaping @Sendable (SchedulerSettings, Int, @escaping @Sendable (String) -> Void) throws -> any Scheduler,
+                @escaping @Sendable (SchedulerSettings, Int, String?, @escaping @Sendable (String) -> Void) throws
+                -> any Scheduler,
             loadSetup: @escaping @Sendable (String) throws -> SetupScript, settingsFile: SettingsFile,
             token: any TokenStore, login: any LoginSwitch, relaunch: @escaping @MainActor (Bool) -> Void,
             relaunchedAt: Date? = nil, now: @escaping @Sendable () -> Date = { Date() }
@@ -90,6 +92,20 @@ public enum LoginState: Sendable {
     private var made: [(entry: SchedulerSettings, scheduler: any Scheduler)] = []
     /// Why an entry has no scheduler, like `example-org: no token`.
     private var unstarted: [String] = []
+
+    /// The token as last read. Nil until the first read starts.
+    private enum TokenRead: Equatable {
+        case waiting, stored(String), absent
+        /// The problem line, like `keychain: access denied`.
+        case refused(String)
+    }
+    private var token: TokenRead?
+    private var tokenTask: Task<Void, Never>?
+    private let keychain = KeychainQueue()
+    /// The waiting line was logged for the read that waits now.
+    private var waitLogged = false
+
+    public static var waitingLine: String { "keychain: waiting for permission" }
 
     /// The VMs' usage is asked at most this often, and only while the menu is open.
     public static var usageEvery: Duration { .seconds(2) }
@@ -155,6 +171,7 @@ public enum LoginState: Sendable {
             parts.relaunch(false)
             return
         }
+        readToken()
         check = .checking
         changed()
         checkTask = Task {
@@ -210,7 +227,44 @@ public enum LoginState: Sendable {
         }
     }
 
-    public var tokenIsSet: Bool { parts.token.isSet }
+    public var tokenIsSet: Bool {
+        if case .stored = token { true } else { false }
+    }
+
+    /// Reads the token off the main thread, unless it is in. A read that
+    /// waits is joined, so a person sees one prompt. Only the start, Check
+    /// Isolation and a save call this: a refused read is not tried again
+    /// on its own. Returns the read, which a test may wait for.
+    @discardableResult public func readToken() -> Task<Void, Never> {
+        if let tokenTask { return tokenTask }
+        if case .stored = token { return Task {} }
+        token = .waiting
+        waitLogged = false
+        let store = parts.token
+        let task = Task {
+            switch await keychain.run({ try store.token() }) {
+            case .success(let t?): token = .stored(t)
+            case .success(nil): token = .absent
+            case .failure(let error):
+                let line = error is KeychainDenied ? "keychain: access denied" : "\(error)"
+                token = .refused(line)
+                log(line)
+            }
+            tokenTask = nil
+            await tokenAnswered()
+        }
+        tokenTask = task
+        return task
+    }
+
+    /// A running dispatcher gets the schedulers the answer allows.
+    private func tokenAnswered() async {
+        if let dispatcher {
+            let (setup, schedulers) = build(settings, keeping: made)
+            await dispatcher.apply(settings, setup: setup, schedulers: schedulers)
+        }
+        changed()
+    }
 
     /// Save does something: the form is complete, differs from what is
     /// saved, and no save is running.
@@ -218,8 +272,9 @@ public enum LoginState: Sendable {
 
     public var isolation: Isolation { Isolation(rows: isolationRows, checking: check == .checking) }
 
-    /// A GitHub scheduler gets no job without the token.
-    private var configured: Bool { settings.schedulers.contains { $0.kind != "github" || tokenIsSet } }
+    /// A GitHub scheduler gets no job without the token. One that waits for
+    /// the keychain reads Connecting with the reason.
+    private var configured: Bool { settings.schedulers.contains { $0.kind != "github" || token != .absent } }
 
     /// The Settings window's form for what is saved now.
     public func form() -> SettingsForm { SettingsForm(settings, tokenStored: tokenIsSet) }
@@ -235,10 +290,19 @@ public enum LoginState: Sendable {
         defer { saving = false }
         let typed = form.token.typed
         let token = Data(typed.utf8)
-        if !typed.isEmpty, (try? readGitHubToken(token)) == nil { throw NotAToken() }
+        let parsed = typed.isEmpty ? nil : try? readGitHubToken(token)
+        if !typed.isEmpty, parsed == nil { throw NotAToken() }
         let new = try form.settings(over: settings)
         try parts.settingsFile.save(new)
-        if !typed.isEmpty { try parts.token.set(token) }
+        if let parsed {
+            // After a read that waits, so its older answer cannot overwrite this one.
+            await tokenTask?.value
+            let store = parts.token
+            try await keychain.run { try store.set(token) }.get()
+            self.token = .stored(parsed)
+        } else {
+            readToken()
+        }
         let restart = new.schedulers != settings.schedulers || !typed.isEmpty
         settings = new
         settingsProblem = nil
@@ -326,16 +390,32 @@ public enum LoginState: Sendable {
         unstarted = []
         var keeping = keeping
         let logs = logs
+        // Until the keychain answers, no GitHub scheduler is made: one line says why.
+        let waits: String?
+        switch token {
+        case .waiting?, nil: waits = Self.waitingLine
+        case .refused(let line)?: waits = line
+        case .stored?, .absent?: waits = nil
+        }
+        if let waits, settings.schedulers.contains(where: { $0.kind == "github" }) {
+            unstarted.append(waits)
+            if waits == Self.waitingLine && !waitLogged {
+                waitLogged = true
+                log(waits)
+            }
+        }
+        let value: String? = if case .stored(let t) = token { t } else { nil }
         for s in settings.schedulers {
             if let i = keeping.firstIndex(where: { $0.entry == s }) {
                 made.append(keeping.remove(at: i))
                 continue
             }
+            if s.kind == "github", waits != nil { continue }
             do {
-                made.append((s, try parts.makeScheduler(s, settings.maxVMs) { logs.note($0) }))
+                made.append((s, try parts.makeScheduler(s, settings.maxVMs, value) { logs.note($0) }))
             } catch {
                 log("a scheduler was left out: \(error)")
-                unstarted.append("\(s.entryName): \(s.kind == "github" && !tokenIsSet ? "no token" : "cannot start")")
+                unstarted.append("\(s.entryName): \(s.kind == "github" && value == nil ? "no token" : "cannot start")")
             }
         }
         return (setup, made.map(\.scheduler))

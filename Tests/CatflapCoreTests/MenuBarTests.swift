@@ -11,17 +11,49 @@ import CatflapMenu
 
 let fakeToken = "ghp_" + String(repeating: "Fake0", count: 8)
 
-/// A token store in memory: no test touches the keychain.
+/// A token store in memory: no test touches the keychain. It can hold a
+/// read, as an unanswered keychain prompt does, or refuse it, as Deny does.
 final class MemoryToken: TokenStore, @unchecked Sendable {
     private let lock = NSLock()
-    private var token: String?
-    var stored: String? { lock.withLock { token } }
-    var isSet: Bool { stored != nil }
+    private var value: String?
+    private var gate: DispatchSemaphore?
+    private var count = 0
+    private var onMain = false
+    private var refusing = false
+    var stored: String? { lock.withLock { value } }
+    /// Reads started so far.
+    var reads: Int { lock.withLock { count } }
+    /// Whether a read ran on the main thread.
+    var readOnMain: Bool { lock.withLock { onMain } }
+    var refuses: Bool {
+        get { lock.withLock { refusing } }
+        set { lock.withLock { refusing = newValue } }
+    }
+
+    /// Reads from now wait until `release`.
+    func hold() { lock.withLock { gate = DispatchSemaphore(value: 0) } }
+
+    /// Answers the read that waits; later reads answer at once.
+    func release() { lock.withLock { defer { gate = nil }; return gate }?.signal() }
+
+    func token() throws -> String? {
+        let gate = lock.withLock {
+            count += 1
+            onMain = onMain || Thread.isMainThread
+            return gate
+        }
+        gate?.wait()
+        return try lock.withLock {
+            if refusing { throw KeychainDenied() }
+            return value
+        }
+    }
+
     func set(_ input: Data) throws {
         let t = try readGitHubToken(input)
-        lock.withLock { token = t }
+        lock.withLock { value = t }
     }
-    func remove() throws -> Bool { lock.withLock { defer { token = nil }; return token != nil } }
+    func remove() throws -> Bool { lock.withLock { defer { value = nil }; return value != nil } }
 }
 
 final class FakeLogin: LoginSwitch, @unchecked Sendable {
@@ -122,7 +154,7 @@ final class Checks: @unchecked Sendable {
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
                     return report
                 },
-                makeScheduler: { _, _, _ in
+                makeScheduler: { _, _, _, _ in
                     let s = FakeScheduler(connects: connects)
                     schedulers.add(s)
                     return s
@@ -397,6 +429,73 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        @Test func aKeychainReadThatWaitsBlocksNeitherTheMenuNorTheCheckNorTheBase() async throws {
+            let b = try Bar()
+            try b.token.set(Data(fakeToken.utf8))
+            b.token.hold()
+            b.checks.add(.fake(passing: true))
+            // A read on the main actor would hang here: the stand-in holds its thread.
+            b.bar.start()
+            try await until { b.model().word == .connecting }
+            #expect(b.model().problem == "keychain: waiting for permission")
+            #expect(b.model().check == .passed)
+            try await until { b.noted.contains("the base disk is ready") }
+            #expect(b.made.isEmpty, "no GitHub scheduler without the token")
+            #expect(b.bar.form().token.text == "", "Settings open at once, with an empty Token field")
+
+            b.checks.add(.fake(passing: true))
+            b.bar.recheck()
+            await b.bar.checked()
+            var form = b.bar.form()
+            form.github[0].name = "dogs"
+            try await b.bar.save(form)
+            #expect(b.token.reads == 1, "a second ask joins the read that waits")
+            #expect(b.model().problem == "keychain: waiting for permission")
+            #expect(b.noted.filter { $0 == "keychain: waiting for permission" }.count == 1)
+
+            b.token.release()
+            try await until { b.made.count == 1 && b.model().word == .waiting }
+            #expect(b.bar.form().token.text == TokenField.standIn)
+            #expect(b.token.reads == 1, "the joined asks started no read of their own")
+            #expect(!b.token.readOnMain)
+            await b.shutDown()
+        }
+
+        @Test func aRefusedReadIsTriedAgainOnlyOnCheckIsolationOrASave() async throws {
+            let b = try Bar()
+            try b.token.set(Data(fakeToken.utf8))
+            b.token.refuses = true
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.model().problem == "keychain: access denied" }
+            #expect(b.model().word == .connecting)
+            #expect(b.noted.filter { $0 == "keychain: access denied" }.count == 1)
+            b.bar.menuOpen(true)
+            _ = b.bar.form()
+            b.bar.menuOpen(false)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(b.token.reads == 1, "no read on its own")
+
+            b.checks.add(.fake(passing: true))
+            b.bar.recheck()
+            await b.bar.checked()
+            try await until { b.token.reads == 2 }
+            var form = SettingsForm(b.bar.settings)
+            form.cpus = 2
+            try await b.bar.save(form)
+            // Each refused read logs its line: the third has answered.
+            try await until { b.noted.filter { $0 == "keychain: access denied" }.count == 3 }
+            #expect(b.token.reads == 3)
+            #expect(b.made.isEmpty)
+
+            b.token.refuses = false
+            b.checks.add(.fake(passing: true))
+            b.bar.recheck()
+            try await until { b.made.count == 1 && b.model().word == .waiting }
+            #expect(b.token.reads == 4, "\(b.model()) \(b.noted)")
+            await b.shutDown()
+        }
+
         @Test func theTokenAppearsInNoModelLogOrSettingsFile() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))
@@ -434,6 +533,7 @@ extension VMSuites {
         @Test func aStoredTokenShowsTheStandInWhichFocusClearsAndBlurRestores() async throws {
             let b = try Bar()
             try b.token.set(Data(fakeToken.utf8))
+            await b.bar.readToken().value
             var form = b.bar.form()
             #expect(form.token.text == TokenField.standIn && !form.token.text.contains(fakeToken))
             #expect(!b.bar.canSave(form), "the stand-in alone is no change")
