@@ -272,6 +272,54 @@ extension VMSuites {
             s.fixture.remove()
         }
 
+        @Test func aBaseThatCannotBeBuiltAtStartIsTriedAgainWithBackoff() async throws {
+            let s = try Served(engine: FakeEngine(hang: true, prepFailures: 2))
+            try await waitFor { s.engine.modes == ["prep"] && s.clock.sleeping == 1 }
+            #expect(s.logged.lines.filter { $0.hasPrefix("the base disk could not be built") }.count == 1)
+            #expect(s.logged.lines.allSatisfy { !$0.contains("\n") })
+            #expect(s.scheduler.asked == 0, "no scheduler before the base is built")
+            s.clock.advance(by: .seconds(5))
+            try await waitFor { s.engine.modes == ["prep", "prep"] && s.clock.sleeping == 1 }
+            s.clock.advance(by: .seconds(9))
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(s.engine.modes.count == 2, "the second wait is 10 s")
+            s.clock.advance(by: .seconds(1))
+            try await waitFor { s.scheduler.asked == 1 }
+            #expect(s.engine.modes == ["prep", "prep", "prep"])
+            await s.shutDown()
+        }
+
+        @Test func aSignalEndsTheWaitForTheBaseAtOnce() async throws {
+            let s = try Served(engine: FakeEngine(hang: true, prepFailures: 1000))
+            try await waitFor { s.clock.sleeping == 1 }
+            s.task.cancel()
+            #expect(await ends(s.task, within: 2))
+            #expect(s.scheduler.asked == 0)
+            s.fixture.remove()
+        }
+
+        @Test func afterItsPauseASchedulerIsAskedOnlyIfASlotIsStillFree() async throws {
+            let a = Hostile(nextOffer: .throwing)
+            let b = FakeScheduler()
+            let s = try Served(maxVMs: 1, schedulers: [a, b])
+            try await waitFor { a.asked == 1 && b.asked == 1 }
+            b.add("b")
+            try await waitFor { s.jobBoots.count == 1 }
+            s.clock.advance(by: .seconds(5))
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(a.asked == 1, "the slot went to the other scheduler")
+            await s.shutDown()
+        }
+
+        @Test func aVMsOutputStateGoesWhenItEnds() async throws {
+            let out = VMOutput(tty: true)
+            let s = try Served(engine: FakeEngine(console: "hi\ncatflap-exit 0\n"), output: out)
+            s.scheduler.add("1")
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(out.count == 0)
+            await s.shutDown()
+        }
+
         @Test func serveBuildsTheBaseBeforeTakingAnOffer() async throws {
             let s = try Served(engine: FakeEngine(hang: true, prepDelay: .milliseconds(500)))
             try await waitFor { s.engine.modes == ["prep"] }

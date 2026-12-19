@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Splits the VM's console into lines. The guest init ends with a newline and
 /// then "catflap-exit <code>"; both are taken out of the output and the code
@@ -182,4 +183,26 @@ public struct LinePrefix: Sendable {
         }
         return out
     }
+}
+
+/// Each VM's output for `serve`: its line prefix, and the terminal filter when
+/// stdout is a terminal. A VM's entry goes when the VM ends.
+public final class VMOutput: Sendable {
+    private let tty: Bool
+    private let shaping = OSAllocatedUnfairLock(initialState: [UUID: (LinePrefix, TerminalFilter)]())
+
+    public init(tty: Bool) { self.tty = tty }
+
+    public func feed(_ id: UUID, _ data: Data) -> Data {
+        shaping.withLock { all in
+            var (prefix, filter) = all[id] ?? (LinePrefix(id), TerminalFilter())
+            let out = prefix.feed(tty ? filter.filter(data) : data)
+            all[id] = (prefix, filter)
+            return out
+        }
+    }
+
+    public func end(_ id: UUID) { shaping.withLock { _ = $0.removeValue(forKey: id) } }
+
+    var count: Int { shaping.withLock { $0.count } }
 }

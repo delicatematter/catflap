@@ -41,7 +41,7 @@ build/Catflap.app/Contents/MacOS/catflap run --image rust:1-slim --cpus 4 --memo
 
 `run` runs one command in a fresh VM made from an OCI image and exits with its exit code. Memory and disk are in GiB, the timeout in seconds; when it runs out the VM is destroyed. Ctrl-C, SIGTERM and SIGHUP end a run the same way. `--env NAME` passes a variable from the caller's environment. `--setup NAME` runs one of the app's setup scripts (`setup/NAME.sh`) once when the image's base disk is built: `actions-runner` readies the GitHub Actions runner image for Docker. The first run of an image first builds its base disk in a prep VM, with a limit of 15 minutes; later runs within 24 hours start at once.
 
-`serve --config FILE` runs the isolation check, builds the base disk, then runs the schedulers its settings list until Ctrl-C, SIGTERM or SIGHUP, and then stops every VM. If the check fails, no scheduler starts. The sandbox reads only files in the app's container, so `--config -` reads the settings from stdin. Each line a VM prints starts with the VM's short id. No scheduler kind is built yet.
+`serve --config FILE` runs the isolation check, builds the base disk, then runs the schedulers its settings list until Ctrl-C, SIGTERM or SIGHUP, and then stops every VM. If the check fails, no scheduler starts. The sandbox reads only files in the app's container, so `--config -` reads the settings from stdin. Each line a VM prints starts with the VM's short id. The one scheduler kind is `github`: [docs/github.md](docs/github.md) shows how to set it up, with `catflap credential set github` for the token.
 
 A settings file, with every key. All but `image` and `command` are optional; the values shown for those are the defaults. An unknown key is refused.
 

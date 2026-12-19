@@ -41,11 +41,15 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | App Sandbox | `scripts/catflap.entitlements` | The macOS sandbox the app runs in, with three entitlements: sandbox, virtualization, outgoing network. The relay inherits it. |
 | Entitlement | `scripts/*.entitlements` | A permission signed into a binary. |
 | Catflap.app | `build/Catflap.app` | The built bundle: the tool, the relay, the kernel and the initrd, signed ad hoc. |
-| Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). No kind is built yet; GitHub Actions is next. |
+| Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). One kind is built: GitHub. |
+| GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
+| Scale set | `GitHubTarget.name` | GitHub's name for a group of runners Catflap provides. Its name is the `runs-on` label. |
+| Message session | `GitHubScheduler.run` | The one long-polled queue on which GitHub sends job messages to a scale set. |
+| Credential | `Keychain`, `catflap credential` | The owner's GitHub token, in the login keychain. Never reaches a VM. |
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |
 | Slot | `Dispatcher` | Room for one VM under the settings' most VMs at once. An offer is taken only while one is free. |
 | Dispatcher | `Dispatcher` | Asks schedulers for offers while a slot is free, runs each in a fresh VM, and publishes the state the menu shows. |
 | Settings | `Settings`, `catflap serve --config` | What `catflap serve` runs: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
 | Ending | `Ending` | How an offer's VM ended, as its scheduler hears it: an outcome, stopped by Catflap, or failed. |
-| One-job token | | **Planned.** In the GitHub scheduler, a runner configuration that accepts one job. |
+| One-job config | `JITConfig`, `catflap-github-runner` | GitHub's runner configuration that accepts one job. It is an offer's bytes. |
 | Menu bar app | | **Planned.** The app's whole surface: a menu bar item with no Dock icon and no main window. |

@@ -1,0 +1,280 @@
+import Foundation
+
+/// Where a GitHub scheduler registers, from its settings: an organization
+/// (`https://github.com/ORG`) or a repository (`https://github.com/OWNER/REPO`).
+public struct GitHubTarget: Sendable, Equatable {
+    /// Sent to GitHub as the scale set's registration URL.
+    public var url: String
+    /// The scale set's name, which is the `runs-on` label.
+    public var name: String
+    /// Where its tokens may go.
+    var hosts: GitHubHosts
+    /// The path that turns the token into a registration token.
+    var registrationTokenPath: String
+    var api: URL { hosts.api }
+
+    public static func == (a: GitHubTarget, b: GitHubTarget) -> Bool { a.url == b.url && a.name == b.name }
+
+    public init(options: [String: String]) throws {
+        guard let url = options["url"], let name = options["name"] else {
+            throw CatflapError("the github scheduler needs \"url\" and \"name\"")
+        }
+        let unknown = Set(options.keys).subtracting(["url", "name"])
+        guard unknown.isEmpty else {
+            throw CatflapError("the github scheduler has no option \(Offer.cleanLabel(unknown.sorted()[0]))")
+        }
+        try self.init(url: url, name: name, hosts: try .github())
+    }
+
+    init(url: String, name: String, hosts: GitHubHosts) throws {
+        let part = "[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
+        guard url.wholeMatch(of: try Regex("https://github\\.com/\(part)(/\(part))?")) != nil else {
+            throw CatflapError("the github url must be https://github.com/ORG or https://github.com/OWNER/REPO")
+        }
+        guard name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil else {
+            throw CatflapError("the github name must be 1 to 64 letters, digits, '.', '_' or '-'")
+        }
+        let path = url.dropFirst("https://github.com/".count).split(separator: "/")
+        self.url = url
+        self.name = name
+        self.hosts = hosts
+        registrationTokenPath =
+            path.count == 1
+            ? "orgs/\(path[0])/actions/runners/registration-token"
+            : "repos/\(path[0])/\(path[1])/actions/runners/registration-token"
+    }
+}
+
+/// Where a token may be sent: the REST API, and the Actions service and its
+/// queue, which GitHub's answers name. A release build uses only `github()`.
+struct GitHubHosts: Sendable {
+    /// Calls 1 and 2 go here.
+    var api: URL
+    /// Whether an address GitHub names may get the admin or queue token.
+    var service: @Sendable (URL) -> Bool
+
+    /// The one suffix GitHub's runner docs and source give for the Actions service.
+    static let actionsSuffix = ".actions.githubusercontent.com"
+
+    static func github() throws -> GitHubHosts {
+        guard let api = URL(string: "https://api.github.com") else { throw CatflapError("bad API URL") }
+        return GitHubHosts(api: api) { url in
+            url.scheme == "https" && (url.port == nil || url.port == 443)
+                && (url.host(percentEncoded: false)?.lowercased().hasSuffix(actionsSuffix) ?? false)
+        }
+    }
+
+    /// For an address GitHub's answer names.
+    func allowsService(_ url: URL) -> Bool { plain(url) && service(url) }
+
+    /// For any request.
+    func allows(_ url: URL) -> Bool {
+        plain(url) && (service(url) || (url.scheme == api.scheme && url.host() == api.host() && url.port == api.port))
+    }
+
+    private func plain(_ url: URL) -> Bool { url.host() != nil && url.user() == nil && url.password() == nil }
+
+    /// Names only the host, cleaned, so a real run that meets an unlisted host says so.
+    static func refused(_ url: URL, step: String) -> GitHubError {
+        GitHubError(step: "\(step): refused the host \(Offer.cleanLabel(url.host(percentEncoded: false) ?? "?"))", status: nil)
+    }
+}
+
+struct HTTPAnswer: Sendable {
+    var status: Int
+    var body: Data
+}
+
+/// An error that names the step and never a URL, a token or a body.
+struct GitHubError: Error, CustomStringConvertible, Equatable {
+    var step: String
+    var status: Int?
+
+    var description: String {
+        status.map { "\(step): HTTP \($0)" } ?? "\(step): no answer"
+    }
+}
+
+/// Every answer is cut off at `maxBody` before anything parses it. Redirects
+/// are refused and every address is checked against `hosts`, so a token never
+/// goes to a host we did not list. Nothing is cached or stored on disk.
+final class GitHubHTTP: NSObject, URLSessionTaskDelegate, Sendable {
+    /// The largest known answer is a batch of at most 50 job messages, a few KB each.
+    static let maxBody = 1 << 20
+
+    private let hosts: GitHubHosts
+    private let session: URLSession
+
+    init(hosts: GitHubHosts) {
+        self.hosts = hosts
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 150
+        session = URLSession(configuration: config)
+        super.init()
+    }
+
+    /// `timeout` bounds the whole call, so a server that trickles bytes cannot hold it.
+    func send(
+        _ method: String, _ url: URL, headers: [String: String], body: Data? = nil, timeout: TimeInterval = 30,
+        step: String
+    ) async throws -> HTTPAnswer {
+        try await withThrowingTaskGroup(of: HTTPAnswer?.self) { group in
+            group.addTask {
+                try await self.fetch(method, url, headers: headers, body: body, timeout: timeout, step: step)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                return nil
+            }
+            defer { group.cancelAll() }
+            guard let answer = try await group.next() ?? nil else { throw GitHubError(step: step, status: nil) }
+            return answer
+        }
+    }
+
+    private func fetch(
+        _ method: String, _ url: URL, headers: [String: String], body: Data?, timeout: TimeInterval, step: String
+    ) async throws -> HTTPAnswer {
+        guard hosts.allows(url) else { throw GitHubHosts.refused(url, step: step) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        request.httpBody = body
+        request.httpShouldHandleCookies = false
+        request.setValue("catflap", forHTTPHeaderField: "User-Agent")
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await session.bytes(for: request, delegate: self)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            throw GitHubError(step: step, status: nil)
+        }
+        guard let http = response as? HTTPURLResponse else { throw GitHubError(step: step, status: nil) }
+        if http.expectedContentLength > Int64(Self.maxBody) {
+            throw GitHubError(step: "\(step): answer over \(Self.maxBody) bytes", status: nil)
+        }
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > Self.maxBody {
+                    throw GitHubError(step: "\(step): answer over \(Self.maxBody) bytes", status: nil)
+                }
+            }
+        } catch let e as GitHubError {
+            throw e
+        } catch {
+            try Task.checkCancellation()
+            throw GitHubError(step: step, status: nil)
+        }
+        return HTTPAnswer(status: http.statusCode, body: data)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        nil
+    }
+
+    func close() { session.invalidateAndCancel() }
+}
+
+/// Ignores fields we do not use, as GitHub may add them.
+func decodeGitHub<T: Decodable>(_ type: T.Type, _ data: Data, step: String) throws -> T {
+    var data = data
+    if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
+    do {
+        return try JSONDecoder().decode(T.self, from: data)
+    } catch {
+        throw GitHubError(step: "\(step): unreadable answer", status: nil)
+    }
+}
+
+// MARK: What GitHub sends. Each field is data: shown, compared or sent back, never run.
+
+struct RegistrationToken: Decodable { var token: String }
+
+struct AdminConnection: Decodable {
+    var url: String
+    var token: String
+}
+
+struct ScaleSet: Decodable { var id: Int }
+
+/// The label is the name. Runner updates are off: the runner in the image
+/// starts fresh for each job.
+struct NewScaleSet: Encodable {
+    struct Label: Encodable {
+        var name: String
+        var type = "System"
+    }
+    struct Setting: Encodable { var disableUpdate = true }
+
+    var name: String
+    var runnerGroupId = 1
+    var labels: [Label]
+    var RunnerSetting = Setting()
+
+    init(name: String) {
+        self.name = name
+        labels = [Label(name: name)]
+    }
+}
+
+struct ScaleSetList: Decodable {
+    var count: Int
+    var value: [ScaleSet]
+}
+
+struct Session: Decodable {
+    var sessionId: String
+    var messageQueueUrl: String
+    var messageQueueAccessToken: String
+}
+
+struct AcquiredJobs: Decodable { var value: [Int64] }
+
+struct JITConfig: Decodable { var encodedJITConfig: String }
+
+struct MessageEnvelope: Decodable {
+    var messageId: Int
+    var messageType: String
+    var body: String?
+}
+
+/// Every field is optional, so a message missing one is still read.
+struct JobMessage: Decodable {
+    var messageType: String
+    var runnerRequestId: Int64?
+    var repositoryName: String?
+    var jobDisplayName: String?
+    var runnerName: String?
+}
+
+/// Nil for a malformed element, so one bad message does not spoil the batch.
+struct Lenient<T: Decodable>: Decodable {
+    var value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+/// The signature is not checked: GitHub checks its own token, and we only
+/// want to know when to get a new one.
+func jwtExpiry(_ token: String) -> Date? {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3 else { return nil }
+    var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    b64 += String(repeating: "=", count: (4 - b64.count % 4) % 4)
+    struct Claims: Decodable { var exp: Double }
+    guard let data = Data(base64Encoded: b64), let claims = try? JSONDecoder().decode(Claims.self, from: data) else {
+        return nil
+    }
+    return Date(timeIntervalSince1970: claims.exp)
+}

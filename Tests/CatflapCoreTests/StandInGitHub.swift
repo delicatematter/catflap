@@ -1,0 +1,337 @@
+import Foundation
+import Network
+
+@testable import CatflapCore
+
+/// GitHub's side of the scale set calls, on loopback, for the tests. It acts
+/// like the service where the tests need it: an acquired job is assigned
+/// soon after, and an unacknowledged message comes back on the next poll.
+final class StandInGitHub: @unchecked Sendable {
+    struct Request {
+        var method: String
+        var path: String
+        var query: [String: String]
+        var headers: [String: String]
+        var body: Data
+    }
+
+    let pat = "github_pat_standin_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    let registrationToken = "reg_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    let scaleSetID = 7
+
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "catflap-standin")
+    private var listener: NWListener?
+    private(set) var port: UInt16 = 0
+
+    private var _requests: [Request] = []
+    private var adminTokens: [String] = []
+    private var queueTokens: [String] = []
+    private var scaleSetExists = false
+    private var sessionOpen: String?
+    private var messages: [(id: Int, body: Data)] = []
+    private var nextMessageID = 1
+    private var available: Set<Int64> = []
+    private var acquiredIDs: Set<Int64> = []
+    private var jobs: [Int64: (repo: String, name: String)] = [:]
+
+    // Set by a test before or while the scheduler runs.
+    var sessionConflicts = 0
+    var expireQueueTokenOnce = false
+    /// Polls answered with half a body and a closed connection.
+    var cutPolls = 0
+    var oversizedPolls = 0
+    /// Seconds an admin token lives.
+    var adminLifetime: TimeInterval = 3600
+    var hold: TimeInterval = 0.2
+    var jitConfig: (String) -> String = { Data("jit-for-\($0)".utf8).base64EncodedString() }
+    /// Addresses the answers name in place of the stand-in's own.
+    var serviceAddress: String?
+    var queueAddress: String?
+    /// Every poll gets this status.
+    var pollStatus: Int?
+    /// Polls answered with a redirect to `/stolen` on the stand-in.
+    var redirectPolls = 0
+    /// Seconds an acquire answer waits after its JobAssigned is queued.
+    var acquireDelay: TimeInterval = 0
+
+    var requests: [Request] { lock.withLock { _requests } }
+    var api: URL { URL(string: "http://127.0.0.1:\(port)")! }
+    var tokens: [String] { lock.withLock { [pat, registrationToken] + adminTokens + queueTokens } }
+    var isSessionOpen: Bool { lock.withLock { sessionOpen != nil } }
+    func count(_ method: String, _ suffix: String) -> Int {
+        requests.filter { $0.method == method && $0.path.hasSuffix(suffix) }.count
+    }
+    var polls: Int { requests.filter { $0.method == "GET" && $0.path == "/queue" }.count }
+
+    init() throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: params)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.signal() }
+        }
+        listener.newConnectionHandler = { [weak self] c in self?.serve(c) }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+        port = listener.port?.rawValue ?? 0
+        self.listener = listener
+    }
+
+    func stop() { listener?.cancel() }
+
+    func target(name: String = "catflap-test") throws -> GitHubTarget {
+        let api = api
+        return try GitHubTarget(
+            url: "https://github.com/acme", name: name,
+            hosts: GitHubHosts(api: api) { $0.scheme == "http" && $0.host() == "127.0.0.1" && $0.port == api.port })
+    }
+
+    // MARK: What a test sends
+
+    /// One message holding `jobs`, as GitHub batches them.
+    func push(_ jobs: [[String: Any]]) {
+        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: jobs)) ?? Data(), as: UTF8.self)
+        pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": text])
+    }
+
+    func pushEnvelope(_ fields: [String: Any]) {
+        lock.withLock {
+            var envelope = fields
+            envelope["messageId"] = nextMessageID
+            envelope["statistics"] = ["totalAssignedJobs": 999, "totalAvailableJobs": 999]
+            messages.append((nextMessageID, (try? JSONSerialization.data(withJSONObject: envelope)) ?? Data()))
+            nextMessageID += 1
+        }
+    }
+
+    func pushRaw(_ data: Data) {
+        lock.withLock {
+            messages.append((nextMessageID, data))
+            nextMessageID += 1
+        }
+    }
+
+    func job(_ type: String, _ id: Int64, runner: String? = nil, repo: String = "acme/app", name: String = "build")
+        -> [String: Any]
+    {
+        var m: [String: Any] = [
+            "messageType": type, "runnerRequestId": id, "repositoryName": repo, "jobDisplayName": name,
+            "ownerName": "acme",
+        ]
+        if let runner { m["runnerName"] = runner }
+        if type == "JobAvailable" {
+            lock.withLock {
+                available.insert(id)
+                jobs[id] = (repo, name)
+            }
+        }
+        return m
+    }
+
+    /// Runner names given out, in order.
+    var runnerNames: [String] {
+        requests.filter { $0.path.hasSuffix("/generatejitconfig") }.compactMap {
+            (try? JSONSerialization.jsonObject(with: $0.body) as? [String: String])?["name"]
+        }
+    }
+
+    var acquired: Set<Int64> { lock.withLock { acquiredIDs } }
+
+    // MARK: HTTP
+
+    private func serve(_ c: NWConnection) {
+        c.start(queue: queue)
+        read(c, Data())
+    }
+
+    private func read(_ c: NWConnection, _ sofar: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, done, error in
+            guard let self else { return }
+            var buf = sofar
+            if let data { buf.append(data) }
+            if let request = Self.parse(buf) {
+                self.handle(request, c)
+            } else if done || error != nil {
+                c.cancel()
+            } else {
+                self.read(c, buf)
+            }
+        }
+    }
+
+    private static func parse(_ buf: Data) -> Request? {
+        guard let end = buf.firstRange(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let head = String(decoding: buf[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        let first = head[0].split(separator: " ")
+        guard first.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in head.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        let length = Int(headers["content-length"] ?? "0") ?? 0
+        let body = buf[end.upperBound...]
+        guard body.count >= length else { return nil }
+        let parts = URLComponents(string: String(first[1]))
+        var query: [String: String] = [:]
+        for item in parts?.queryItems ?? [] { query[item.name] = item.value ?? "" }
+        return Request(
+            method: String(first[0]), path: parts?.path ?? "", query: query, headers: headers, body: Data(body.prefix(length)))
+    }
+
+    private func respond(_ c: NWConnection, _ status: Int, _ body: Any? = nil) {
+        let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()
+        respondRaw(c, status, data)
+    }
+
+    private func respondRaw(_ c: NWConnection, _ status: Int, _ data: Data) {
+        let head = "HTTP/1.1 \(status) X\r\nContent-Type: application/json\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(head.utf8) + data, completion: .contentProcessed { _ in c.cancel() })
+    }
+
+    private func jwt(expiresIn: TimeInterval) -> String {
+        func b64(_ s: String) -> String {
+            Data(s.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "").replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+        }
+        let exp = Int(Date().timeIntervalSince1970 + expiresIn)
+        return "\(b64(#"{"alg":"none"}"#)).\(b64(#"{"exp":\#(exp),"n":"\#(UUID())"}"#)).sig\(UUID().uuidString.prefix(8))"
+    }
+
+    private func handle(_ r: Request, _ c: NWConnection) {
+        lock.withLock { _requests.append(r) }
+        let auth = r.headers["authorization"] ?? ""
+        let admin = lock.withLock { adminTokens.last.map { "Bearer \($0)" } }
+        let queueToken = lock.withLock { queueTokens.last.map { "Bearer \($0)" } }
+        let set = "/as/_apis/runtime/runnerscalesets"
+
+        switch (r.method, r.path) {
+        case ("POST", "/orgs/acme/actions/runners/registration-token"):
+            guard auth == "Bearer \(pat)" else { return respond(c, 401) }
+            respond(c, 201, ["token": registrationToken, "expires_at": "2099-01-01T00:00:00Z"])
+        case ("POST", "/actions/runner-registration"):
+            guard auth == "RemoteAuth \(registrationToken)" else { return respond(c, 401) }
+            let token = jwt(expiresIn: adminLifetime)
+            lock.withLock { adminTokens.append(token) }
+            respond(c, 200, ["url": serviceAddress ?? "\(api.absoluteString)/as/", "token": token])
+        case ("GET", set):
+            guard auth == admin, r.query["api-version"] == "6.0-preview" else { return respond(c, 401) }
+            let exists = lock.withLock { scaleSetExists }
+            respond(c, 200, ["count": exists ? 1 : 0, "value": exists ? [["id": scaleSetID, "name": r.query["name"] ?? ""]] : []])
+        case ("POST", set):
+            guard auth == admin else { return respond(c, 401) }
+            lock.withLock { scaleSetExists = true }
+            respond(c, 200, ["id": scaleSetID, "name": "x"])
+        case ("POST", "\(set)/\(scaleSetID)/sessions"):
+            guard auth == admin else { return respond(c, 401) }
+            let conflict = lock.withLock { () -> Bool in
+                if sessionConflicts > 0 {
+                    sessionConflicts -= 1
+                    return true
+                }
+                return false
+            }
+            if conflict { return respond(c, 409, ["typeName": "Conflict", "message": "a session is open"]) }
+            respond(c, 200, newSession())
+        case ("PATCH", let p) where p.hasPrefix("\(set)/\(scaleSetID)/sessions/"):
+            guard auth == admin else { return respond(c, 401) }
+            respond(c, 200, newSession())
+        case ("DELETE", let p) where p.hasPrefix("\(set)/\(scaleSetID)/sessions/"):
+            guard auth == admin else { return respond(c, 401) }
+            lock.withLock { sessionOpen = nil }
+            respond(c, 204)
+        case ("POST", "\(set)/\(scaleSetID)/acquirejobs"):
+            guard auth == queueToken else { return respond(c, 401) }
+            let ids = (try? JSONSerialization.jsonObject(with: r.body) as? [Int64]) ?? []
+            let got = lock.withLock { () -> [Int64] in
+                let got = ids.filter { available.contains($0) && !acquiredIDs.contains($0) }
+                acquiredIDs.formUnion(got)
+                available.subtract(got)
+                return got
+            }
+            for id in got {
+                let j = lock.withLock { jobs[id] } ?? ("acme/app", "build")
+                push([job("JobAssigned", id, repo: j.repo, name: j.name)])
+            }
+            let answer: [String: Any] = ["count": got.count, "value": got]
+            if acquireDelay > 0 {
+                let data = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data()
+                queue.asyncAfter(deadline: .now() + acquireDelay) { [weak self] in self?.respondRaw(c, 200, data) }
+            } else {
+                respond(c, 200, answer)
+            }
+        case ("POST", "\(set)/\(scaleSetID)/generatejitconfig"):
+            guard auth == admin else { return respond(c, 401) }
+            let name = (try? JSONSerialization.jsonObject(with: r.body) as? [String: String])?["name"] ?? ""
+            respond(c, 200, ["runner": ["id": 1, "name": name, "runnerScaleSetId": scaleSetID], "encodedJITConfig": jitConfig(name)])
+        case ("GET", "/queue"):
+            if lock.withLock({ () -> Bool in
+                if expireQueueTokenOnce {
+                    expireQueueTokenOnce = false
+                    return true
+                }
+                return false
+            }) { return respond(c, 401) }
+            guard auth == queueToken else { return respond(c, 401) }
+            if let status = pollStatus { return respond(c, status) }
+            if lock.withLock({ () -> Bool in
+                if redirectPolls > 0 {
+                    redirectPolls -= 1
+                    return true
+                }
+                return false
+            }) {
+                let head = "HTTP/1.1 302 X\r\nLocation: \(api.absoluteString)/stolen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                return c.send(content: Data(head.utf8), completion: .contentProcessed { _ in c.cancel() })
+            }
+            if lock.withLock({ () -> Bool in
+                if cutPolls > 0 {
+                    cutPolls -= 1
+                    return true
+                }
+                return false
+            }) {
+                let head = "HTTP/1.1 200 X\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"messageId\""
+                return c.send(content: Data(head.utf8), completion: .contentProcessed { _ in c.cancel() })
+            }
+            if lock.withLock({ () -> Bool in
+                if oversizedPolls > 0 {
+                    oversizedPolls -= 1
+                    return true
+                }
+                return false
+            }) { return respondRaw(c, 200, Data(repeating: 0x20, count: (1 << 20) + 10)) }
+            let last = Int(r.query["lastMessageId"] ?? "0") ?? 0
+            poll(c, after: last, until: Date().addingTimeInterval(hold))
+        case ("DELETE", let p) where p.hasPrefix("/queue/"):
+            guard auth == queueToken else { return respond(c, 401) }
+            let id = Int(p.dropFirst("/queue/".count)) ?? -1
+            lock.withLock { messages.removeAll { $0.id == id } }
+            respond(c, 204)
+        default:
+            respond(c, 404)
+        }
+    }
+
+    private func newSession() -> [String: Any] {
+        let token = "queue_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let id = UUID().uuidString
+        lock.withLock {
+            queueTokens.append(token)
+            sessionOpen = id
+        }
+        return [
+            "sessionId": id, "ownerName": "catflap", "messageQueueUrl": queueAddress ?? "\(api.absoluteString)/queue",
+            "messageQueueAccessToken": token, "statistics": ["totalAssignedJobs": 0],
+        ]
+    }
+
+    private func poll(_ c: NWConnection, after last: Int, until deadline: Date) {
+        let next = lock.withLock { messages.first { $0.id > last } ?? messages.first }
+        if let next { return respondRaw(c, 200, next.body) }
+        if Date() >= deadline { return respond(c, 202) }
+        queue.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.poll(c, after: last, until: deadline) }
+    }
+}

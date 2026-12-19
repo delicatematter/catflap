@@ -44,6 +44,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public static var recentCount: Int { 5 }
     /// How long a scheduler waits after a failed VM, a refused offer or a thrown error.
     public static var pause: Duration { .seconds(5) }
+    /// How long a VM may keep running after its scheduler says the job is over.
+    public static var doneGrace: Duration { .seconds(30) }
+    /// How long `serve` waits at shutdown for a scheduler to close its connection.
+    public static var cleanupGrace: Duration { .seconds(10) }
 
     /// Every change of state, newest only, for one reader: the menu bar.
     public nonisolated let states: AsyncStream<State>
@@ -58,6 +62,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private let check: @Sendable () async throws -> CheckReport
     private let log: @Sendable (String) -> Void
     private let output: @Sendable (UUID, Data) -> Void
+    /// Called once a VM's output is over.
+    private let ended: @Sendable (UUID) -> Void
 
     private var free: Int
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -77,8 +83,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public init(
         supervisor: Supervisor, settings: Settings, setup: SetupScript?, schedulers: [any Scheduler], clock: C,
         check: (@Sendable () async throws -> CheckReport)? = nil,
-        log: @escaping @Sendable (String) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in }
+        log: @escaping @Sendable (String) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in },
+        ended: @escaping @Sendable (UUID) -> Void = { _ in }
     ) {
+        self.ended = ended
         self.supervisor = supervisor
         self.settings = settings
         self.setup = setup
@@ -99,8 +107,20 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         let report = try await check()
         guard report.passed else { throw CheckFailed(report: report) }
         log("the isolation check passed")
-        // So no job's time limit holds a first-time prep.
-        try await supervisor.prepare(settings.image, setup: setup)
+        // So no job's time limit holds a first-time prep. A Mac may start
+        // Catflap before its network is up, so a failed build is tried again.
+        var backoff = Backoff(first: Self.pause, most: .seconds(120))
+        while true {
+            do {
+                try await supervisor.prepare(settings.image, setup: setup)
+                break
+            } catch {
+                if Task.isCancelled { return }
+                let wait = backoff.next()
+                log("the base disk could not be built, trying again in \(wait): \(Offer.cleanLabel("\(error)"))")
+                try? await clock.sleep(for: wait)
+            }
+        }
         log("the base disk is ready")
 
         await withTaskCancellationHandler {
@@ -111,6 +131,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 }
                 for (i, scheduler) in schedulers.enumerated() {
                     group.addTask { await self.serve(i, scheduler) }
+                    group.addTask { await self.keepRunning(scheduler) }
                 }
             }
         } onCancel: {
@@ -137,7 +158,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private func serve(_ index: Int, _ scheduler: any Scheduler) async {
         while !Task.isCancelled && !stopping {
             await waitForSlot()
-            if let until = pausedUntil[index] { try? await clock.sleep(until: until, tolerance: nil) }
+            if let until = pausedUntil[index], clock.now < until {
+                try? await clock.sleep(until: until, tolerance: nil)
+                // Another scheduler may have taken the slot meanwhile.
+                continue
+            }
             if Task.isCancelled || stopping { break }
             let offer: Offer
             do {
@@ -170,6 +195,25 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 continue
             }
             start(offer, key, scheduler)
+        }
+    }
+
+    /// Runs `scheduler.run` until cancelled, then gives it `cleanupGrace` of
+    /// real time to clean up before abandoning it.
+    private nonisolated func keepRunning(_ scheduler: any Scheduler) async {
+        let done = OneShot<Void>()
+        let task = Task.detached {
+            await scheduler.run()
+            done.set(.success(()))
+        }
+        await withTaskCancellationHandler {
+            _ = try? await done.value()
+        } onCancel: {
+            task.cancel()
+            Task.detached {
+                try? await Task.sleep(for: Self.cleanupGrace)
+                done.set(.success(()))
+            }
         }
     }
 
@@ -251,12 +295,14 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             environment: ["CATFLAP_OFFER": offer.config.base64EncodedString()], cpus: settings.cpus,
             memoryGiB: settings.memoryGiB, diskGiB: settings.diskGiB, timeout: settings.jobLimit)
         let ending: Ending
+        let over = Flag()
         do {
             let outcome = try await supervisor.run(
-                job, limit: limit(for: offer.id, scheduler),
+                job, limit: limit(for: offer.id, scheduler, over: over),
                 started: { Task { await self.markStarted(id) } },
                 output: { [output] in output(id, $0) })
-            ending = .outcome(outcome)
+            // Stopped after the job was over is not a timeout.
+            ending = outcome == .timedOut && over.isSet ? .stopped : .outcome(outcome)
         } catch is CancellationError {
             ending = .stopped
         } catch {
@@ -268,15 +314,27 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         tell(scheduler, offer.id, ending)
     }
 
-    /// Returns when the VM must stop: at the job limit, or at the start limit
-    /// unless the scheduler said the job started before it.
+    /// Returns when the VM must stop: at the job limit, at the start limit
+    /// unless the scheduler said the job started before it, or `doneGrace`
+    /// after the scheduler said the job is over.
     private nonisolated func limit(
-        for offer: Offer.ID, _ scheduler: any Scheduler
+        for offer: Offer.ID, _ scheduler: any Scheduler, over: Flag
     ) -> @Sendable () async throws -> Void {
         let clock = clock, jobLimit = settings.jobLimit, startLimit = settings.startLimit
         return {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await clock.sleep(for: jobLimit) }
+                group.addTask {
+                    do {
+                        try await untrusted { try await scheduler.done(offer) }
+                    } catch {
+                        if Task.isCancelled { throw CancellationError() }
+                        // A scheduler that cannot say leaves the other limits.
+                        while true { try await clock.sleep(for: jobLimit) }
+                    }
+                    try await clock.sleep(for: Self.doneGrace)
+                    over.set()
+                }
                 group.addTask {
                     let startedInTime = try await withThrowingTaskGroup(of: Bool.self) { race in
                         race.addTask {
@@ -316,6 +374,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     private func finish(_ id: UUID, _ ending: Ending) {
         tasks[id] = nil
+        ended(id)
         if let i = state.vms.firstIndex(where: { $0.id == id }) {
             let vm = state.vms.remove(at: i)
             state.recent.insert(
@@ -372,4 +431,11 @@ final class OneShot<T: Sendable>: Sendable {
             if let ready { c.resume(with: ready) }
         }
     }
+}
+
+/// Set once, read from any task.
+final class Flag: Sendable {
+    private let value = OSAllocatedUnfairLock(initialState: false)
+    func set() { value.withLock { $0 = true } }
+    var isSet: Bool { value.withLock { $0 } }
 }

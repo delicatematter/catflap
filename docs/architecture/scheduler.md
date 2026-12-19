@@ -1,6 +1,6 @@
 # Scheduler
 
-Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. No scheduler kind is built yet; the GitHub scheduler is next (issue 6).
+Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One kind is built: `github` ([github.md](github.md)).
 
 ### A scheduler is a swappable source of jobs
 **Chose:** a `Scheduler` yields offers and hears how each ended. `catflap serve` runs the list of schedulers in its settings. The VM, the relay, the limits and the check know nothing about any one scheduler.
@@ -16,14 +16,15 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. No 
 **Chose:** each call into a scheduler runs in its own task. The dispatcher stops waiting when it has to, and abandons the task. `ended` is never awaited. A scheduler that hangs, ignores cancellation or throws cannot keep a VM past its limits, hold a slot, or keep `serve` from exiting.
 **Over:** calling the scheduler inside the code that enforces a limit.
 **Because:** a task group waits for every child, so one `started` that ignored cancellation kept both limits from firing. Found in review.
+**Given up:** an `ended` that never returns keeps one small task per finished VM.
 
 ### A scheduler that misbehaves is slowed, not trusted
-**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label.
+**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again, and asks only if a slot is still free. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label.
 **Over:** asking again at once.
 **Because:** a scheduler that fails at once forever would spin the process. Decided while building.
 
 ### No VM runs until a job waits
-**Chose:** `serve` first runs the isolation check and builds the base disk, so no job's limit holds a first-time build. Then each scheduler is asked for an offer only while a slot is free, and each offer gets a fresh VM. With more offers than slots, the rest wait with their scheduler.
+**Chose:** `serve` first runs the isolation check and builds the base disk, so no job's limit holds a first-time build. A failed check ends `serve`. A failed build is tried again after 5 s, doubling to 2 minutes: the Mac may start Catflap before its network is up. Then each scheduler is asked for an offer only while a slot is free, and each offer gets a fresh VM. With more offers than slots, the rest wait with their scheduler.
 **Over:** a pool of idle VMs, each holding a registered runner.
 **Because:** an idle VM holds memory and a credential for nothing.
 **Given up:** a job waits for its VM to boot: about 2.5 s for the runner image, until Docker answers.

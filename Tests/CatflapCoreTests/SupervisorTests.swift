@@ -34,6 +34,8 @@ final class FakeEngine: Engine, @unchecked Sendable {
     let failBoots: Set<Int>
     let prep: String
     let prepDelay: Duration
+    /// How many prep VMs fail before one succeeds.
+    let prepFailures: Int
     /// What this engine's prep VMs write, so two engines' bases differ.
     let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
@@ -45,8 +47,9 @@ final class FakeEngine: Engine, @unchecked Sendable {
 
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
-        prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero
+        prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0
     ) {
+        self.prepFailures = prepFailures
         self.console = console
         self.hang = hang
         self.fail = fail
@@ -72,7 +75,9 @@ final class FakeEngine: Engine, @unchecked Sendable {
         if fail || failBoots.contains(number) { throw CatflapError("boot failed") }
         if mode == "prep" {
             try handles[0].write(contentsOf: baseBytes)
-            let console = spec.console, prep = prep, delay = prepDelay
+            let preps = lock.withLock { _boots.filter { $0.mode == "prep" }.count }
+            let console = spec.console, delay = prepDelay
+            let prep = preps <= prepFailures ? "catflap-exit 1\n" : prep
             Task {
                 try? await Task.sleep(for: delay)
                 console.write(Data(prep.utf8))

@@ -1,0 +1,477 @@
+import Foundation
+import Testing
+
+@testable import CatflapCore
+
+/// A dispatcher with the GitHub scheduler, against the stand-in, on a fake engine.
+struct GitHubServed {
+    let github: StandInGitHub
+    let scheduler: GitHubScheduler<ManualClock>
+    let served: Served
+    let logged = Logged()
+
+    /// `pollGap` is zero unless a test is about pacing, so polls run without moving the clock.
+    init(
+        maxVMs: Int = 2, name: String = "catflap-test", engine: FakeEngine = FakeEngine(hang: true),
+        pollGap: Duration = .zero
+    ) throws {
+        github = try StandInGitHub()
+        let clock = ManualClock()
+        let logged = logged
+        scheduler = GitHubScheduler(
+            target: try github.target(name: name), token: github.pat, cap: maxVMs, clock: clock, pollGap: pollGap,
+            log: { logged.add($0) })
+        served = try Served(maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock)
+    }
+
+    var clock: ManualClock { served.clock }
+    var jobBoots: [FakeEngine.Boot] { served.jobBoots }
+    var lines: [String] { logged.lines + served.logged.lines }
+    func state() async -> Dispatcher<ManualClock>.State { await served.state() }
+
+    /// The scheduler is listening: it has polled since a test acted.
+    func waitForPolls(_ n: Int = 2) async throws {
+        let start = github.polls
+        try await waitFor { github.polls >= start + n }
+    }
+
+    func shutDown() async {
+        await served.shutDown()
+        github.stop()
+    }
+}
+
+extension VMSuites {
+    @Suite struct GitHubSchedulerTests {
+        @Test func nothingWaitingMeansNoVM() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.isEmpty)
+            #expect(g.github.count("POST", "/acquirejobs") == 0)
+            #expect(g.github.requests.filter { $0.path == "/queue" }.allSatisfy { $0.headers["x-scalesetmaxcapacity"] == "2" })
+            await g.shutDown()
+        }
+
+        @Test func oneWaitingJobMeansOneVMThatGetsAOneJobConfig() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 41)])
+            try await waitFor { g.jobBoots.count == 1 }
+            try await waitFor { g.jobBoots.first?.config.hasPrefix("catflap-config") == true }
+            let name = try #require(g.github.runnerNames.first)
+            #expect(name.wholeMatch(of: /catflap-[0-9a-f]{16}/) != nil)
+            let jit = Data("jit-for-\(name)".utf8).base64EncodedString()
+            #expect(try #require(g.jobBoots.first).config.contains("CATFLAP_OFFER=\(Data(jit.utf8).base64EncodedString())"))
+            #expect(await g.state().vms.first?.label == "acme/app: build")
+            try await g.waitForPolls()
+            #expect(g.jobBoots.count == 1)
+            await g.shutDown()
+        }
+
+        @Test func twoJobsWithTheCapAtOneMeansTheSecondWaits() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1), g.github.job("JobAvailable", 2)])
+            try await waitFor { g.jobBoots.count == 1 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            #expect(g.github.acquired == [1], "the second job is not acquired while no slot is free")
+
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 1, runner: runner), g.github.job("JobCompleted", 1, runner: runner)])
+            // The VM still runs after its job: the grace, then it is stopped.
+            try await waitFor { g.clock.sleeping == 3 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { g.jobBoots.count == 2 }
+            #expect(g.github.acquired == [1, 2])
+            #expect(await g.state().recent.first?.ending == .stopped)
+            await g.shutDown()
+        }
+
+        @Test func aJobThatNeverStartsIsStoppedAtFiveMinutes() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 5)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            g.clock.advance(by: .seconds(5 * 60))
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.ending == .outcome(.timedOut))
+            await g.shutDown()
+        }
+
+        @Test func anExpiredQueueTokenIsRefreshedOnce() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.expireQueueTokenOnce = true
+            try await g.waitForPolls(3)
+            #expect(g.github.count("PATCH", "") == 1)
+            #expect(g.github.count("POST", "/sessions") == 1, "the same session goes on")
+            await g.shutDown()
+        }
+
+        @Test func aConflictOnSessionOpenBacksOff() async throws {
+            let g = try GitHubServed()
+            g.github.sessionConflicts = 2
+            try await waitFor { g.github.count("POST", "/sessions") == 1 && g.clock.sleeping == 1 }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(g.github.count("POST", "/sessions") == 1)
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.github.count("POST", "/sessions") == 2 && g.clock.sleeping == 1 }
+            g.clock.advance(by: .seconds(9))
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(g.github.count("POST", "/sessions") == 2, "the second wait is longer")
+            g.clock.advance(by: .seconds(1))
+            try await g.waitForPolls()
+            #expect(g.lines.contains { $0.contains("already open") })
+            await g.shutDown()
+        }
+
+        @Test func aDroppedConnectionReconnects() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.cutPolls = 1
+            try await waitFor { g.clock.sleeping == 1 }
+            g.clock.advance(by: .seconds(1))
+            try await g.waitForPolls()
+            #expect(g.github.count("POST", "/sessions") == 1, "the same session")
+            g.github.push([g.github.job("JobAvailable", 9)])
+            try await waitFor { g.jobBoots.count == 1 }
+            await g.shutDown()
+        }
+
+        @Test func anOversizedAnswerIsRefusedBeforeItIsRead() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.oversizedPolls = 1
+            try await waitFor { g.clock.sleeping == 1 }
+            #expect(g.lines.contains { $0.contains("answer over \(GitHubHTTP.maxBody) bytes") })
+            g.clock.advance(by: .seconds(1))
+            g.github.push([g.github.job("JobAvailable", 3)])
+            try await waitFor { g.jobBoots.count == 1 }
+            await g.shutDown()
+        }
+
+        @Test func theTokenAppearsInNoLogLineNoArgvAndNoFile() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.expireQueueTokenOnce = true
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.first?.config.hasPrefix("catflap-config") == true }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 1, runner: runner)])
+            try await g.waitForPolls()
+            let tokens = g.github.tokens
+            #expect(tokens.count >= 4)
+            let files = try allFiles(under: g.served.fixture.root)
+            for token in tokens {
+                #expect(!g.lines.contains { $0.contains(token) })
+                #expect(!g.served.engine.boots.contains { $0.spec.commandLine.contains(token) || $0.config.contains(token) })
+                #expect(!files.contains { $0.firstRange(of: Data(token.utf8)) != nil })
+            }
+            #expect(!ProcessInfo.processInfo.arguments.contains { $0.contains(g.github.pat) })
+            // The owner's token goes to one call only.
+            let carriers = g.github.requests.filter { ($0.headers["authorization"] ?? "").contains(g.github.pat) }
+            #expect(Set(carriers.map(\.path)) == ["/orgs/acme/actions/runners/registration-token"])
+            await g.shutDown()
+        }
+
+        @Test func anUnknownMessageTypeIsAcknowledgedAndIgnored() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.pushEnvelope(["messageType": "SomethingNew", "body": "[]"])
+            g.github.push([["messageType": "JobSomethingElse", "runnerRequestId": 1]])
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
+            #expect(g.github.count("DELETE", "/queue/1") == 1)
+            #expect(g.jobBoots.isEmpty)
+            await g.shutDown()
+        }
+
+        @Test func aMalformedMessageIsLoggedWithoutItsBodyAndTheSessionGoesOn() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": "not json SECRET-MARK"])
+            g.github.push([
+                ["messageType": "JobAvailable", "runnerRequestId": "SECRET-MARK"], g.github.job("JobAvailable", 8),
+            ])
+            try await waitFor { g.jobBoots.count == 1 }
+            g.github.pushRaw(Data("{SECRET-MARK".utf8))
+            try await waitFor { g.lines.filter { $0.contains("could not be read") }.count >= 3 }
+            #expect(!g.lines.contains { $0.contains("SECRET-MARK") })
+            #expect(g.github.count("POST", "/sessions") == 1)
+            await g.shutDown()
+        }
+
+        @Test func nothingGitHubSendsStartsASecondVMForOneJob() async throws {
+            let g = try GitHubServed(maxVMs: 4)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.count == 1 }
+            g.github.push([
+                g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 77),
+            ])
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1, "a repeated assignment and one we did not acquire start nothing")
+            #expect(g.github.runnerNames.count == 1)
+            await g.shutDown()
+        }
+
+        @Test func aStringFromGitHubIsShownCleanAndActsOnNothing() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1, repo: "$(touch /tmp/x)\u{1b}[2J../../etc", name: "%@%n%s")])
+            try await waitFor { g.jobBoots.count == 1 }
+            let label = try #require(await g.state().vms.first?.label)
+            #expect(label == "$(touch /tmp/x)[2J../../etc: %@%n%s")
+            let boot = try #require(g.jobBoots.first)
+            #expect(boot.spec.cpus == 3, "settings, not GitHub, size the VM")
+            #expect(!boot.config.contains("touch"))
+            await g.shutDown()
+        }
+
+        @Test func aConfigThatIsNotBase64StartsNoVM() async throws {
+            let g = try GitHubServed()
+            g.github.jitConfig = { _ in "abc'; reboot; '" }
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.lines.contains { $0.contains("one-job runner config: unusable answer") } }
+            #expect(g.jobBoots.isEmpty)
+            await g.shutDown()
+        }
+
+        @Test func anAdminTokenNearItsExpiryIsRenewedBeforeUse() async throws {
+            let g = try GitHubServed()
+            g.github.adminLifetime = 30
+            try await g.waitForPolls()
+            g.clock.advance(by: GitHubScheduler<ManualClock>.renewGap)
+            let before = g.github.count("POST", "/registration-token")
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.count == 1 }
+            #expect(g.github.count("POST", "/registration-token") > before)
+            await g.shutDown()
+        }
+
+        @Test func aPastDatedAdminTokenUsesTheOwnersTokenAtMostOnceAMinute() async throws {
+            let g = try GitHubServed()
+            g.github.adminLifetime = -100
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.count == 1 }
+            #expect(g.github.count("POST", "/registration-token") == 1)
+            await g.shutDown()
+        }
+
+        @Test func anAnswerNamingAnotherHostGetsNoRequest() async throws {
+            let service = try GitHubServed()
+            service.github.serviceAddress = "http://localhost:\(service.github.port)/as/"
+            try await waitFor { service.lines.contains { $0.contains("get the Actions service address: refused the host localhost") } }
+            #expect(!service.github.requests.contains { $0.path.hasPrefix("/as") })
+            await service.shutDown()
+
+            let queue = try GitHubServed()
+            queue.github.queueAddress = "https://evil.example/queue"
+            try await waitFor { queue.lines.contains { $0.contains("open a message session: refused the host evil.example") } }
+            #expect(queue.github.polls == 0)
+            await queue.shutDown()
+        }
+
+        @Test func aRedirectIsNotFollowed() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.redirectPolls = 1
+            try await waitFor { g.lines.contains { $0.contains("read messages: HTTP 302") } }
+            #expect(g.github.count("GET", "/stolen") == 0)
+            await g.shutDown()
+        }
+
+        @Test func pollsAreASecondApartWhateverGitHubAnswers() async throws {
+            let g = try GitHubServed(pollGap: .seconds(1))
+            g.github.hold = 0
+            try await waitFor { g.github.polls == 1 && g.clock.sleeping == 1 }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(g.github.polls == 1)
+            g.clock.advance(by: .seconds(1))
+            try await waitFor { g.github.polls == 2 && g.clock.sleeping == 1 }
+            await g.shutDown()
+        }
+
+        /// Polls in minutes 6 to 10 of a storm, on the clock.
+        func stormPolls(_ g: GitHubServed) async throws -> Int {
+            var mid = 0
+            for second in 1...600 {
+                g.clock.advance(by: .seconds(1))
+                try await Task.sleep(for: .milliseconds(5))
+                if second == 360 { mid = g.github.polls }
+            }
+            return g.github.polls - mid
+        }
+
+        @Test(arguments: [500, 401]) func aFailingPollFallsToAboutOnceAMinute(status: Int) async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.pollStatus = status
+            let polls = try await stormPolls(g)
+            #expect(polls <= 4, "\(polls) polls in 4 minutes")
+            await g.shutDown()
+        }
+
+        @Test func anUnreadableMessageFallsToAboutOnceAMinute() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.pushRaw(Data("{".utf8))
+            let polls = try await stormPolls(g)
+            #expect(polls <= 5, "\(polls) polls in 4 minutes")
+            #expect(g.github.count("POST", "/sessions") == 1)
+            await g.shutDown()
+        }
+
+        @Test func aJobAssignedWhileItsAcquireIsAnsweredStillGetsItsVM() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.count == 1 }
+            g.github.push([g.github.job("JobAvailable", 2)])
+            try await g.waitForPolls(2)
+            // The next acquire comes from the freed slot, while a long poll is open.
+            g.github.hold = 3
+            g.github.acquireDelay = 1
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 1, runner: runner), g.github.job("JobCompleted", 1, runner: runner)])
+            try await waitFor { g.clock.sleeping == 3 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { g.jobBoots.count == 2 }
+            await g.shutDown()
+        }
+
+        @Test func aJobStartedForAnotherJobLeavesTheStartLimit() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 5)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 999, runner: runner)])
+            try await g.waitForPolls()
+            g.clock.advance(by: .seconds(5 * 60))
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.ending == .outcome(.timedOut))
+            await g.shutDown()
+        }
+
+        @Test func stoppingServeClosesTheSessionAndKeepsTheScaleSet() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            #expect(g.github.isSessionOpen)
+            await g.served.shutDown()
+            #expect(!g.github.isSessionOpen)
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
+            g.github.stop()
+        }
+
+        @Test func aScaleSetIsCreatedOnceUnderItsNameAsTheLabel() async throws {
+            let g = try GitHubServed(name: "catflap-mac")
+            try await g.waitForPolls()
+            let created = try #require(g.github.requests.first { $0.method == "POST" && $0.path.hasSuffix("runnerscalesets") })
+            let body = try #require(try JSONSerialization.jsonObject(with: created.body) as? [String: Any])
+            #expect(body["name"] as? String == "catflap-mac")
+            #expect((body["labels"] as? [[String: String]]) == [["name": "catflap-mac", "type": "System"]])
+            #expect(g.github.requests.first { $0.method == "GET" && $0.path.hasSuffix("runnerscalesets") }?.query["name"] == "catflap-mac")
+            await g.shutDown()
+        }
+    }
+}
+
+@Suite struct GitHubSettingsTests {
+    @Test func onlyAnOrganizationOrRepositoryOnGitHubAndAPlainNameAreTaken() throws {
+        let org = try GitHubTarget(options: ["url": "https://github.com/acme", "name": "mac"])
+        #expect(org.registrationTokenPath == "orgs/acme/actions/runners/registration-token")
+        let repo = try GitHubTarget(options: ["url": "https://github.com/acme/app", "name": "mac"])
+        #expect(repo.registrationTokenPath == "repos/acme/app/actions/runners/registration-token")
+        for bad in [
+            ["url": "http://github.com/acme", "name": "mac"], ["url": "https://evil.example/acme", "name": "mac"],
+            ["url": "https://github.com/acme/app/x", "name": "mac"], ["url": "https://github.com/../x", "name": "mac"],
+            ["url": "https://github.com/acme", "name": "a b"], ["url": "https://github.com/acme", "name": "-x"],
+            ["url": "https://github.com/acme"], ["url": "https://github.com/acme", "name": "mac", "token": "x"],
+        ] {
+            #expect(throws: CatflapError.self, "\(bad)") { try GitHubTarget(options: bad) }
+        }
+    }
+
+    @Test func onlyTheActionsServiceMayGetAToken() throws {
+        let hosts = try GitHubHosts.github()
+        for good in [
+            "https://pipelinesghubeus6.actions.githubusercontent.com/abc/", "https://broker.actions.githubusercontent.com/q",
+            "https://Pipelines.Actions.GitHubUserContent.com/", "https://x.actions.githubusercontent.com:443/",
+        ] {
+            #expect(hosts.allowsService(try #require(URL(string: good))), "\(good)")
+        }
+        for bad in [
+            "https://evil.example/", "https://127.0.0.1/", "https://10.0.0.1/", "https://169.254.169.254/",
+            "https://[::1]/", "http://pipelines.actions.githubusercontent.com/",
+            "https://user:pw@pipelines.actions.githubusercontent.com/", "https://user@pipelines.actions.githubusercontent.com/",
+            "https://actions.githubusercontent.com.evil.example/", "https://evilactions.githubusercontent.com/",
+            "https://actions.githubusercontent.com/", "https://x.actions.githubusercontent.com:8443/",
+            "https://x.actions.githubusercontent.com./", "https://api.github.com/",
+        ] {
+            #expect(!hosts.allowsService(try #require(URL(string: bad))), "\(bad)")
+            if !bad.hasPrefix("https://api.github.com") {
+                #expect(!hosts.allows(try #require(URL(string: bad))), "\(bad)")
+            }
+        }
+        #expect(hosts.allows(try #require(URL(string: "https://api.github.com/orgs/x"))))
+        for bad in ["http://api.github.com/", "https://api.github.com.evil.example/", "https://u@api.github.com/"] {
+            #expect(!hosts.allows(try #require(URL(string: bad))), "\(bad)")
+        }
+    }
+
+    @Test func aRequestToAnUnlistedAddressIsNeverSent() async throws {
+        let standIn = try StandInGitHub()
+        defer { standIn.stop() }
+        let http = GitHubHTTP(hosts: try .github())
+        for address in ["\(standIn.api.absoluteString)/queue", "https://127.0.0.1:\(standIn.port)/queue"] {
+            await #expect(throws: GitHubError(step: "read messages: refused the host 127.0.0.1", status: nil)) {
+                try await http.send("GET", try #require(URL(string: address)), headers: [:], step: "read messages")
+            }
+        }
+        #expect(standIn.requests.isEmpty)
+    }
+
+    @Test func aTokenIsOneLineOfTokenCharacters() throws {
+        #expect(try readGitHubToken(Data("github_pat_ABCDEFGHIJKLMNOPQRSTUV0123\n".utf8)) == "github_pat_ABCDEFGHIJKLMNOPQRSTUV0123")
+        for bad in ["", "short", "github_pat_ABCDEFGHIJKLMNOPQRSTUV\r\nX-Evil: 1", String(repeating: "a", count: 2000)] {
+            #expect(throws: CatflapError.self) { try readGitHubToken(Data(bad.utf8)) }
+        }
+    }
+}
+
+func waitForAsync(_ condition: () async -> Bool) async throws {
+    for _ in 0..<50 {
+        if await condition() { return }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    Issue.record("condition not met in 5s")
+}
+
+/// The written bytes of every file under `root`. Disks are sparse, so only
+/// their data regions are read.
+func allFiles(under root: URL) throws -> [Data] {
+    guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
+    return walk.compactMap { item -> Data? in
+        guard let url = item as? URL else { return nil }
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var out = Data()
+        var offset: off_t = 0
+        while true {
+            let start = lseek(fd, offset, SEEK_DATA)
+            guard start >= 0 else { break }
+            let end = lseek(fd, start, SEEK_HOLE)
+            guard end > start else { break }
+            var buf = [UInt8](repeating: 0, count: Int(min(end - start, 1 << 24)))
+            let n = pread(fd, &buf, buf.count, start)
+            guard n > 0 else { break }
+            out.append(contentsOf: buf.prefix(n))
+            offset = start + off_t(n)
+        }
+        return out
+    }
+}

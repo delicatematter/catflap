@@ -17,7 +17,7 @@ echo /var/lib/docker >/etc/catflap/scratch-paths
 # catflap-with-docker COMMAND...: starts dockerd, then runs COMMAND as runner.
 cat >/usr/local/bin/catflap-with-docker <<'SCRIPT'
 #!/bin/sh
-dockerd >/var/log/dockerd.log 2>&1 &
+env -u CATFLAP_OFFER -u ACTIONS_RUNNER_INPUT_JITCONFIG dockerd >/var/log/dockerd.log 2>&1 &
 i=0
 until docker info >/dev/null 2>&1; do
 	i=$((i + 1))
@@ -28,3 +28,17 @@ cd /home/runner
 exec runuser -u runner -- "$@"
 SCRIPT
 chmod 755 /usr/local/bin/catflap-with-docker
+
+# catflap-github-runner: runs GitHub's runner for the one job in CATFLAP_OFFER.
+# The config reaches the runner only through its environment input, which the
+# runner clears once read: never argv, a log or a file.
+cat >/usr/local/bin/catflap-github-runner <<'SCRIPT'
+#!/bin/sh
+set -eu
+[ -n "${CATFLAP_OFFER:-}" ] || { echo "catflap: no CATFLAP_OFFER"; exit 125; }
+ACTIONS_RUNNER_INPUT_JITCONFIG=$(printf %s "$CATFLAP_OFFER" | base64 -d)
+unset CATFLAP_OFFER
+export ACTIONS_RUNNER_INPUT_JITCONFIG
+exec /usr/local/bin/catflap-with-docker /home/runner/run.sh
+SCRIPT
+chmod 755 /usr/local/bin/catflap-github-runner

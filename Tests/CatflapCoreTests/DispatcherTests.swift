@@ -54,6 +54,8 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     private var waiter: CheckedContinuation<Offer, Error>?
     private var startedIDs: Set<Offer.ID> = []
     private var startWaiters: [Offer.ID: CheckedContinuation<Void, Error>] = [:]
+    private var doneIDs: Set<Offer.ID> = []
+    private var doneWaiters: [Offer.ID: CheckedContinuation<Void, Error>] = [:]
     private var _asked = 0
     private var _ended: [(Offer.ID, Ending)] = []
 
@@ -118,6 +120,30 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         }
     }
 
+    func markDone(_ id: String) {
+        let w = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+            doneIDs.insert(Offer.ID(id))
+            return doneWaiters.removeValue(forKey: Offer.ID(id))
+        }
+        w?.resume()
+    }
+
+    func done(_ id: Offer.ID) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let ready = lock.withLock { () -> Result<Void, Error>? in
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if doneIDs.contains(id) { return .success(()) }
+                    doneWaiters[id] = c
+                    return nil
+                }
+                if let ready { c.resume(with: ready) }
+            }
+        } onCancel: {
+            lock.withLock { doneWaiters.removeValue(forKey: id) }?.resume(throwing: CancellationError())
+        }
+    }
+
     func ended(_ id: Offer.ID, _ ending: Ending) async {
         lock.withLock { _ended.append((id, ending)) }
     }
@@ -152,15 +178,17 @@ struct Served {
     let fixture: Fixture
     let engine: FakeEngine
     let scheduler: FakeScheduler
-    let clock = ManualClock()
+    let clock: ManualClock
     let logged = Logged()
     let dispatcher: Dispatcher<ManualClock>
     let task: Task<Void, Error>
 
     init(
         maxVMs: Int = 2, engine: FakeEngine = FakeEngine(hang: true), setup: SetupScript? = nil,
-        schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true)
+        schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true), clock: ManualClock = ManualClock(),
+        output: VMOutput? = nil
     ) throws {
+        self.clock = clock
         fixture = try Fixture()
         self.engine = engine
         let fake = FakeScheduler()
@@ -168,10 +196,11 @@ struct Served {
         let settings = Settings(
             image: "ghcr.io/actions/actions-runner:latest", command: ["/usr/local/bin/catflap-with-docker", "run"],
             cpus: 3, memoryGiB: 5, diskGiB: 7, maxVMs: maxVMs)
-        let logged = logged
+        let logged = logged, clock = clock
         dispatcher = Dispatcher(
             supervisor: fixture.supervisor(engine), settings: settings, setup: setup, schedulers: schedulers ?? [fake],
-            clock: clock, check: { check }, log: { logged.add($0) })
+            clock: clock, check: { check }, log: { logged.add($0) },
+            output: { id, data in _ = output?.feed(id, data) }, ended: { output?.end($0) })
         let d = dispatcher
         task = Task { try await d.run() }
     }
@@ -299,6 +328,22 @@ extension VMSuites {
             s.clock.advance(by: .seconds(60))
             try await waitFor { s.scheduler.ending("1") != nil }
             #expect(s.scheduler.ending("1") == .outcome(.timedOut))
+            await s.shutDown()
+        }
+
+        @Test func aVMStillRunningThirtySecondsAfterItsJobIsOverIsStopped() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            s.scheduler.markDone("1")
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.doneGrace - .seconds(1))
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(s.scheduler.ending("1") == nil)
+            s.clock.advance(by: .seconds(1))
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .stopped, "stopped, not timed out")
             await s.shutDown()
         }
 

@@ -9,8 +9,22 @@ public protocol Scheduler: Sendable {
     /// Returns once the scheduler says the offer's job started. Cancelled when
     /// the VM ends first.
     func started(_ id: Offer.ID) async throws
+    /// Returns once the scheduler says the offer's job is over. The VM is
+    /// stopped if it still runs `Dispatcher.doneGrace` later.
+    func done(_ id: Offer.ID) async throws
     /// How the offer's VM ended.
     func ended(_ id: Offer.ID, _ ending: Ending) async
+    /// Runs alongside `serve` until cancelled, for a scheduler that keeps a
+    /// connection. Cleans up before it returns.
+    func run() async
+}
+
+extension Scheduler {
+    public func done(_ id: Offer.ID) async throws {
+        while true { try await Task.sleep(for: .seconds(3600)) }
+    }
+
+    public func run() async {}
 }
 
 /// One job a scheduler has waiting.

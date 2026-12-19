@@ -6,6 +6,8 @@ let usage = """
     usage: catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--setup NAME] [--env NAME]... -- COMMAND...
            catflap check
            catflap serve --config FILE|-
+           catflap credential set github     (reads the token from stdin)
+           catflap credential remove github
     """
 
 func fail(_ message: String, code: Int32 = 2) -> Never {
@@ -85,12 +87,60 @@ func runToEnd(_ body: @escaping @Sendable () async throws -> Int32) async -> Nev
     }
 }
 
-/// The scheduler kinds this build knows. None yet: the GitHub scheduler is next.
-func makeScheduler(_ settings: SchedulerSettings) throws -> any Scheduler {
-    throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
+func log(_ line: String) { FileHandle.standardError.write(Data("catflap: \(line)\n".utf8)) }
+
+func makeScheduler(_ settings: SchedulerSettings, cap: Int) throws -> any Scheduler {
+    switch settings.kind {
+    case "github":
+        let target = try GitHubTarget(options: settings.options)
+        guard let token = try Keychain().get(account: "github") else {
+            throw CatflapError("no GitHub token: run 'catflap credential set github'")
+        }
+        return GitHubScheduler(target: target, token: token, cap: cap, clock: ContinuousClock(), log: log)
+    default:
+        throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
+    }
+}
+
+/// Reads stdin with echo off when it is a terminal.
+func readSecret() -> Data {
+    var old = termios()
+    let tty = isatty(STDIN_FILENO) == 1 && tcgetattr(STDIN_FILENO, &old) == 0
+    if tty {
+        var quiet = old
+        quiet.c_lflag &= ~tcflag_t(ECHO)
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet)
+        FileHandle.standardError.write(Data("GitHub token: ".utf8))
+    }
+    defer {
+        if tty {
+            tcsetattr(STDIN_FILENO, TCSAFLUSH, &old)
+            FileHandle.standardError.write(Data("\n".utf8))
+        }
+    }
+    if tty { return Data((readLine() ?? "").utf8) }
+    return FileHandle.standardInput.readData(ofLength: 1025)
 }
 
 let args = CommandLine.arguments.dropFirst()
+// Before anything else: these touch no VM.
+if args.first == "credential" {
+    guard args.count == 3, args.last == "github" else { fail(usage) }
+    do {
+        switch args.dropFirst().first {
+        case "set":
+            try Keychain().set(try readGitHubToken(readSecret()), account: "github")
+            print("stored the GitHub token in the keychain")
+        case "remove":
+            print(try Keychain().remove(account: "github") ? "removed the GitHub token" : "no GitHub token was stored")
+        default:
+            fail(usage)
+        }
+    } catch {
+        fail("\(error)")
+    }
+    exit(0)
+}
 let supervisor = Supervisor.bundled()
 supervisor.sweep()
 
@@ -133,25 +183,17 @@ case "serve":
             ? try Settings.parse(FileHandle.standardInput.readToEnd() ?? Data())
             : try Settings.load(URL(fileURLWithPath: path))
         setup = try settings.setup.map { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) }
-        schedulers = try settings.schedulers.map(makeScheduler)
+        schedulers = try settings.schedulers.map { try makeScheduler($0, cap: settings.maxVMs) }
     } catch {
         fail("\(error)")
     }
     let tty = isatty(STDOUT_FILENO) == 1
-    // Per VM: its line prefix, and the terminal filter when stdout is a terminal.
-    let shaping = OSAllocatedUnfairLock(initialState: [UUID: (LinePrefix, TerminalFilter)]())
+    let shown = VMOutput(tty: tty)
     let dispatcher = Dispatcher(
         supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers, clock: ContinuousClock(),
-        log: { FileHandle.standardError.write(Data("catflap: \($0)\n".utf8)) },
-        output: { id, data in
-            let shown = shaping.withLock { all in
-                var (prefix, filter) = all[id] ?? (LinePrefix(id), TerminalFilter())
-                let out = prefix.feed(tty ? filter.filter(data) : data)
-                all[id] = (prefix, filter)
-                return out
-            }
-            try? FileHandle.standardOutput.write(contentsOf: shown)
-        })
+        log: log,
+        output: { id, data in try? FileHandle.standardOutput.write(contentsOf: shown.feed(id, data)) },
+        ended: { shown.end($0) })
     await runToEnd {
         // A signal cancels this; the dispatcher then stops every VM before it returns.
         do {

@@ -41,4 +41,4 @@ How [invariants 1 and 2](../../INVARIANTS.md) and the three layers fit.
 - What a job sends to the internet. It can reach anything public, including the router's public address and any port that forwards back to the Mac. That is the way out and back in that the design allows.
 - Denial of service: a job can use all the CPU, memory and disk it was given, and the relay's bandwidth.
 - The Mac's IPv6 addresses are not probed, since the VM has no IPv6.
-- GitHub credentials. There is no GitHub client yet.
+- The process that holds the GitHub credential. Until #7 is built, one `catflap` process holds the credential, holds network permission and creates the VMs. That is the unbuilt half of [invariant 7](../../INVARIANTS.md).
