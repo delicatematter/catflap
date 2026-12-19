@@ -1,0 +1,24 @@
+# The first real job on a Catflap VM. Run by hand; uses no secret.
+name: first-job
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  first-job:
+    runs-on: catflap
+    timeout-minutes: 10
+    steps:
+      - name: The VM
+        run: |
+          uname -a
+          nproc
+          grep -E 'MemTotal|MemAvailable' /proc/meminfo
+          df -h /home/runner
+      - uses: actions/checkout@v4
+      # The runner image has no Go; Docker is part of it, so the build runs in
+      # Go's own image and reaches the internet through the relay.
+      - name: Build the relay
+        run: docker run --rm -v "$PWD":/src -w /src/relay golang:1.27-alpine go build ./...
