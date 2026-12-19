@@ -28,6 +28,8 @@ public protocol Machine: Sendable {
     func wait() async
     /// Stops the VM at once. Safe to call more than once.
     func stop() async
+    /// What the Mac counts for the VM's process; nil if it is not known.
+    func usage() -> (cpuTime: Duration, memoryBytes: UInt64)?
 }
 
 public protocol Engine: Sendable {

@@ -45,6 +45,6 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Because:** settings are many and structured. An unknown key is refused, so a typo cannot silently take a default. Each number has a range. Decided while building.
 
 ### The menu reads a state stream
-**Chose:** `Dispatcher.states` carries each change. Per VM it gives the label, the start time, and the CPUs and memory the VM was given. It also gives the last 5 ended jobs, kept in memory only. CPU and memory in use are not measured.
-**Over:** showing a number for use.
-**Because:** Virtualization.framework reports no use per VM, and each VM runs in a system process the API does not name. What the menu shows is still open. The state also says whether the dispatcher is paused.
+**Chose:** `Dispatcher.states` carries each change. Per VM it gives the label, the start time, and the CPUs and memory the VM was given. It also gives the last 5 ended jobs, kept in memory only. The state also says whether the dispatcher is paused.
+**Over:** use in the state.
+**Because:** use is asked of the VM host only while the menu is open ([menubar.md](menubar.md)). Decided while building.

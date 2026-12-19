@@ -5,6 +5,7 @@ import CatflapCore
 @MainActor final class StatusMenu: NSObject, NSMenuDelegate {
     enum Command {
         case pause(Bool), stop(UUID), startAtLogin(Bool), checkIsolation, logs(UUID), settings, quit
+        case menuOpen(Bool)
     }
 
     let item: NSStatusItem
@@ -53,9 +54,11 @@ import CatflapCore
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        act(.menuOpen(true))
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        act(.menuOpen(false))
         isOpen = false
         timer?.invalidate()
         timer = nil

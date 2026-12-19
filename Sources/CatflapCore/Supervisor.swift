@@ -114,6 +114,7 @@ public struct Supervisor: Sendable {
     static let hostMargin: Duration = .seconds(60)
     static let prepTimeout: Duration = .seconds(15 * 60)
     static let answerBound: Duration = .seconds(10)
+    static let usageBound: Duration = .seconds(2)
     /// How often a boot, which may wait minutes for the store, checks that
     /// the host still answers.
     static let pingEvery: Duration = .seconds(5)
@@ -156,9 +157,10 @@ public struct Supervisor: Sendable {
     /// starts at that ask; the VM is stopped when `limit` returns, which
     /// starts once the VM runs and is cancelled when it stops first. `started`
     /// is called then too, and `prepared` when a stale base was rebuilt before
-    /// the boot. `lifetime` is the most the two may add up to.
+    /// the boot. `lifetime` is the most the two may add up to. The VM host
+    /// knows the VM by `id`, the prep before it excepted.
     func run(
-        _ job: Job, bootLimit: @escaping @Sendable () async throws -> Void,
+        _ job: Job, id: UUID = UUID(), bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, lifetime: Duration,
         prepared: @escaping @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
         output: @escaping @Sendable (Data) -> Void
@@ -171,7 +173,7 @@ public struct Supervisor: Sendable {
         }
         script += "exec \(job.command.map(shellQuote).joined(separator: " "))\n"
         return try await runOnBase(
-            mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
+            id: id, mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
             memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, bootLimit: bootLimit, limit: limit, lifetime: lifetime,
             prepared: prepared, started: started, output: output
         ).0
@@ -180,7 +182,8 @@ public struct Supervisor: Sendable {
     /// Boots a job or check VM over the image's base, building the base first if
     /// the host has none fresh. The build has its own bounds.
     func runOnBase(
-        mode: GuestMode, image: String, setup: SetupScript?, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int,
+        id: UUID = UUID(), mode: GuestMode, image: String, setup: SetupScript?, config: Data, cpus: Int,
+        memoryGiB: Int, diskGiB: Int,
         bootLimit: @escaping @Sendable () async throws -> Void, limit: @escaping @Sendable () async throws -> Void,
         lifetime: Duration, prepared: @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
         output: @escaping @Sendable (Data) -> Void
@@ -191,7 +194,8 @@ public struct Supervisor: Sendable {
             diskGiB: diskGiB, lifetime: lifetime + Self.hostMargin)
         let attempt = {
             guard
-                let ran = try await runVM(request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+                let ran = try await runVM(
+                    id, request, bootLimit: bootLimit, limit: limit, started: started, output: output)
             else { throw CatflapError("the VM host started no VM") }
             return ran
         }
@@ -216,7 +220,8 @@ public struct Supervisor: Sendable {
             diskGiB: VMRequest.prepDiskGiB, lifetime: Self.prepTimeout * 2 + Self.hostMargin)
         let bound: @Sendable () async throws -> Void = { try await Task.sleep(for: Self.prepTimeout) }
         guard
-            let (outcome, _) = try await runVM(request, bootLimit: bound, limit: bound, output: { log.append($0) })
+            let (outcome, _) = try await runVM(
+                UUID(), request, bootLimit: bound, limit: bound, output: { log.append($0) })
         else { return }
         // The prep VM's word only: a base is trusted no more than its image.
         guard outcome == .exited(0) else {
@@ -233,12 +238,12 @@ public struct Supervisor: Sendable {
     /// disk becomes the base only if it exits 0. Once the host is lost, every
     /// run fails with `hostLost`, a cancelled one too.
     private func runVM(
-        _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
+        _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void = {},
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         do {
-            return try await runVMOnHost(request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+            return try await runVMOnHost(id, request, bootLimit: bootLimit, limit: limit, started: started, output: output)
         } catch {
             if loss.isLost { throw CatflapError.hostLost }
             throw error
@@ -246,7 +251,7 @@ public struct Supervisor: Sendable {
     }
 
     private func runVMOnHost(
-        _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
+        _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void,
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
@@ -255,7 +260,6 @@ public struct Supervisor: Sendable {
         defer { relay.stop() }
         let console = ConsoleReader(output: output)
         defer { console.stop() }
-        let id = UUID()
         let host = host
 
         let clock = ContinuousClock()
@@ -397,6 +401,28 @@ public struct Supervisor: Sendable {
         return try await ask(.ignore) { try await host.leftovers() }
             + relayProcesses().filter { $0.parent == 1 || $0.parent == getpid() }
             .map { "\(Relay.processName) pid \($0.pid)" }
+    }
+
+    /// By the id each VM was run with. A display number: an ask not answered
+    /// within `usageBound` gives no reading, and never loses the host.
+    func usage() async -> [UUID: VMUsage] {
+        if loss.isLost { return [:] }
+        let host = host, grace = grace
+        let result = OneShot<[UUID: VMUsage]>()
+        let call = Task.detached { result.set(.success((try? await host.usage()) ?? [:])) }
+        let timer = Task.detached {
+            try? await grace(Self.usageBound)
+            result.set(.success([:]))
+        }
+        defer {
+            call.cancel()
+            timer.cancel()
+        }
+        return await withTaskCancellationHandler {
+            (try? await result.value()) ?? [:]
+        } onCancel: {
+            result.set(.success([:]))
+        }
     }
 
     func probe() async throws -> [CheckReport.Probe] {

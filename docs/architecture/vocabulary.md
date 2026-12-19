@@ -55,5 +55,6 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | One-job config | `JITConfig`, `catflap-github-runner` | GitHub's runner configuration that accepts one job. It is an offer's bytes. |
 | Menu bar app | `MenuBar`, `CatflapMenu` | The app's whole surface: a menu bar item with no Dock icon and no main window. `catflap` with no arguments ([menubar.md](menubar.md)). |
 | Menu model | `MenuModel` | What the menu shows, as words and numbers: state word, glyph, VM rows, totals, recent jobs, check result, actions. |
+| Usage | `VMUsage`, `UsageMeter`, `VMProcess` | A VM's CPU cores and memory in use, as the Mac counts its process. Asked only while the menu is open ([menubar.md](menubar.md)). |
 | Pause | `Dispatcher.setPaused` | No scheduler is asked for an offer; running VMs go on. |
 | Log book | `LogBook` | The last console lines of the last few VMs, in memory, for the Logs window. |

@@ -79,6 +79,12 @@ public enum LoginState: Sendable {
     private var quitting = false
     /// The VM host was lost again soon after a relaunch.
     private var hostLost = false
+    private var usage = UsageMeter()
+    private var usageTask: Task<Void, Never>?
+    private var usageAsked: C.Instant?
+
+    /// The VMs' usage is asked at most this often, and only while the menu is open.
+    public static var usageEvery: Duration { .seconds(2) }
 
     /// A second loss this soon after a relaunch stops relaunching.
     public static var relaunchWindow: TimeInterval { 600 }
@@ -100,7 +106,33 @@ public enum LoginState: Sendable {
         return MenuModel(
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
             startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
-            now: now)
+            used: usage.used, now: now)
+    }
+
+    /// While the menu is open, asks the VM host for the VMs' usage. A closed
+    /// menu drops what was read, so it never shows an old number.
+    public func menuOpen(_ open: Bool) {
+        usageTask?.cancel()
+        usageTask = nil
+        usage = UsageMeter()
+        guard open else { return }
+        usageTask = Task { await askUsage() }
+    }
+
+    private func askUsage() async {
+        let clock = parts.clock
+        while !Task.isCancelled {
+            if let last = usageAsked {
+                let next = last.advanced(by: Self.usageEvery)
+                guard (try? await clock.sleep(until: next, tolerance: nil)) != nil else { return }
+            }
+            usageAsked = clock.now
+            guard dispatcher != nil, !state.vms.isEmpty else { continue }
+            let readings = await parts.supervisor.usage()
+            guard !readings.isEmpty, !Task.isCancelled else { continue }
+            usage.add(readings)
+            changed()
+        }
     }
 
     /// The check, then the schedulers if it passed.

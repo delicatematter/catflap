@@ -127,6 +127,7 @@ struct LoginItem: LoginSwitch {
         case .stop(let id): bar.stop(id)
         case .startAtLogin(let on): bar.setStartsAtLogin(on)
         case .checkIsolation: bar.recheck()
+        case .menuOpen(let open): bar.menuOpen(open)
         case .logs(let id): windows.show("Logs", LogsView(entries: { bar.logs.entries }, selected: id))
         case .settings:
             windows.show(

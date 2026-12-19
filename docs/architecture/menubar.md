@@ -18,10 +18,22 @@ Code: `Sources/CatflapMenu/`, `MenuBar.swift`, `MenuModel.swift`, `LogBook.swift
 **Over:** views that read the dispatcher.
 **Because:** tests run against the fake engine and scheduler, with no window server. Decided while building.
 
-### CPU and memory are what a VM was given
-**Chose:** a row shows the cores and GB a VM was given. Totals show what is given of the caps (`maxVMs` times a VM's size), with a meter. A row has no meter.
-**Over:** the mockup's use figures.
-**Because:** Virtualization.framework reports no use per VM ([scheduler.md](scheduler.md)). `MenuModel.Amount` has a text and an optional fraction, so a measured number can replace it. What to show is still open.
+### A row shows use over given, read from outside the VM
+**Chose:** while the menu is open, the app asks the VM host for usage at most every 2 seconds. The host answers outside its actor, like a ping. An ask not answered within 2 seconds gives no reading, and never loses the host: it is only a number to show. The host reads each VM's process from the Mac's own accounting, `proc_pidinfo` with `PROC_PIDTASKINFO`: CPU time, user plus system, and resident memory. Cores in use are the CPU time between two readings over the time between them, so a row shows memory first and cores 2 seconds later. A row shows `1.5/4` beside the CPU meter, and `0.2/8 GB`, each bounded by what was given. The word cores is left out so the row fits the mockup's width with the label as wide as before. A closed menu drops the readings. Totals still show what is given of the caps.
+**Over:** given amounts only, or anything read from the guest.
+**Because:** the menu shows what runs, what waits, and the CPU and memory in use. Nothing comes from the guest ([invariant 5](../../INVARIANTS.md)). Virtualization.framework has no call for a VM's use or its process.
+**Measured:** inside the VM host's sandbox, with its present entitlements:
+
+| Call on the VM's process | Answer |
+|---|---|
+| `proc_listpids`, all or by parent | refused, `EPERM` |
+| `sysctl` `KERN_PROC_ALL`, `KERN_PROC_UID` | the list |
+| `proc_pidinfo` `PROC_PIDTBSDINFO` | name, start time, parent 1 |
+| `proc_pid_rusage` `RUSAGE_INFO_V4` and `V0` | refused, `EPERM` |
+| `proc_pidinfo` `PROC_PIDTASKINFO` | CPU time and resident memory |
+| `proc_pidinfo` `PROC_PIDLISTFDS` | refused, `EPERM` |
+
+The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.Virtualization.VirtualMachine`, a child of launchd. The host takes the one such process of this user that appeared while it started the VM. It finds none if two appear at once, and the row then shows the given amounts. Each reading checks the process's start time, so a reused pid reads as gone. Measured by hand, not repeatable from the repo: a temporary probe in a local build of `catflap run` sent the usage ask every 2 seconds and printed the readings. With the busybox image, two busy loops on 4 cores read 2.0 cores and an idle VM 0.0. Resident memory was about 250 MB idle, and 1.7 GB while a shell in the guest held a 700 MB string. Resident memory counts the process's own code and Virtualization.framework's buffers too. Not measured: the menu app with a busy VM.
 
 ### Values are drawn, actions are menu items
 **Chose:** the header, VM rows, totals, recent jobs, check lines, Check Isolation and Start at Login are custom views. Pause, Logs, Settings and Quit are standard items.

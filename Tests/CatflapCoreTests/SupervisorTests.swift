@@ -106,8 +106,22 @@ final class FakeMachine: Machine, @unchecked Sendable {
     private var _stopCalls = 0
     var stopCalls: Int { lock.withLock { _stopCalls } }
     let stopHangs: Bool
+    private var _usage: (cpuTime: Duration, memoryBytes: UInt64)?
+    private var _usageReads = 0
+    /// What `usage` answers; nil, as when its process was not found.
+    var counted: (cpuTime: Duration, memoryBytes: UInt64)? {
+        get { lock.withLock { _usage } }
+        set { lock.withLock { _usage = newValue } }
+    }
+    var usageReads: Int { lock.withLock { _usageReads } }
     init(stopHangs: Bool = false) { self.stopHangs = stopHangs }
     func wait() async { await stopped.wait() }
+    func usage() -> (cpuTime: Duration, memoryBytes: UInt64)? {
+        lock.withLock {
+            _usageReads += 1
+            return _usage
+        }
+    }
     func stop() async {
         lock.withLock { _stopCalls += 1 }
         if stopHangs { try? await Task.sleep(for: .seconds(30)) }
@@ -160,10 +174,12 @@ struct Fixture {
 
     /// A supervisor whose VM host runs `engine` behind an XPC listener in this
     /// process, so every test crosses the messages and descriptors the app does.
+    /// `now` is the VM host's clock.
     func supervisor(
-        _ engine: any Engine, grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        _ engine: any Engine, grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        now: @escaping @Sendable () -> Duration = Deadlines.uptime
     ) -> Supervisor {
-        supervisor(XPCHost(host(engine)), grace: grace)
+        supervisor(XPCHost(host(engine, now: now)), grace: grace)
     }
 
     func supervisor(
@@ -172,11 +188,11 @@ struct Fixture {
         Supervisor(host: host.connection(), relay: relay, hostBundle: root, grace: grace)
     }
 
-    func host(_ engine: any Engine) -> VMHostCore {
+    func host(_ engine: any Engine, now: @escaping @Sendable () -> Duration = Deadlines.uptime) -> VMHostCore {
         VMHostCore(
             engine: engine, kernel: URL(fileURLWithPath: "/kernel"), initrd: URL(fileURLWithPath: "/initrd"),
             stateDirectory: state, bases: BaseStore(directory: bases),
-            ownProbes: { [CheckReport.Probe(kind: .host, target: "network", result: "denied")] })
+            ownProbes: { [CheckReport.Probe(kind: .host, target: "network", result: "denied")] }, now: now)
     }
 
     func baseFiles() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: bases.path)) ?? []).sorted() }

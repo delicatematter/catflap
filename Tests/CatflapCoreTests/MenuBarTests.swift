@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import Security
 
@@ -93,11 +94,15 @@ final class Checks: @unchecked Sendable {
     init(
         engine: FakeEngine = FakeEngine(hang: true), maxVMs: Int = 2,
         grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        relaunchedAt: Date? = nil
+        relaunchedAt: Date? = nil, hostNow: @escaping @Sendable () -> Duration = Deadlines.uptime,
+        host: (any VMHost)? = nil
     ) throws {
-        fixture = try Fixture()
+        let fixture = try Fixture()
+        self.fixture = fixture
         self.engine = engine
-        supervisor = fixture.supervisor(engine, grace: grace)
+        supervisor =
+            host.map { Supervisor(host: $0, relay: fixture.relay, hostBundle: fixture.root, grace: grace) }
+            ?? fixture.supervisor(engine, grace: grace, now: hostNow)
         file = SettingsFile(url: fixture.root.appending(path: "settings.json"))
         try file.save(
             Settings(
@@ -173,6 +178,81 @@ extension VMSuites {
             #expect(m.recent.map(\.label) == ["repo · build"])
             #expect(m.recent.first?.mark == .stopped && m.recent.first?.note == "Stopped")
             #expect(b.scheduler.ending("1") == .stopped)
+            await b.shutDown()
+        }
+
+        @Test func anOpenMenuShowsUseOverGivenAskedAtMostEveryTwoSeconds() async throws {
+            let hostClock = OSAllocatedUnfairLock(initialState: Duration.zero)
+            let b = try Bar(hostNow: { hostClock.withLock { $0 } })
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "repo · build")
+            // Running: its two limits sleep on the clock.
+            try await until { b.jobBoots.count == 1 && b.clock.sleeping == 2 }
+            let vm = b.engine.machines.last!
+            let sleepers = b.clock.sleeping
+            #expect(vm.usageReads == 0, "nothing is asked while the menu is closed")
+            #expect(b.model().vms[0].cpu == .init(text: "3 cores", fraction: nil))
+
+            vm.counted = (.seconds(4), 1 << 30)
+            b.bar.menuOpen(true)
+            try await until { b.model().vms[0].memory.text == "1.0/5 GB" }
+            #expect(b.model().vms[0].cpu.text == "3 cores", "one reading gives no time to divide by")
+
+            vm.counted = (.seconds(7), 3 << 29)
+            try await until { b.clock.sleeping == sleepers + 1 }
+            b.clock.advance(by: .seconds(1))
+            try await until { b.clock.sleeping == sleepers + 1 }
+            #expect(vm.usageReads == 1, "no second ask before two seconds have passed")
+            b.clock.advance(by: .seconds(1))
+            try await until { b.model().vms[0].memory.text == "1.5/5 GB" }
+            #expect(b.model().vms[0].cpu.text == "3 cores", "the host's clock did not move: no time to divide by")
+
+            vm.counted = (.seconds(10), 3 << 29)
+            hostClock.withLock { $0 = .seconds(2) }
+            b.clock.advance(by: .seconds(2))
+            try await until { b.model().vms[0].cpu.text == "1.5/3" }
+            #expect(b.model().vms[0].cpu.fraction == 0.5)
+            #expect(b.model().vms[0].memory == .init(text: "1.5/5 GB", fraction: nil))
+
+            vm.counted = (.seconds(30), 6 << 30)
+            hostClock.withLock { $0 = .seconds(4) }
+            b.clock.advance(by: .seconds(2))
+            try await until { b.model().vms[0].cpu.text == "3.0/3" }
+            #expect(b.model().vms[0].memory.text == "5.0/5 GB", "use is bounded by what was given")
+
+            b.bar.menuOpen(false)
+            #expect(b.model().vms[0].cpu.text == "3 cores", "a closed menu keeps no reading")
+            let reads = vm.usageReads
+            b.bar.menuOpen(true)
+            try await until { b.clock.sleeping == sleepers + 1 }
+            #expect(vm.usageReads == reads, "reopening does not ask sooner")
+            b.bar.menuOpen(false)
+            // Lets a task the close started run to its first wait.
+            await Task.yield()
+            #expect(b.clock.sleeping == sleepers, "a closed menu has no ask waiting")
+            b.clock.advance(by: .seconds(2))
+            await Task.yield()
+            #expect(vm.usageReads == reads, "nothing asks once the menu is closed")
+            await b.shutDown()
+        }
+
+        @Test func aUsageAskTheHostNeverAnswersKeepsTheGivenAmountsAndTheHost() async throws {
+            let host = StuckHost(stuck: [.usage])
+            let b = try Bar(host: host)
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1")
+            try await until { host.boots == 1 && b.clock.sleeping == 2 }
+            b.bar.menuOpen(true)
+            // Given up within the bound, the menu waits for its next ask.
+            try await until { host.usageAsks == 1 && b.clock.sleeping == 3 }
+            #expect(b.model().vms.map(\.cpu.text) == ["3 cores"])
+            #expect(!b.supervisor.loss.isLost && host.abandoned == 0)
+            #expect(b.relaunches.afterLoss.isEmpty && b.scheduler.ending("1") == nil, "the job still runs")
+            b.bar.menuOpen(false)
             await b.shutDown()
         }
 

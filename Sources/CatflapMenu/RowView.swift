@@ -105,9 +105,10 @@ final class RowView: NSView {
                 NSBezierPath(ovalIn: NSRect(x: Self.right - w - 12, y: 7.5, width: 7, height: 7)).fill()
             }
         case .vm(let r):
-            let memLeft = Self.right - 50
-            let cpuRight = memLeft - 12
-            let timeRight = cpuRight - 92
+            // Room for `12.5/16 GB` and the meter with `15.9/16`, and the label as wide as with given amounts.
+            let memLeft = Self.right - 68
+            let cpuRight = memLeft - 10
+            let timeRight = cpuRight - 76
             text(r.label, body, primary, x: Self.textX, maxWidth: timeRight - 44 - Self.textX)
             text(r.time, digits, primary, right: timeRight)
             amount(r.cpu, digits, primary, right: cpuRight, meterWidth: 22)

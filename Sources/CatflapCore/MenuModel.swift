@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// What the menu bar shows: state, values and actions, as words and numbers.
@@ -16,11 +17,17 @@ public struct MenuModel: Sendable, Equatable {
         case blocked
     }
 
-    /// A number to show. `fraction` fills a meter; nil draws none. CPU and
-    /// memory per VM are what it was given, since use is not measured.
+    /// A number to show. `fraction` fills a meter; nil draws none.
     public struct Amount: Sendable, Equatable {
         public var text: String
         public var fraction: Double?
+    }
+
+    /// What a VM's process uses, as the Mac counts it.
+    public struct Used: Sendable, Equatable {
+        /// Nil until two readings give a time to divide by.
+        public var cores: Double?
+        public var memoryBytes: UInt64
     }
 
     public struct VMRow: Sendable, Equatable, Identifiable {
@@ -72,10 +79,11 @@ public struct MenuModel: Sendable, Equatable {
     public var loginWord: String?
 
     /// `running` is false while the check has not passed: no scheduler runs.
-    /// Until a check has failed, that reads Checking, not Blocked.
+    /// Until a check has failed, that reads Checking, not Blocked. A VM in
+    /// `used` shows its use over what it was given, bounded by that.
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
-        startsAtLogin: Bool, loginWord: String? = nil, now: Date
+        startsAtLogin: Bool, loginWord: String? = nil, used: [UUID: Used] = [:], now: Date
     ) {
         let blocked = !running && check == .failed
         let checking = !running && !blocked
@@ -83,10 +91,20 @@ public struct MenuModel: Sendable, Equatable {
             blocked ? .blocked : checking ? .checking : state.paused ? .paused : state.vms.isEmpty ? .idle : .running
         glyph = blocked ? .blocked : state.vms.isEmpty || checking ? .flap : .cat(state.vms.count)
         vms = state.vms.map { vm in
-            VMRow(
+            let u = used[vm.id]
+            var cpu = Amount(text: Self.cores(vm.cpus), fraction: nil)
+            var memory = Amount(text: "\(vm.memoryGiB) GB", fraction: nil)
+            if let cores = u?.cores.map({ min(max($0, 0), Double(vm.cpus)) }) {
+                // The meter says it is CPU; the word would not fit.
+                cpu = Amount(text: "\(Self.tenths(cores))/\(vm.cpus)", fraction: cores / Double(vm.cpus))
+            }
+            if let bytes = u?.memoryBytes {
+                let gib = min(Double(bytes) / Double(1 << 30), Double(vm.memoryGiB))
+                memory.text = "\(Self.tenths(gib))/\(memory.text)"
+            }
+            return VMRow(
                 id: vm.id, label: vm.label, time: Self.clock(vm.startedAt.map { now.timeIntervalSince($0) } ?? 0),
-                cpu: Amount(text: Self.cores(vm.cpus), fraction: nil),
-                memory: Amount(text: "\(vm.memoryGiB) GB", fraction: nil))
+                cpu: cpu, memory: memory)
         }
         let cpuCap = settings.maxVMs * settings.cpus, memoryCap = settings.maxVMs * settings.memoryGiB
         totals =
@@ -116,6 +134,8 @@ public struct MenuModel: Sendable, Equatable {
 
     static func cores(_ n: Int) -> String { n == 1 ? "1 core" : "\(n) cores" }
 
+    static func tenths(_ x: Double) -> String { String(format: "%.1f", x) }
+
     /// `3:07`, or `1:02:03` past an hour.
     static func clock(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))
@@ -140,5 +160,22 @@ public struct MenuModel: Sendable, Equatable {
         case .stopped: (.stopped, "Stopped")
         case .failed: (.failed, "Failed")
         }
+    }
+}
+
+/// Turns the VM host's readings into what the rows show. Cores in use are the
+/// CPU time a VM's process used between two readings over the time between them.
+struct UsageMeter {
+    private var last: [UUID: VMUsage] = [:]
+    private(set) var used: [UUID: MenuModel.Used] = [:]
+
+    mutating func add(_ readings: [UUID: VMUsage]) {
+        used = readings.mapValues { r in MenuModel.Used(cores: nil, memoryBytes: r.memoryBytes) }
+        for (id, r) in readings {
+            // A host clock that did not move gives no time to divide by.
+            guard let p = last[id], r.at > p.at else { continue }
+            used[id]?.cores = (r.cpuTime - p.cpuTime) / (r.at - p.at)
+        }
+        last = readings
     }
 }

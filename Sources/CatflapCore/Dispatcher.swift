@@ -10,8 +10,7 @@ import os
 /// waits on one: each call runs in its own task, which is abandoned when
 /// Catflap stops waiting.
 public actor Dispatcher<C: Clock> where C.Duration == Duration {
-    /// What the menu bar shows. CPU and memory are what each VM was given;
-    /// use is not measured.
+    /// What the menu bar shows. CPU and memory are what each VM was given.
     public struct State: Sendable, Equatable {
         public var vms: [VM]
         /// The last few ended jobs, newest first. Kept in memory only.
@@ -430,7 +429,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         do {
             let clock = clock
             let outcome = try await supervisor.run(
-                job, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
+                job, id: id, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
                 limit: limit(for: offer.id, scheduler, over: over, startBy: startBy, jobLimit: jobLimit),
                 lifetime: startLimit + jobLimit,
                 prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },

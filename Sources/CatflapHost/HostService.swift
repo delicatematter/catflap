@@ -92,6 +92,15 @@ public enum HostService {
             try await core.finish(id, keepBase: xpc_dictionary_get_bool(m, "keep"))
         case "leftovers":
             xpc_dictionary_set_string(reply, "names", await core.leftovers().joined(separator: "\n"))
+        case "usage":
+            // Not through the actor, like a ping.
+            for (id, u) in core.usage() {
+                let d = xpc_dictionary_create(nil, nil, 0)
+                xpc_dictionary_set_int64(d, "cpu", u.cpuTime.nanoseconds)
+                xpc_dictionary_set_uint64(d, "memory", u.memoryBytes)
+                xpc_dictionary_set_int64(d, "at", u.at.nanoseconds)
+                xpc_dictionary_set_value(reply, id.uuidString, d)
+            }
         case "probe":
             for p in await core.probe() { xpc_dictionary_set_string(reply, p.target, p.result) }
         default:

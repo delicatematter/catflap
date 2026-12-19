@@ -24,6 +24,8 @@ actor VMHostCore: VMHost {
     /// Kept outside the actor, so the dead-man reads them while the actor
     /// or Virtualization.framework's queue is stuck.
     nonisolated let deadlines: Deadlines
+    /// Outside the actor too, so a usage ask is not held by a long prep or prune.
+    private nonisolated let machines = OSAllocatedUnfairLock(initialState: [UUID: any Machine]())
     /// What the dead-man does with a VM past its deadline: the service exits
     /// at once, which ends every VM it holds.
     let leave: @Sendable () -> Void
@@ -129,6 +131,7 @@ actor VMHostCore: VMHost {
                 cpus: request.cpus, memoryBytes: UInt64(request.memoryGiB) << 30, disks: disks, network: network,
                 console: console))
         sessions[id]?.machine = machine
+        machines.withLock { $0[id] = machine }
         // Virtualization.framework opens disk files during start, so this is the
         // first moment they can go. A kill -9 before it leaves files of zeros.
         for url in unlinked { unlink(url.path) }
@@ -171,6 +174,7 @@ actor VMHostCore: VMHost {
 
     private func end(_ id: UUID, keepBase: Bool) async throws {
         guard let s = sessions.removeValue(forKey: id) else { return }
+        machines.withLock { _ = $0.removeValue(forKey: id) }
         await s.machine?.stop()
         // The VM is gone; a slow prune below is no reason to leave.
         deadlines.remove(id)
@@ -201,6 +205,12 @@ actor VMHostCore: VMHost {
     }
 
     func leftovers() -> [String] { unheldFolders().map(\.lastPathComponent) }
+
+    nonisolated func usage() -> [UUID: VMUsage] {
+        machines.withLock { $0 }.compactMapValues { m in
+            m.usage().map { VMUsage(cpuTime: $0.cpuTime, memoryBytes: $0.memoryBytes, at: deadlines.now()) }
+        }
+    }
 
     func probe() -> [Probe] { ownProbes() }
 
@@ -251,7 +261,7 @@ func tryConnect(_ ip: String, _ port: UInt16) -> String {
 
 /// Each VM's hard deadline in the VM host, on its own clock.
 final class Deadlines: Sendable {
-    private let now: @Sendable () -> Duration
+    let now: @Sendable () -> Duration
     private let state = OSAllocatedUnfairLock(initialState: [UUID: Duration]())
 
     init(now: @escaping @Sendable () -> Duration) { self.now = now }

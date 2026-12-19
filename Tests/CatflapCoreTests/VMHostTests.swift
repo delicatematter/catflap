@@ -48,7 +48,7 @@ final class XPCHost: @unchecked Sendable {
 /// run until stopped, and each wait answers at once. A stuck ask gives up
 /// after 30 s, so a failing test still ends.
 final class StuckHost: VMHost, @unchecked Sendable {
-    enum Ask { case boot, wait, finish, leftovers, ping }
+    enum Ask { case boot, wait, finish, leftovers, ping, usage }
     let stuck: Set<Ask>
     /// A boot that waits for its cancel, then answers it.
     let slowBoot: Bool
@@ -61,6 +61,8 @@ final class StuckHost: VMHost, @unchecked Sendable {
     private var _boots = 0
     private var _finishes = 0
     private var _abandoned = 0
+    private var _usageAsks = 0
+    var usageAsks: Int { lock.withLock { _usageAsks } }
     private let dropped = Latch()
     var boots: Int { lock.withLock { _boots } }
     var finishes: Int { lock.withLock { _finishes } }
@@ -124,6 +126,12 @@ final class StuckHost: VMHost, @unchecked Sendable {
 
     func probe() async throws -> [CheckReport.Probe] { [] }
 
+    func usage() async throws -> [UUID: VMUsage] {
+        lock.withLock { _usageAsks += 1 }
+        if stuck.contains(.usage) { try await hang() }
+        return [:]
+    }
+
     func ping() async throws {
         if stuck.contains(.ping) { try await hang() }
     }
@@ -159,6 +167,7 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     }
     func leftovers() async throws -> [String] { try await inner.leftovers() }
     func probe() async throws -> [CheckReport.Probe] { try await inner.probe() }
+    func usage() async throws -> [UUID: VMUsage] { try await inner.usage() }
     func ping() async throws { try await inner.ping() }
     func abandon() { inner.abandon() }
 }

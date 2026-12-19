@@ -35,8 +35,10 @@ public struct VZEngine: Engine {
         }
 
         try config.validate()
+        let before = VMProcess.all()
         let machine = VZMachine(config)
         try await machine.start()
+        machine.process.withLock { $0 = VMProcess.new(since: before) }
         return machine
     }
 }
@@ -47,6 +49,7 @@ private final class VZMachine: NSObject, Machine, VZVirtualMachineDelegate, @unc
     private let queue: DispatchQueue
     private let vm: VZVirtualMachine
     private let stopped = Latch()
+    let process = OSAllocatedUnfairLock<VMProcess?>(initialState: nil)
 
     init(_ config: VZVirtualMachineConfiguration) {
         let queue = DispatchQueue(label: "catflap.vm")
@@ -65,6 +68,8 @@ private final class VZMachine: NSObject, Machine, VZVirtualMachineDelegate, @unc
     }
 
     func wait() async { await stopped.wait() }
+
+    func usage() -> (cpuTime: Duration, memoryBytes: UInt64)? { process.withLock { $0 }?.read() }
 
     func stop() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in

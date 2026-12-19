@@ -56,6 +56,29 @@ package enum Booted: Sendable, Equatable {
     case fresh
 }
 
+/// What the Mac's own accounting of a VM's process says. Nothing comes from the guest.
+package struct VMUsage: Sendable, Equatable {
+    /// CPU time the process has used since it started.
+    package var cpuTime: Duration
+    package var memoryBytes: UInt64
+    /// When it was read, on the VM host's clock.
+    package var at: Duration
+
+    package init(cpuTime: Duration, memoryBytes: UInt64, at: Duration) {
+        self.cpuTime = cpuTime
+        self.memoryBytes = memoryBytes
+        self.at = at
+    }
+}
+
+extension Duration {
+    /// Whole nanoseconds, for XPC's integers.
+    package var nanoseconds: Int64 {
+        let (s, atto) = components
+        return s * 1_000_000_000 + atto / 1_000_000_000
+    }
+}
+
 /// A job or check VM was asked for while its base is missing or stale.
 package struct NoBase: Error {
     package init() {}
@@ -79,6 +102,8 @@ package protocol VMHost: Sendable {
     func leftovers() async throws -> [String]
     /// The host's own try at the network.
     func probe() async throws -> [Probe]
+    /// Each running VM's usage, by id. A VM whose process was not found is left out.
+    func usage() async throws -> [UUID: VMUsage]
     /// Answers at once, apart from the host's work: the host still runs.
     func ping() async throws
     /// Gives up on a host that stopped answering. It stops its VMs and exits.

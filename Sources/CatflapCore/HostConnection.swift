@@ -99,6 +99,22 @@ final class HostConnection: VMHost, @unchecked Sendable {
         return XPCObject.string(reply.raw, "names").split(separator: "\n").map(String.init)
     }
 
+    func usage() async throws -> [UUID: VMUsage] {
+        let reply = try await ask(message("usage"))
+        var out: [UUID: VMUsage] = [:]
+        xpc_dictionary_apply(reply.raw) { key, value in
+            guard let id = UUID(uuidString: String(cString: key)), xpc_get_type(value) == XPC_TYPE_DICTIONARY else {
+                return true
+            }
+            let cpu = xpc_dictionary_get_int64(value, "cpu"), at = xpc_dictionary_get_int64(value, "at")
+            guard cpu >= 0, at >= 0 else { return true }
+            out[id] = VMUsage(
+                cpuTime: .nanoseconds(cpu), memoryBytes: xpc_dictionary_get_uint64(value, "memory"), at: .nanoseconds(at))
+            return true
+        }
+        return out
+    }
+
     func probe() async throws -> [CheckReport.Probe] {
         let reply = try await ask(message("probe"))
         return [CheckReport.Probe(kind: .host, target: "network", result: XPCObject.string(reply.raw, "network"))]
