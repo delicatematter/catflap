@@ -14,3 +14,12 @@ A macOS menu bar app that runs each job in a fresh Linux VM on the Mac it runs o
 - **Architecture notes stay very lean.** Agents write them for agents, to guide future changes. They never restate the code. Rules for them: [`docs/architecture/README.md`](docs/architecture/README.md).
 - **A decision and its note move together.** The pull request that makes or reverses a decision updates the note.
 - **One vocabulary.** [`docs/architecture/vocabulary.md`](docs/architecture/vocabulary.md) names every concept once. Reuse its terms; a new concept gets an entry in the same pull request, never a second name.
+
+## Host safety
+
+Catflap's builds, tests and VMs are heavy, and they share the machine they run on.
+
+- Bound every build, test run, container and VM in time, and watch memory and disk while they run.
+- Delete what you made when you end, also on failure: build folders, temp files, containers, VMs and worktrees.
+- A test leaves no file behind in the temp folder.
+- Stop or delete only what you started. Never reboot a machine you do not own.
