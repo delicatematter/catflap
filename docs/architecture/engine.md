@@ -15,7 +15,7 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 **Given up:** the first run of an image waits for the prep VM.
 
 ### A setup script finishes a base
-**Chose:** settings can name a setup script of ours, shipped in the app. The prep VM runs it once as root in the image's root, with the network, before the base is stored. The base is named by a hash of the image reference and the script's content. `setup/actions-runner.sh` adds `iptables` to the Actions runner image, and a `catflap-with-docker` command that starts `dockerd`, then runs its arguments as `runner`.
+**Chose:** settings can name a setup script of ours, shipped in the app. The prep VM runs it once as root in the image's root, with the network, before the base is stored. The base is named by a hash of the image reference and the script's content. `setup/actions-runner.sh` adds `iptables` to the Actions runner image, and a `catflap-with-docker` command that starts `dockerd`, then runs its arguments as `runner` with the offer as the runner's config ([github.md](github.md)).
 **Over:** a runner image of our own in a registry, or setup at every job's boot.
 **Because:** nothing of ours is hosted, and a job downloads nothing before its command. The script is ours, so it is trusted like the guest init; no scheduler or job can supply one. Decided while building (issue 6).
 

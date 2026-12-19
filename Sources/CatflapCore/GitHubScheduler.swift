@@ -7,6 +7,9 @@ import Foundation
 /// config. The calls are listed in docs/architecture/github.md.
 public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     static var maxAvailable: Int { 100 }
+    /// Recounts in a row with no message between: a runner that can never
+    /// take a job, as on a broken image, then boots no more VMs.
+    static var maxRecounts: Int { 3 }
     static var apiVersion: String { "6.0-preview" }
     /// The owner's token is used at most this often, whatever the admin token's expiry says.
     static var renewGap: Duration { .seconds(60) }
@@ -36,6 +39,13 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private var assigned: [Waiting] = []
     /// Runners the statistics want for jobs no message has named.
     private var unnamed = 0
+    /// The last statistics GitHub sent. A job whose runner ended without it
+    /// stays assigned, and no message may come to say so.
+    private var statistics: Statistics?
+    /// A runner ended without a job: the next empty poll counts again.
+    private var recount = false
+    /// Since the last message.
+    private var recounts = 0
     /// Counts as a runner, so statistics that already name it start none.
     private var acquiring: Int64?
     private var pumping = false
@@ -116,7 +126,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     public func ended(_ id: Offer.ID, _ ending: Ending) async {
         guard let runner = runners.removeValue(forKey: id.raw) else { return }
-        if !runner.started, let registration = runner.registration { await removeRegistration(registration) }
+        guard !runner.started else { return }
+        recount = true
+        if let registration = runner.registration { await removeRegistration(registration) }
     }
 
     public func run(_ report: @escaping @Sendable (Connection) -> Void) async {
@@ -260,8 +272,10 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// Wants a runner for each job assigned to the scale set, up to the cap, as
     /// GitHub's own client does. A runner of ours counts whether or not it has
     /// a job, like a job about to get one.
-    private func scale(_ statistics: Statistics?) {
+    /// `why` ends the start line.
+    private func scale(_ statistics: Statistics?, why: String = "") {
         guard let total = statistics?.totalAssignedJobs else { return }
+        recount = false
         let want = min(cap, max(total, 0))
         let have = runners.values.filter { !$0.done }.count + assigned.count + unnamed + (acquiring == nil ? 0 : 1)
         guard want > have else {
@@ -269,7 +283,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             return
         }
         unnamed += want - have
-        log("\(total) assigned, starting \(want - have)\(total > cap ? ": VM limit \(cap)" : "")")
+        log("\(total) assigned, starting \(want - have)\(total > cap ? ": VM limit \(cap)" : "")\(why)")
     }
 
     private func handle(_ m: JobMessage) async {
@@ -435,7 +449,10 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         let available = statistics?.totalAvailableJobs ?? 0, assigned = statistics?.totalAssignedJobs ?? 0
         log("\(available) \(available == 1 ? "job" : "jobs") available at start, \(assigned) assigned")
         // No message names a job assigned before the session opened.
+        self.statistics = statistics
         scale(statistics)
+        // Not at the end of the first poll, which GitHub holds about 50 s.
+        Task { await self.pump() }
     }
 
     private func readSession(_ body: Data, step: String) throws -> (UUID, URL, String, Statistics?) {
@@ -556,12 +573,24 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             default:
                 throw GitHubError(step: "read messages", status: answer.status)
             }
+            // Not at once: a runner that cannot take a job would start a VM a second.
+            if answer.status == 202 && recount { recountOnce() }
             backoff.reset()
             sessionBackoff.reset()
             setConnection(.connected)
             await pump()
             if answer.status == 200 { logWaiting() }
         }
+    }
+
+    private func recountOnce() {
+        guard recounts < Self.maxRecounts else {
+            recount = false
+            log("runners ended without a job \(Self.maxRecounts) times in a row; no new runner until GitHub sends a message")
+            return
+        }
+        recounts += 1
+        scale(statistics, why: " (a runner ended without a job)")
     }
 
     /// False when the envelope cannot be read.
@@ -578,6 +607,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             } else {
                 log("a message could not be read; skipped")
             }
+            recounts = 0
+            if envelope.statistics != nil { statistics = envelope.statistics }
             scale(envelope.statistics)
         }
         // Acknowledged once handled; an unknown type is acknowledged and ignored.

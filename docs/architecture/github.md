@@ -44,10 +44,18 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 | Cap | `min(maxRunners, minRunners + assigned)` (`examples/dockerscaleset/scaler.go:70`) | `min(most VMs, assigned)`; no idle runners |
 | Counted as covered | every runner it started, idle or busy, until `JobCompleted` names it | the same, plus a named job that waits for its runner and the job being acquired |
 | Too many runners | ignored: `JobCompleted` removes runners | the extra runners not yet asked for are dropped |
-| Runner that gets no job | kept | stopped at the start limit, its registration removed (call 12) |
+| Runner that gets no job | kept | stopped at the start limit, its registration removed (call 12); its job, still assigned, gets a new runner at the next empty poll |
 
 **Logs:** `github: 4 assigned, starting 4`, or `github: 4 assigned, starting 2: VM limit 2`. A count that asks for nothing logs nothing.
 **Not confirmed without a live call:** that a message always carries statistics. One without them leaves the count as it was.
+
+### A job whose runner ended without it is counted again
+**Chose:** when a runner ends without starting a job, the next poll that answers 202 runs the last statistics again, so the job, still assigned, gets a new runner. The session's statistics also start their runners at once, not after the first poll.
+**Over:** counting only when a message comes.
+**Because:** measured on 2026-12-19: GitHub sends no message while the jobs assigned to the scale set fill the capacity header. Four runners that exited without their jobs left four assigned jobs and a cap of 4, and a new run got no message and no VM for as long as Catflap ran. Cancelling one old run brought a message at once. The next empty poll, not the runner's end, so a runner that cannot take a job starts a VM about once a long poll, not once a second.
+After 3 such counts with no message between, it stops until GitHub sends one, so a runner that can never take a job, as on a broken image, does not boot VMs all night.
+**Logs:** `github: 1 assigned, starting 1 (a runner ended without a job)`, and once the bound is hit `github: runners ended without a job 3 times in a row; no new runner until GitHub sends a message`.
+**Not confirmed:** in these batches every `runnerRequestId` was 0, so the log names no job; the statistics, not the ids, start the runners.
 
 ### A job is acquired only for a free slot
 **Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job acquired, or named by a `JobAssigned` message, gets a runner with its name on the row. A `JobAssigned` for a job that may already be in the count takes a runner the count wanted; while one of ours waits with no job, it starts none. A second assignment of a job that has a live runner adds nothing. `JobStarted` for one of our runner names tells the core it started, whatever job it names: GitHub gives any idle runner of the scale set any assigned job. `JobCompleted` tells it the job is over; a VM still running 30 s later is stopped. A `JobCompleted` with no runner name means GitHub took the assignment back, so a runner kept for that job that has not started is stopped too. Jobs seen with no free slot are remembered, at most 100.
@@ -82,6 +90,7 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Not confirmed without a live call:** that call 2 and the Actions service accept a token with only these permissions.
 
 ### The runner gets its config only through its environment input
-**Chose:** `catflap-github-runner` decodes `CATFLAP_OFFER` into `ACTIONS_RUNNER_INPUT_JITCONFIG`, which the runner reads and clears. `dockerd` starts first, with neither variable in its environment. Then `run.sh` runs as `runner`. The VM powers off when the runner exits.
-**Over:** `run.sh --jitconfig`, which puts the config in argv.
+**Chose:** `catflap-with-docker`, the settings' standard command, decodes `CATFLAP_OFFER` into `ACTIONS_RUNNER_INPUT_JITCONFIG`, which the runner reads and clears. `dockerd` starts first, with neither variable in its environment. Then `run.sh` runs as `runner`. The VM powers off when the runner exits.
+Without an offer that decodes, it exits 125 with a line naming `CATFLAP_OFFER`, never its value.
+**Over:** `run.sh --jitconfig`, which puts the config in argv; and a second command, `catflap-github-runner`, for the decoding: the standard settings named the other one, so every runner started unconfigured, printed `Not configured`, and exited 0 with its job left assigned.
 **Measured:** in a real VM with a stand-in config, no argv, no file under `/home/runner`, `/tmp` or `/var/log`, and no console line held the config. It stays in the runner process's environment block for the job's life. Without GitHub the runner gets as far as opening its session.

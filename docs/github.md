@@ -28,7 +28,7 @@ Write a settings file, here `github.json`. Put your organization's name in `orga
 {
   "image": "ghcr.io/actions/actions-runner:latest",
   "setup": "actions-runner",
-  "command": ["/usr/local/bin/catflap-github-runner"],
+  "command": ["/usr/local/bin/catflap-with-docker", "/home/runner/run.sh"],
   "schedulers": [
     {"kind": "github", "options": {"organization": "ORG", "name": "catflap"}}
   ]

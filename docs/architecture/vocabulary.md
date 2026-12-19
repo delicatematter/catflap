@@ -53,7 +53,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Dispatcher | `Dispatcher` | Asks schedulers for offers while a slot is free, runs each in a fresh VM, and publishes the state the menu shows. |
 | Settings | `Settings`, `SettingsFile`, `catflap serve --config` | What `catflap serve` and the menu bar app run: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
 | Ending | `Ending` | How an offer's VM ended, as its scheduler hears it: an outcome, stopped by Catflap, or failed. |
-| One-job config | `JITConfig`, `catflap-github-runner` | GitHub's runner configuration that accepts one job. It is an offer's bytes. |
+| One-job config | `JITConfig`, `catflap-with-docker` | GitHub's runner configuration that accepts one job. It is an offer's bytes. |
 | Menu bar app | `MenuBar`, `CatflapMenu` | The app's whole surface: a menu bar item with no Dock icon and no main window. `catflap` with no arguments ([menubar.md](menubar.md)). |
 | Menu model | `MenuModel` | What the menu shows, as words and numbers: state word, glyph, VM rows, totals, recent jobs, check result, actions. |
 | Usage | `VMUsage`, `UsageMeter`, `VMProcess` | A VM's CPU cores and memory in use, as the Mac counts its process. Asked only while the menu is open ([menubar.md](menubar.md)). |

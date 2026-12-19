@@ -220,7 +220,8 @@ struct Served {
     init(
         maxVMs: Int = 2, engine: FakeEngine = FakeEngine(hang: true), setup: SetupScript? = nil,
         schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true), clock: ManualClock = ManualClock(),
-        output: VMOutput? = nil, fixture: Fixture? = nil, supervisor: Supervisor? = nil
+        output: VMOutput? = nil, fixture: Fixture? = nil, supervisor: Supervisor? = nil,
+        command: [String] = ["/usr/local/bin/catflap-with-docker", "run"]
     ) throws {
         self.clock = clock
         let fixture = try fixture ?? Fixture()
@@ -229,7 +230,7 @@ struct Served {
         let fake = FakeScheduler()
         scheduler = fake
         let settings = Settings(
-            image: "ghcr.io/actions/actions-runner:latest", command: ["/usr/local/bin/catflap-with-docker", "run"],
+            image: "ghcr.io/actions/actions-runner:latest", command: command,
             cpus: 3, memoryGiB: 5, diskGiB: 7, maxVMs: maxVMs)
         let logged = logged, clock = clock
         dispatcher = Dispatcher(

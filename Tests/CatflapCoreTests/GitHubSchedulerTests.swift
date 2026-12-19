@@ -15,15 +15,16 @@ struct GitHubServed {
     /// `pollGap` is zero unless a test is about pacing, so polls run without moving the clock.
     init(
         maxVMs: Int = 2, name: String = "catflap-test", engine: FakeEngine = FakeEngine(hang: true),
-        pollGap: Duration = .zero
+        pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command
     ) throws {
         github = try StandInGitHub()
+        github.hold = hold
         let clock = ManualClock()
         let logged = logged
         scheduler = GitHubScheduler(
             target: try github.target(name: name), token: github.pat, cap: maxVMs, clock: clock, pollGap: pollGap,
             log: { logged.add($0) })
-        served = try Served(maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock)
+        served = try Served(maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command)
     }
 
     var clock: ManualClock { served.clock }
@@ -486,6 +487,92 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        @Test func theStandardSettingsHandTheRunnerItsOneJobConfigAndDockerdNothing() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 41)])
+            try await waitFor { g.jobBoots.first?.config.hasPrefix("catflap-config") == true }
+            let name = try #require(g.github.runnerNames.first)
+            let jit = Data("jit-for-\(name)".utf8).base64EncodedString()
+            let seen = try runGuest(try commandOf(try #require(g.jobBoots.first).config), in: g.served.fixture.root)
+            #expect(seen.status == 0)
+            #expect(seen.runner.contains("ACTIONS_RUNNER_INPUT_JITCONFIG=\(jit)\n"), "\(seen.runner)")
+            #expect(!seen.runner.contains("CATFLAP_OFFER"))
+            #expect(!seen.dockerd.contains("CATFLAP_OFFER") && !seen.dockerd.contains("ACTIONS_RUNNER_INPUT_JITCONFIG"))
+            await g.shutDown()
+        }
+
+        @Test func aJobWhoseRunnerEndedWithoutItGetsANewVMWithNoMessage() async throws {
+            let g = try GitHubServed()
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            let boot = try #require(g.served.engine.boots.firstIndex { $0.mode == "run" })
+            // The runner exits without taking its job; GitHub sends nothing more.
+            g.served.engine.exit(boot)
+            try await waitFor { g.github.removedRunners == [1] }
+            try await waitFor { g.jobBoots.count == 2 }
+            #expect(g.logged.lines.contains("github: 1 assigned, starting 1 (a runner ended without a job)"), "\(g.logged.lines)")
+            await g.shutDown()
+        }
+
+        @Test func runnersThatNeverTakeTheirJobStartVMsAtMostThreeTimesUntilAMessage() async throws {
+            let g = try GitHubServed()
+            g.github.assignWithoutMessage([101])
+            // The first VM comes from the session's statistics; three recounts follow.
+            for n in 1...4 {
+                try await waitFor { g.jobBoots.count == n }
+                g.served.engine.exit(try #require(g.served.engine.boots.lastIndex { $0.mode == "run" }))
+                try await waitFor { g.github.removedRunners.count == n }
+            }
+            try await waitFor {
+                g.logged.lines.contains(
+                    "github: runners ended without a job 3 times in a row; no new runner until GitHub sends a message")
+            }
+            try await g.waitForPolls(5)
+            #expect(g.jobBoots.count == 4)
+
+            g.github.push([])
+            try await waitFor { g.jobBoots.count == 5 }
+            g.served.engine.exit(try #require(g.served.engine.boots.lastIndex { $0.mode == "run" }))
+            try await waitFor { g.jobBoots.count == 6 }
+            await g.shutDown()
+        }
+
+        @Test func aRunnerThatStartedAJobAndEndedStartsNoNewVM() async throws {
+            let g = try GitHubServed()
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 101, runner: runner)])
+            try await waitForAsync { await g.state().vms.first?.label == "acme/app: build" }
+            // It ends before GitHub says the job completed: the count still holds it.
+            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await waitForAsync { await g.state().recent.count == 1 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            #expect(g.github.removedRunners.isEmpty)
+            await g.shutDown()
+        }
+
+        @Test(arguments: ["", "export 'CATFLAP_OFFER=@@not-base64@@'\n"])
+        func theRunnerCommandWithoutAnOfferThatDecodesFailsAndStartsNothing(offer: String) async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let seen = try runGuest(
+                offer + "exec '/usr/local/bin/catflap-with-docker' '/home/runner/run.sh'\n", in: f.root)
+            #expect(seen.status == 125)
+            #expect(seen.output.contains("catflap: ") && seen.output.contains("CATFLAP_OFFER"), "\(seen.output)")
+            #expect(!seen.output.contains("@@"))
+            #expect(seen.runner.isEmpty && seen.dockerd.isEmpty)
+        }
+
+        @Test func jobsAssignedBeforeTheSessionOpenedStartBeforeTheFirstPollAnswers() async throws {
+            let g = try GitHubServed(hold: 30)
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            await g.shutDown()
+        }
+
         @Test func stoppingServeClosesTheSessionAndKeepsTheScaleSet() async throws {
             let g = try GitHubServed()
             try await g.waitForPolls()
@@ -619,4 +706,60 @@ func allFiles(under root: URL) throws -> [Data] {
         }
         return out
     }
+}
+
+
+/// Runs a job VM's command as the guest would, with the actions-runner setup's
+/// `catflap-with-docker` and stand-ins for dockerd, docker, runuser and the
+/// runner. Returns its exit status and output, and the environment the
+/// runner and dockerd each got.
+func runGuest(_ command: String, in root: URL) throws -> (
+    status: Int32, output: String, runner: String, dockerd: String
+) {
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let setup = try String(contentsOf: repo.appending(path: "setup/actions-runner.sh"), encoding: .utf8)
+    guard let start = setup.range(of: "cat >/usr/local/bin/catflap-with-docker <<'SCRIPT'\n"),
+        let end = setup.range(of: "\nSCRIPT\n", range: start.upperBound..<setup.endIndex)
+    else { throw CatflapError("no catflap-with-docker in the setup script") }
+    let dir = root.appending(path: "guest-\(UUID().uuidString)")
+    let bin = dir.appending(path: "bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    let d = dir.path
+    let files = [
+        "bin/catflap-with-docker": String(setup[start.upperBound..<end.lowerBound])
+            .replacingOccurrences(of: "/var/log/dockerd.log", with: "\(d)/dockerd.log")
+            .replacingOccurrences(of: "cd /home/runner", with: "cd '\(d)'"),
+        "bin/dockerd": "#!/bin/sh\nenv >'\(d)/dockerd.env'\n",
+        "bin/docker": "#!/bin/sh\n[ -f '\(d)/dockerd.env' ]\n",
+        // runuser -u runner -- COMMAND...
+        "bin/runuser": "#!/bin/sh\nshift 3\nexec \"$@\"\n",
+        "run.sh": "#!/bin/sh\nenv >'\(d)/runner.env'\n",
+        "command": command.replacingOccurrences(of: "/usr/local/bin/", with: "\(d)/bin/")
+            .replacingOccurrences(of: "/home/runner/run.sh", with: "\(d)/run.sh"),
+    ]
+    for (path, text) in files {
+        let url = dir.appending(path: path)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+    let sh = Process()
+    sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+    sh.arguments = [dir.appending(path: "command").path]
+    sh.environment = ["PATH": "\(bin.path):/usr/bin:/bin"]
+    let out = Pipe()
+    sh.standardOutput = out
+    sh.standardError = out
+    try sh.run()
+    let output = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    sh.waitUntilExit()
+    let read = { (name: String) in (try? String(contentsOf: dir.appending(path: name), encoding: .utf8)) ?? "" }
+    return (sh.terminationStatus, output, read("runner.env"), read("dockerd.env"))
+}
+
+/// The command a job VM runs, from its config disk.
+func commandOf(_ configDisk: String) throws -> String {
+    let lines = configDisk.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+    guard lines.count == 3, let n = Int(lines[1]) else { throw CatflapError("not a config disk") }
+    return String(decoding: Data(lines[2].utf8).prefix(n), as: UTF8.self)
 }
