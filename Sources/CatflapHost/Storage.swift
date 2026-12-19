@@ -1,3 +1,4 @@
+import CatflapShared
 import CryptoKit
 import Darwin
 import Foundation
@@ -75,9 +76,6 @@ final class ConfigDisk: Sendable {
 public struct BaseStore: Sendable {
     public static let maxAge: TimeInterval = 24 * 60 * 60
     public static let maxCount = 8
-    /// Sparse, so it takes only the image's size on the Mac.
-    static let diskGiB = 16
-    static let prepTimeout: Duration = .seconds(15 * 60)
 
     public var directory: URL
 

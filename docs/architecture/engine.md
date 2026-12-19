@@ -1,6 +1,6 @@
 # Engine
 
-Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `VMHost.swift`, `Supervisor.swift`, `guest/`. VMs run in the VM host process ([isolation.md](isolation.md)).
+Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM host process ([isolation.md](isolation.md)).
 
 ### Virtualization.framework directly, one way
 **Chose:** `VZEngine` builds the VM from Virtualization.framework. The device list is `BootSpec` and nothing else: disks, one network card, console, entropy. The Mac gives a VM its disks and reads nothing back but the console.

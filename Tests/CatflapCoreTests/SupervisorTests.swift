@@ -3,6 +3,8 @@ import Foundation
 import Testing
 
 @testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
 
 /// Plays a VM. Like Virtualization.framework it opens the disk files at boot.
 /// A prep VM writes `baseBytes` into its disk and prints `prep` after `prepDelay`;
@@ -226,7 +228,7 @@ extension VMSuites {
 
             let prep = engine.boots[0]
             #expect(prep.spec.disks.map(\.readOnly) == [false, true])
-            #expect(prep.diskSizes[0] == BaseStore.diskGiB << 30)
+            #expect(prep.diskSizes[0] == VMRequest.prepDiskGiB << 30)
             #expect(prep.config.contains("image='alpine:3'"))
         }
 

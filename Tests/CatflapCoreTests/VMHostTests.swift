@@ -5,6 +5,8 @@ import XPC
 import os
 
 @testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
 
 /// A VM host behind an anonymous XPC listener in this process. It serves
 /// with the service's own code; only what happens when the app is gone

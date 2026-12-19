@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 import Virtualization
 import os
@@ -77,28 +78,4 @@ private final class VZMachine: NSObject, Machine, VZVirtualMachineDelegate, @unc
 
     func guestDidStop(_ virtualMachine: VZVirtualMachine) { stopped.open() }
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) { stopped.open() }
-}
-
-/// A one-shot signal that any number of tasks can wait on.
-final class Latch: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: (open: false, waiters: [CheckedContinuation<Void, Never>]()))
-
-    func open() {
-        let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
-            s.open = true
-            defer { s.waiters = [] }
-            return s.waiters
-        }
-        waiters.forEach { $0.resume() }
-    }
-
-    func wait() async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let ready = state.withLock { s -> Bool in
-                if !s.open { s.waiters.append(c) }
-                return s.open
-            }
-            if ready { c.resume() }
-        }
-    }
 }

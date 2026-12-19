@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// Where a GitHub scheduler registers, from its settings: an organization

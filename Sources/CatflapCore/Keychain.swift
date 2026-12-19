@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 import Security
 
@@ -45,22 +46,6 @@ public struct Keychain: Sendable {
         var q = query(account)
         q[kSecReturnAttributes as String] = true
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
-    }
-
-    /// The VM host's try at reading `account`, with no dialog: `read`, `none`
-    /// if nothing is stored, or `denied`.
-    func probe(account: String) -> String {
-        // A dialog would wait for the owner.
-        SecKeychainSetUserInteractionAllowed(false)
-        var q = query(account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        switch SecItemCopyMatching(q as CFDictionary, &item) {
-        case errSecSuccess: return "read"
-        case errSecItemNotFound: return "none"
-        default: return "denied"
-        }
     }
 
     /// False if there was none.

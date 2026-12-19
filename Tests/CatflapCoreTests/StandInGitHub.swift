@@ -2,6 +2,7 @@ import Foundation
 import Network
 
 @testable import CatflapCore
+@testable import CatflapShared
 
 /// GitHub's side of the scale set calls, on loopback, for the tests. It acts
 /// like the service where the tests need it: an acquired job is assigned

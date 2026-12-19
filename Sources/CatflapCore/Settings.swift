@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// What `catflap serve` runs, from a JSON file. Settings, never a scheduler,

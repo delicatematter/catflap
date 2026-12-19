@@ -1,0 +1,128 @@
+import Foundation
+import XPC
+
+/// What the guest init does, given on the kernel command line.
+package enum GuestMode: String {
+    case prep, run, check
+}
+
+/// The gate for image references, which a scheduler will supply. The guest
+/// passes one to crane, and errors print it.
+package func validateImage(_ image: String) throws {
+    guard image.utf8.count <= 512, !image.hasPrefix("-"), image.wholeMatch(of: /[A-Za-z0-9._:\/@+\-]+/) != nil
+    else { throw CatflapError("bad image reference") }
+}
+
+/// One VM the app asks the VM host for.
+package struct VMRequest: Sendable, Equatable {
+    package var mode: GuestMode
+    package var image: String
+    /// The setup script's content: with the image, it names the base.
+    package var setup: String?
+    /// The config disk's payload.
+    package var config: Data
+    package var cpus: Int
+    package var memoryGiB: Int
+    /// The scratch disk. A prep VM's disk is always `prepDiskGiB`.
+    package var diskGiB: Int
+    /// The most this VM may live from the boot ask. Past it the VM host
+    /// leaves, whatever the app says ([isolation.md](isolation.md)).
+    package var lifetime: Duration
+
+    /// Sparse, so it takes only the image's size on the Mac.
+    package static let prepDiskGiB = 16
+
+    package init(
+        mode: GuestMode, image: String, setup: String?, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int,
+        lifetime: Duration
+    ) {
+        self.mode = mode
+        self.image = image
+        self.setup = setup
+        self.config = config
+        self.cpus = cpus
+        self.memoryGiB = memoryGiB
+        self.diskGiB = diskGiB
+        self.lifetime = lifetime
+    }
+}
+
+/// The VM host's XPC service, in the app bundle.
+package let vmHostService = "com.delicatematter.catflap.vmhost"
+
+package enum Booted: Sendable, Equatable {
+    case running
+    /// A prep found its base fresh, so no VM started.
+    case fresh
+}
+
+/// A job or check VM was asked for while its base is missing or stale.
+package struct NoBase: Error {
+    package init() {}
+}
+
+/// Where VMs run: a process with the App Sandbox and the virtualization
+/// entitlement only (invariant 7). The app reaches it over XPC; it holds the
+/// disks, and the app holds the relay, the console and the clock.
+package protocol VMHost: Sendable {
+    /// Boots VM `id` on the given network and console. A prep VM holds the
+    /// base store's lock until `finish`; a job or check VM, until it runs.
+    /// Cancelling ends the boot and leaves nothing.
+    func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted
+    /// True once the VM has stopped; false if it still runs after
+    /// `VMHostCore.waitSlice`. Throws if the host is gone.
+    func wait(_ id: UUID) async throws -> Bool
+    /// Stops the VM and removes its files. With `keepBase`, a prep VM's disk
+    /// becomes its image's base.
+    func finish(_ id: UUID, keepBase: Bool) async throws
+    /// Run folders that no live run holds.
+    func leftovers() async throws -> [String]
+    /// The host's own try at the network.
+    func probe() async throws -> [Probe]
+    /// Answers at once, apart from the host's work: the host still runs.
+    func ping() async throws
+    /// Gives up on a host that stopped answering. It stops its VMs and exits.
+    func abandon()
+}
+
+/// One fact the isolation check found. `CheckReport` judges it.
+public struct Probe: Sendable, Equatable {
+    public enum Kind: String, Sendable {
+        /// Must get no connection.
+        case local
+        /// Must connect.
+        case `public`
+        /// A fact inside the guest: must be `CheckReport.guestExpected` for its target.
+        case guest
+        /// A fact about the VM host process: must be in `CheckReport.hostExpected` for its target.
+        case host
+        /// A fact about the app's own binary: must be in `CheckReport.appExpected` for its target.
+        case app
+    }
+
+    public var kind: Kind
+    public var target: String
+    /// TCP: open, refused or timeout. UDP: answer or no-answer. Names:
+    /// unresolved if the public name did not resolve. Guest: ok or the
+    /// devices found; refused, accepted, or unreadable if it could not try.
+    /// Host: the entitlement names, then denied, open or failed. Links: what
+    /// the binary holds that it must not, or none.
+    public var result: String
+
+    public init(kind: Kind, target: String, result: String) {
+        self.kind = kind
+        self.target = target
+        self.result = result
+    }
+}
+
+/// XPC objects are safe to use from any thread; this lets them cross tasks.
+package struct XPCObject: @unchecked Sendable {
+    package let raw: xpc_object_t
+
+    package init(raw: xpc_object_t) { self.raw = raw }
+
+    package static func string(_ m: xpc_object_t, _ key: String) -> String {
+        xpc_dictionary_get_string(m, key).map { String(cString: $0) } ?? ""
+    }
+}

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
 
 /// A clock that moves only when a test says so.
 final class ManualClock: Clock, @unchecked Sendable {
@@ -152,10 +154,12 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
 }
 
 extension CheckReport.Probe {
+    /// The probes the app makes of itself and the VM host, all passing.
     static let hostPassing = [
         Self(kind: .host, target: "entitlements", result: "app-sandbox,virtualization"),
         Self(kind: .host, target: "network", result: "denied"),
-        Self(kind: .host, target: "keychain", result: "denied"),
+        Self(kind: .host, target: "links", result: "none"),
+        Self(kind: .app, target: "links", result: "none"),
     ]
 }
 

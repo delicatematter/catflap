@@ -1,3 +1,4 @@
+import CatflapShared
 import Darwin
 import Foundation
 import os
@@ -67,18 +68,6 @@ public struct SetupScript: Sendable, Equatable {
     }
 }
 
-/// What the guest init does, given on the kernel command line.
-enum GuestMode: String {
-    case prep, run, check
-}
-
-/// The gate for image references, which a scheduler will supply. The guest
-/// passes one to crane, and errors print it.
-func validateImage(_ image: String) throws {
-    guard image.utf8.count <= 512, !image.hasPrefix("-"), image.wholeMatch(of: /[A-Za-z0-9._:\/@+\-]+/) != nil
-    else { throw CatflapError("bad image reference") }
-}
-
 extension CatflapError {
     /// The VM host did not answer in time. The app cannot kill it, so
     /// Catflap stops, and the system ends the host with it.
@@ -123,6 +112,7 @@ public struct Supervisor: Sendable {
     /// Added to a VM's own bounds for the VM host's deadline, so the app's
     /// clock always acts first.
     static let hostMargin: Duration = .seconds(60)
+    static let prepTimeout: Duration = .seconds(15 * 60)
     static let answerBound: Duration = .seconds(10)
     /// How often a boot, which may wait minutes for the store, checks that
     /// the host still answers.
@@ -144,9 +134,9 @@ public struct Supervisor: Sendable {
     public static func bundled() -> Supervisor {
         let contents = Bundle.main.bundleURL.appending(path: "Contents")
         return Supervisor(
-            host: HostConnection(service: VMHostCore.serviceName),
+            host: HostConnection(service: vmHostService),
             relay: contents.appending(path: "MacOS/\(Relay.processName)"),
-            hostBundle: contents.appending(path: "XPCServices/\(VMHostCore.serviceName).xpc"),
+            hostBundle: contents.appending(path: "XPCServices/\(vmHostService).xpc"),
             // Not counting time asleep: a wait is always out during a job, and a
             // grace that ran through the Mac's sleep would be over at wake.
             grace: { try await SuspendingClock().sleep(for: $0) })
@@ -223,8 +213,8 @@ public struct Supervisor: Sendable {
         let log = Buffer(limit: 64 * 1024)
         let request = VMRequest(
             mode: .prep, image: image, setup: setup?.content, config: Data(prep.utf8), cpus: 2, memoryGiB: 2,
-            diskGiB: BaseStore.diskGiB, lifetime: BaseStore.prepTimeout * 2 + Self.hostMargin)
-        let bound: @Sendable () async throws -> Void = { try await Task.sleep(for: BaseStore.prepTimeout) }
+            diskGiB: VMRequest.prepDiskGiB, lifetime: Self.prepTimeout * 2 + Self.hostMargin)
+        let bound: @Sendable () async throws -> Void = { try await Task.sleep(for: Self.prepTimeout) }
         guard
             let (outcome, _) = try await runVM(request, bootLimit: bound, limit: bound, output: { log.append($0) })
         else { return }

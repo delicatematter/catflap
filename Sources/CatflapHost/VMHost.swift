@@ -1,61 +1,11 @@
+import CatflapShared
 import Darwin
 import Foundation
 import os
 
-/// One VM the app asks the VM host for.
-struct VMRequest: Sendable, Equatable {
-    var mode: GuestMode
-    var image: String
-    /// The setup script's content: with the image, it names the base.
-    var setup: String?
-    /// The config disk's payload.
-    var config: Data
-    var cpus: Int
-    var memoryGiB: Int
-    /// The scratch disk. A prep VM's disk is always `BaseStore.diskGiB`.
-    var diskGiB: Int
-    /// The most this VM may live from the boot ask. Past it the VM host
-    /// leaves, whatever the app says ([isolation.md](isolation.md)).
-    var lifetime: Duration
-}
-
-enum Booted: Sendable, Equatable {
-    case running
-    /// A prep found its base fresh, so no VM started.
-    case fresh
-}
-
-/// A job or check VM was asked for while its base is missing or stale.
-struct NoBase: Error {}
-
-/// Where VMs run: a process with the App Sandbox and the virtualization
-/// entitlement only (invariant 7). The app reaches it over XPC; it holds the
-/// disks, and the app holds the relay, the console and the clock.
-protocol VMHost: Sendable {
-    /// Boots VM `id` on the given network and console. A prep VM holds the
-    /// base store's lock until `finish`; a job or check VM, until it runs.
-    /// Cancelling ends the boot and leaves nothing.
-    func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted
-    /// True once the VM has stopped; false if it still runs after
-    /// `VMHostCore.waitSlice`. Throws if the host is gone.
-    func wait(_ id: UUID) async throws -> Bool
-    /// Stops the VM and removes its files. With `keepBase`, a prep VM's disk
-    /// becomes its image's base.
-    func finish(_ id: UUID, keepBase: Bool) async throws
-    /// Run folders that no live run holds.
-    func leftovers() async throws -> [String]
-    /// The host's own tries at the network and at the owner's credential.
-    func probe() async throws -> [CheckReport.Probe]
-    /// Answers at once, apart from the host's work: the host still runs.
-    func ping() async throws
-    /// Gives up on a host that stopped answering. It stops its VMs and exits.
-    func abandon()
-}
-
 /// The VM host's work: base disks, run folders and VMs. It runs inside the
 /// VM host's XPC service, and in tests behind an XPC listener in the test process.
 actor VMHostCore: VMHost {
-    static let serviceName = "com.delicatematter.catflap.vmhost"
     /// The longest a wait goes unanswered, so the app hears from a live host
     /// at least this often while a VM runs.
     static let waitSlice: Duration = .seconds(5)
@@ -68,9 +18,9 @@ actor VMHostCore: VMHost {
     /// Holds a `catflap-` folder per running VM, and nothing else of ours.
     let stateDirectory: URL
     let bases: BaseStore
-    /// The host's tries at the network and the keychain. Tests give their own,
-    /// since a test may touch neither.
-    let ownProbes: @Sendable () -> [CheckReport.Probe]
+    /// The host's try at the network. Tests give their own, since a test may
+    /// not touch it.
+    let ownProbes: @Sendable () -> [Probe]
     /// Kept outside the actor, so the dead-man reads them while the actor
     /// or Virtualization.framework's queue is stuck.
     nonisolated let deadlines: Deadlines
@@ -94,11 +44,8 @@ actor VMHostCore: VMHost {
 
     init(
         engine: any Engine, kernel: URL, initrd: URL, stateDirectory: URL, bases: BaseStore,
-        ownProbes: @escaping @Sendable () -> [CheckReport.Probe] = {
-            [
-                CheckReport.Probe(kind: .host, target: "network", result: tryConnect("1.1.1.1", 443)),
-                CheckReport.Probe(kind: .host, target: "keychain", result: Keychain().probe(account: "github")),
-            ]
+        ownProbes: @escaping @Sendable () -> [Probe] = {
+            [Probe(kind: .host, target: "network", result: tryConnect("1.1.1.1", 443))]
         },
         now: @escaping @Sendable () -> Duration = Deadlines.uptime,
         leave: @escaping @Sendable () -> Void = { _exit(70) }
@@ -163,7 +110,7 @@ actor VMHostCore: VMHost {
         if prep {
             // Written in the run folder and moved into the store only on success, so a
             // half-written base is never used, and a crash leaves it to the sweep.
-            let disk = try folder.makeDisk(name: "base.img", gib: BaseStore.diskGiB)
+            let disk = try folder.makeDisk(name: "base.img", gib: VMRequest.prepDiskGiB)
             sessions[id]?.store = (disk, base)
             disks = [Disk(url: disk, readOnly: false), Disk(url: config.url, readOnly: true)]
             unlinked = [config.url]
@@ -255,7 +202,7 @@ actor VMHostCore: VMHost {
 
     func leftovers() -> [String] { unheldFolders().map(\.lastPathComponent) }
 
-    func probe() -> [CheckReport.Probe] { ownProbes() }
+    func probe() -> [Probe] { ownProbes() }
 
     /// Removes what a crashed run left: run folders no live process holds,
     /// and stale base disks. Call once when the host starts: a run's folder is

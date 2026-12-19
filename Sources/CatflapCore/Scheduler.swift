@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// A source of jobs. The core names no scheduler; each kind sits behind this.

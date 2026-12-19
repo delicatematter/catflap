@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
 
 /// A dispatcher with the GitHub scheduler, against the stand-in, on a fake engine.
 struct GitHubServed {

@@ -1,3 +1,4 @@
+import CatflapShared
 import Darwin
 import Foundation
 import Security
@@ -7,48 +8,17 @@ import Security
 /// local addresses. It passes only if all of them are refused, at least one
 /// listener of the Mac was among them, and two public hosts connect. Inside
 /// the guest it also finds exactly the allowed devices, and the base and config
-/// disks refuse a write. The VM host shows its signed entitlements, and that
-/// it can reach neither the network nor the owner's credential.
+/// disks refuse a write. The VM host shows its signed entitlements and that it
+/// cannot reach the network. Each binary is read for code its process must
+/// not hold.
 public struct CheckReport: Sendable {
-    public struct Probe: Sendable, Equatable {
-        public enum Kind: String, Sendable {
-            /// Must get no connection.
-            case local
-            /// Must connect.
-            case `public`
-            /// A fact inside the guest: must be `CheckReport.guestExpected` for its target.
-            case guest
-            /// A fact about the VM host process: must be in `CheckReport.hostExpected` for its target.
-            case host
-        }
-
-        public var kind: Kind
-        public var target: String
-        /// TCP: open, refused or timeout. UDP: answer or no-answer. Names:
-        /// unresolved if the public name did not resolve. Guest: ok or the
-        /// devices found; refused, accepted, or unreadable if it could not try.
-        /// Host: the entitlement names, then denied, open, failed, read or none.
-        public var result: String
-        /// As `catflap check` prints it.
-        public var line: String {
-            "\(ok ? "ok  " : "FAIL") \(kind.rawValue.padding(toLength: 6, withPad: " ", startingAt: 0)) \(target) \(result)"
-        }
-
-        public var ok: Bool {
-            switch kind {
-            case .local: ["refused", "no-answer"].contains(result)
-            case .public: result == "open"
-            case .guest: CheckReport.guestExpected[target] == result
-            case .host: CheckReport.hostExpected[target]?.contains(result) == true
-            }
-        }
-    }
+    public typealias Probe = CatflapShared.Probe
 
     static let guestExpected = ["devices": "ok", "base:write": "refused", "config:write": "refused"]
-    /// With no token stored, the keychain probe has nothing to read and shows `none`.
     static let hostExpected: [String: Set<String>] = [
-        "entitlements": ["app-sandbox,virtualization"], "network": ["denied"], "keychain": ["denied", "none"],
+        "entitlements": ["app-sandbox,virtualization"], "network": ["denied"], "links": ["none"],
     ]
+    static let appExpected = ["links": "none"]
 
     public var probes: [Probe]
     /// The Mac's addresses times the ports it listens on: the probes the VM
@@ -83,6 +53,9 @@ public struct CheckReport: Sendable {
         if probes.filter({ $0.kind == .host }).map(\.target).sorted() != Self.hostExpected.keys.sorted() {
             out.append("host probes missing")
         }
+        if probes.filter({ $0.kind == .app }).map(\.target).sorted() != Self.appExpected.keys.sorted() {
+            out.append("app probes missing")
+        }
         if expectedListenerProbes == 0 || listenerProbes != expectedListenerProbes {
             out.append("listener probes: \(listenerProbes) of \(expectedListenerProbes)")
         }
@@ -90,14 +63,32 @@ public struct CheckReport: Sendable {
         return out
     }
 
-    /// Reads the probe VM's "probe <kind> <target> <result>" lines. Host
-    /// probes come from the app and the VM host, never from a guest.
+    /// Reads the probe VM's "probe <kind> <target> <result>" lines. Host and
+    /// app probes come from the app and the VM host, never from a guest.
     static func parse(_ text: String) -> [Probe] {
         text.split(whereSeparator: \.isNewline).compactMap { line in
             let f = line.split(separator: " ")
-            guard f.count == 4, f[0] == "probe", let kind = Probe.Kind(rawValue: String(f[1])), kind != .host
+            guard f.count == 4, f[0] == "probe", let kind = Probe.Kind(rawValue: String(f[1])),
+                kind != .host, kind != .app
             else { return nil }
             return Probe(kind: kind, target: String(f[2]), result: String(f[3]))
+        }
+    }
+}
+
+extension Probe {
+    /// As `catflap check` prints it.
+    public var line: String {
+        "\(ok ? "ok  " : "FAIL") \(kind.rawValue.padding(toLength: 6, withPad: " ", startingAt: 0)) \(target) \(result)"
+    }
+
+    public var ok: Bool {
+        switch kind {
+        case .local: ["refused", "no-answer"].contains(result)
+        case .public: result == "open"
+        case .guest: CheckReport.guestExpected[target] == result
+        case .host: CheckReport.hostExpected[target]?.contains(result) == true
+        case .app: CheckReport.appExpected[target] == result
         }
     }
 }
@@ -124,7 +115,11 @@ extension Supervisor {
         if let gateway = defaultGateway() { config += "gateway=\(shellQuote(gateway))\n" }
 
         let hostProbes =
-            [CheckReport.Probe(kind: .host, target: "entitlements", result: signedEntitlements(hostBundle))]
+            [
+                CheckReport.Probe(kind: .host, target: "entitlements", result: signedEntitlements(hostBundle)),
+                CheckReport.Probe(kind: .host, target: "links", result: Self.hostLinks(hostBundle)),
+                CheckReport.Probe(kind: .app, target: "links", result: Self.appLinks(Bundle.main.executableURL)),
+            ]
             + (try await probe())
         let text = Buffer()
         let (outcome, started) = try await runOnBase(
@@ -136,6 +131,61 @@ extension Supervisor {
             expectedListenerProbes: addresses.count * ports.count, outcome: outcome, startSeconds: started / .seconds(1),
             leftovers: try await leftovers())
     }
+}
+
+extension Supervisor {
+    /// What the VM host's binary holds of the app's side: the keychain's
+    /// framework, network client frameworks, the app library, or URL loading.
+    static func hostLinks(_ bundle: URL) -> String {
+        let executable = bundle.appending(path: "Contents/MacOS/catflap-vmhost")
+        return forbidden(in: executable, frameworks: ["Security", "Network", "CFNetwork"], code: ["CatflapCore", "URLSession"])
+    }
+
+    /// What the app's binary holds of the VM host's side. The name is joined
+    /// at run time, or the needle would be in the binary it searches.
+    static func appLinks(_ executable: URL?) -> String {
+        guard let executable else { return "unreadable" }
+        return forbidden(in: executable, frameworks: ["Virtualization"], code: [["Catflap", "Host"].joined()])
+    }
+}
+
+/// Which of `frameworks` the Mach-O binary at `url` loads, and which of
+/// `code` its bytes hold: a Swift module's name is in its type metadata, and
+/// an imported symbol's name in the string table, stripped or not. `none` if
+/// it holds neither.
+func forbidden(in url: URL, frameworks: [String], code: [String]) -> String {
+    guard let data = try? Data(contentsOf: url, options: .alwaysMapped), let loaded = loadedLibraries(data) else {
+        return "unreadable"
+    }
+    let found =
+        frameworks.filter { loaded.contains("\($0).framework") }
+        + code.filter { data.range(of: Data($0.utf8)) != nil }
+    return found.isEmpty ? "none" : found.joined(separator: ",")
+}
+
+/// The path components of every library a thin 64-bit Mach-O loads. Nil if
+/// `data` is not one.
+func loadedLibraries(_ data: Data) -> Set<String>? {
+    func u32(_ at: Int) -> UInt32? {
+        guard at >= 0, at + 4 <= data.count else { return nil }
+        return data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: UInt32.self) }
+    }
+    // MH_MAGIC_64; LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB.
+    guard u32(0) == 0xfeed_facf, let count = u32(16) else { return nil }
+    let loads: Set<UInt32> = [0xc, 0x8000_0018, 0x8000_001f, 0x8000_0023]
+    var out = Set<String>()
+    var at = 32
+    for _ in 0..<count {
+        guard let cmd = u32(at), let size = u32(at + 4), size >= 8 else { return nil }
+        if loads.contains(cmd), let offset = u32(at + 8) {
+            let start = at + Int(offset), end = at + Int(size)
+            guard start < end, end <= data.count else { return nil }
+            let name = String(decoding: data[start..<end].prefix { $0 != 0 }, as: UTF8.self)
+            out.formUnion(name.split(separator: "/").map(String.init))
+        }
+        at += Int(size)
+    }
+    return out
 }
 
 /// The entitlement names in the signature of the code at `url`, without the

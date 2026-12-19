@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// Takes GitHub Actions jobs through a runner scale set. A job is acquired

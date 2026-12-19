@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
 
 /// A scheduler that misbehaves as told. Where it hangs it ignores
 /// cancellation: it awaits a continuation that only `release` resumes.

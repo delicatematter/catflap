@@ -27,6 +27,20 @@ How [invariants 1, 2 and 7](../../INVARIANTS.md) and the three layers fit.
 **Over:** one process with all three entitlements.
 **Because:** [invariant 7](../../INVARIANTS.md): the process that hosts a VM holds no network permission and no credential. The app starts no VM and opens no disk. `catflap check` proves the VM host's half each run ([check.md](check.md)). Ad hoc signing is enough, as long as each binary sits in the app bundle. No process has a listening socket or the user's folders.
 
+### Each binary links only its side
+**Chose:** three libraries. The app and the VM host each link the shared one and never each other.
+
+```mermaid
+graph LR
+  catflap --> CatflapMenu --> CatflapCore
+  catflap --> CatflapCore --> CatflapShared
+  catflap-vmhost --> CatflapHost --> CatflapShared
+```
+
+`CatflapCore` holds the token, the schedulers, GitHub and the clock. `CatflapHost` holds the engine, the base store and the host's end of XPC. `CatflapShared` holds what crosses between them: the request, the errors and the XPC message format.
+**Over:** one library, with the entitlements as the only split.
+**Because:** [invariant 7](../../INVARIANTS.md). A binary that does not hold the code cannot run it, whatever its entitlements. `catflap check` reads both binaries. The VM host's binary must have no load command for Security, Network or CFNetwork, and must not hold `CatflapCore` or `URLSession`. The app's must have none for Virtualization, and must not hold `CatflapHost`. A load command is not the whole picture: CryptoKit, which the host uses for SHA-256, brings Security in at run time. The lines also miss a framework opened with `dlopen` and a class reached by name at run time. The entitlements and the host's network probe stop those. Measured: with `CatflapHost` depending on `CatflapCore` and calling it, the host's line fails; with `CatflapCore` depending on `CatflapHost` and calling it, the app's line fails. The VM host's keychain probe went with its own Security code. Decided while building (issue 15).
+
 ### The VM host is an XPC service in the bundle
 **Chose:** `Contents/XPCServices/com.delicatematter.catflap.vmhost.xpc`. launchd starts one for each app process, and it ends with that process.
 **Over:** a helper the app starts as a child, or VMs in the app beside a network service.
@@ -65,7 +79,7 @@ How [invariants 1, 2 and 7](../../INVARIANTS.md) and the three layers fit.
 
 ### What is not covered
 - Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices. The guest runs in Apple's `com.apple.Virtualization.VirtualMachine` process, which Virtualization.framework starts for the VM host.
-- The owner's keychain, apart from its secrets. The VM host can list the login keychain's item names and accounts, and open the keychain's file read-only, whose contents are encrypted. It cannot read a secret: an item trusts only the app that stored it. Measured and accepted.
+- The owner's keychain file. The VM host can open it read-only, and its contents are encrypted. The host holds no keychain code, and an item trusts only the app that stored it. Measured and accepted.
 - What a job sends to the internet. It can reach anything public, including the router's public address and any port that forwards back to the Mac. That is the way out and back in that the design allows.
 - Denial of service: a job can use all the CPU, memory and disk it was given, and the relay's bandwidth.
 - The Mac's IPv6 addresses are not probed, since the VM has no IPv6.

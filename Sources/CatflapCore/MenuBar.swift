@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// Turns Start at Login on and off. The app's is `SMAppService.mainApp`.

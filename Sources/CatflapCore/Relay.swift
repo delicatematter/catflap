@@ -1,12 +1,7 @@
+import CatflapShared
 import Darwin
 import Foundation
 import os
-
-public struct CatflapError: Error, CustomStringConvertible {
-    public var description: String
-    public init(_ description: String) { self.description = description }
-    static func errno(_ what: String) -> CatflapError { CatflapError("\(what): \(String(cString: strerror(Darwin.errno)))") }
-}
 
 /// One relay process serving one VM. It gets exactly two descriptors: the
 /// relay's end of a datagram socket pair as fd 3, and a pipe as stdin whose

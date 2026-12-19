@@ -3,6 +3,8 @@ import Testing
 import Security
 
 @testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
 
 /// A token store in memory: no test touches the keychain.
 final class MemoryToken: TokenStore, @unchecked Sendable {

@@ -1,0 +1,102 @@
+import CatflapShared
+import Foundation
+import XPC
+
+/// The VM host's side: serves a VMHostCore to the app that started it.
+public enum HostService {
+    nonisolated(unsafe) private static var served: VMHostCore?
+
+    /// The XPC service's entry point.
+    public static func main() -> Never {
+        let core = VMHostCore.bundled()
+        core.sweep()
+        served = core
+        Thread.detachNewThread {
+            while true {
+                sleep(1)
+                core.checkDeadlines()
+            }
+        }
+        xpc_main { peer in
+            guard let core = HostService.served else { return xpc_connection_cancel(peer) }
+            HostService.accept(peer, core: core, gone: HostService.exitAfterEnding)
+        }
+    }
+
+    /// The app is gone, so no one times its VMs: none may run on. Exiting
+    /// ends any VM that does not stop in time.
+    static func exitAfterEnding(_ core: VMHostCore) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(1) }
+        Task {
+            await core.endAll()
+            exit(0)
+        }
+    }
+
+    /// Serves one connection from the app. Any error on it means the app is
+    /// gone or done, and `gone` runs.
+    static func accept(_ peer: xpc_connection_t, core: VMHostCore, gone: @escaping @Sendable (VMHostCore) -> Void) {
+        let p = XPCObject(raw: peer)
+        xpc_connection_set_event_handler(peer) { event in
+            guard xpc_get_type(event) == XPC_TYPE_DICTIONARY, let reply = xpc_dictionary_create_reply(event) else {
+                return gone(core)
+            }
+            let request = XPCObject(raw: event), answer = XPCObject(raw: reply)
+            Task {
+                do {
+                    try await handle(request.raw, answer.raw, core)
+                } catch is CancellationError {
+                    xpc_dictionary_set_bool(answer.raw, "cancelled", true)
+                } catch is NoBase {
+                    xpc_dictionary_set_bool(answer.raw, "noBase", true)
+                } catch {
+                    xpc_dictionary_set_string(answer.raw, "error", "\(error)")
+                }
+                xpc_connection_send_message(p.raw, answer.raw)
+            }
+        }
+        xpc_connection_activate(peer)
+    }
+
+    private static func handle(_ m: xpc_object_t, _ reply: xpc_object_t, _ core: VMHostCore) async throws {
+        let id = UUID(uuidString: XPCObject.string(m, "id"))
+        switch XPCObject.string(m, "command") {
+        case "boot":
+            guard let id, let mode = GuestMode(rawValue: XPCObject.string(m, "mode")) else { throw CatflapError("bad boot") }
+            var length = 0
+            let config = xpc_dictionary_get_data(m, "config", &length).map { Data(bytes: $0, count: length) } ?? Data()
+            let network = xpc_dictionary_dup_fd(m, "network"), console = xpc_dictionary_dup_fd(m, "console")
+            let handles = (FileHandle(fileDescriptor: network, closeOnDealloc: true), FileHandle(fileDescriptor: console, closeOnDealloc: true))
+            guard network >= 0, console >= 0 else { throw CatflapError("bad boot") }
+            let request = VMRequest(
+                mode: mode, image: XPCObject.string(m, "image"), setup: xpc_dictionary_get_string(m, "setup").map { String(cString: $0) },
+                config: config, cpus: Int(xpc_dictionary_get_int64(m, "cpus")),
+                memoryGiB: Int(xpc_dictionary_get_int64(m, "memory")), diskGiB: Int(xpc_dictionary_get_int64(m, "disk")),
+                lifetime: .seconds(xpc_dictionary_get_int64(m, "lifetime")))
+            guard request.cpus > 0, request.memoryGiB > 0, request.diskGiB > 0, request.lifetime > .zero else {
+                throw CatflapError("bad boot")
+            }
+            core.deadlines.start(id, lifetime: request.lifetime)
+            let booted = try await core.boot(id, request, network: handles.0, console: handles.1)
+            xpc_dictionary_set_bool(reply, "fresh", booted == .fresh)
+        case "ping":
+            // Not through the actor: a long boot there must not look like a lost host.
+            break
+        case "wait":
+            guard let id else { throw CatflapError("no id") }
+            xpc_dictionary_set_bool(reply, "stopped", try await core.wait(id))
+        case "finish":
+            guard let id else { throw CatflapError("no id") }
+            // Before the actor: the dead-man must see it even if the actor is stuck.
+            core.deadlines.stopping(id)
+            try await core.finish(id, keepBase: xpc_dictionary_get_bool(m, "keep"))
+        case "leftovers":
+            xpc_dictionary_set_string(reply, "names", await core.leftovers().joined(separator: "\n"))
+        case "probe":
+            for p in await core.probe() { xpc_dictionary_set_string(reply, p.target, p.result) }
+        default:
+            throw CatflapError("unknown command")
+        }
+    }
+
+}

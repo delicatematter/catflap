@@ -1,3 +1,3 @@
-import CatflapCore
+import CatflapHost
 
 HostService.main()

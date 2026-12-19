@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 import os
 
@@ -520,52 +521,6 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
         publish.yield(state)
         releaseSlot()
-    }
-}
-
-/// Runs `body` in its own task and returns its result, or throws
-/// CancellationError as soon as the caller is cancelled. The task is then
-/// cancelled and abandoned, so a body that ignores cancellation holds nothing.
-func untrusted<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
-    let result = OneShot<T>()
-    let task = Task.detached {
-        do { result.set(.success(try await body())) } catch { result.set(.failure(error)) }
-    }
-    return try await withTaskCancellationHandler {
-        try await result.value()
-    } onCancel: {
-        task.cancel()
-        result.set(.failure(CancellationError()))
-    }
-}
-
-/// A result set once; later sets are ignored.
-final class OneShot<T: Sendable>: Sendable {
-    private struct State {
-        var result: Result<T, Error>?
-        var waiter: CheckedContinuation<T, Error>?
-    }
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    func set(_ r: Result<T, Error>) {
-        let waiter = state.withLock { s -> CheckedContinuation<T, Error>? in
-            guard s.result == nil else { return nil }
-            s.result = r
-            defer { s.waiter = nil }
-            return s.waiter
-        }
-        waiter?.resume(with: r)
-    }
-
-    func value() async throws -> T {
-        try await withCheckedThrowingContinuation { c in
-            let ready = state.withLock { s -> Result<T, Error>? in
-                if s.result == nil { s.waiter = c }
-                return s.result
-            }
-            if let ready { c.resume(with: ready) }
-        }
     }
 }
 

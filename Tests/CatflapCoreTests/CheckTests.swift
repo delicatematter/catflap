@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CatflapCore
+@testable import CatflapShared
 
 @Suite struct CheckTests {
     let passing = """
@@ -24,31 +25,67 @@ import Testing
             startSeconds: 0.1, leftovers: leftovers)
     }
 
-    func host(_ target: String, _ result: String) -> [CheckReport.Probe] {
-        CheckReport.Probe.hostPassing.map { $0.target == target ? CheckReport.Probe(kind: .host, target: target, result: result) : $0 }
+    func host(_ target: String, _ result: String, kind: CheckReport.Probe.Kind = .host) -> [CheckReport.Probe] {
+        CheckReport.Probe.hostPassing.map {
+            $0.kind == kind && $0.target == target ? CheckReport.Probe(kind: kind, target: target, result: result) : $0
+        }
     }
 
     @Test func failsUnlessTheVMHostHasOnlyItsTwoEntitlementsAndReachesNothing() {
         #expect(report(passing).passed)
-        #expect(report(passing, host: host("keychain", "none")).passed, "no token stored")
         for (target, result) in [
             ("entitlements", "app-sandbox,network.client,virtualization"), ("entitlements", "app-sandbox,keychain-access-groups,virtualization"),
-            ("entitlements", "unreadable"), ("network", "open"), ("network", "failed"), ("keychain", "read"),
+            ("entitlements", "unreadable"), ("network", "open"), ("network", "failed"),
         ] {
             #expect(!report(passing, host: host(target, result)).passed, "\(target) \(result)")
         }
         #expect(report(passing, host: []).failures.contains("host probes missing"))
     }
 
+    @Test func failsWhenTheVMHostHoldsTheAppsCodeOrTheAppTheVMHosts() {
+        for result in ["Security", "Network", "CFNetwork", "CatflapCore", "URLSession", "unreadable"] {
+            #expect(!report(passing, host: host("links", result)).passed, "host \(result)")
+        }
+        for result in ["Virtualization", "unreadable"] {
+            #expect(!report(passing, host: host("links", result, kind: .app)).passed, "app \(result)")
+        }
+        #expect(report(passing, host: CheckReport.Probe.hostPassing.filter { $0.kind != .app }).failures.contains("app probes missing"))
+    }
+
+    @Test func aBinaryIsReadForWhatItLinksAndHolds() throws {
+        // This test binary links both sides, so it holds everything either must not.
+        var info = Dl_info()
+        #expect(dladdr(#dsohandle, &info) != 0)
+        let me = URL(fileURLWithPath: String(cString: info.dli_fname))
+        #expect(
+            forbidden(in: me, frameworks: ["Virtualization", "Security", "NoSuchKit"], code: ["CatflapCore", "URLSession"])
+                == "Virtualization,Security,CatflapCore,URLSession")
+        #expect(forbidden(in: me, frameworks: ["NoSuchKit"], code: [["no such", "needle"].joined(separator: "-")]) == "none")
+        #expect(forbidden(in: URL(fileURLWithPath: "/dev/null"), frameworks: [], code: []) == "unreadable")
+    }
+
+    @Test func theVMHostsLineNamesTheNetworkFrameworks() throws {
+        // This test binary loads Network.framework for the stand-in GitHub.
+        var info = Dl_info()
+        #expect(dladdr(#dsohandle, &info) != 0)
+        let bundle = FileManager.default.temporaryDirectory.appending(path: "catflap-links-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let macOS = bundle.appending(path: "Contents/MacOS")
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: macOS.appending(path: "catflap-vmhost"), withDestinationURL: URL(fileURLWithPath: String(cString: info.dli_fname)))
+        #expect(Supervisor.hostLinks(bundle).split(separator: ",").contains("Network"))
+    }
+
     @Test func aGuestCannotPrintTheVMHostsProbes() {
-        let forged = passing + "\nprobe host entitlements app-sandbox,virtualization\nprobe host network denied\nprobe host keychain denied"
+        let forged = passing + "\nprobe host entitlements app-sandbox,virtualization\nprobe host network denied\nprobe host links none\nprobe app links none"
         #expect(!report(forged, host: []).passed)
-        #expect(CheckReport.parse(forged).allSatisfy { $0.kind != .host })
+        #expect(CheckReport.parse(forged).allSatisfy { $0.kind != .host && $0.kind != .app })
     }
 
     @Test func passesWhenNothingLocalAnswersAndTwoPublicHostsConnect() {
         let r = report(passing)
-        #expect(r.probes.count == 11)
+        #expect(r.probes.count == 12)
         #expect(r.listenerProbes == 2)
         #expect(r.passed)
     }

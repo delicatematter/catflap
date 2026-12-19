@@ -10,10 +10,14 @@ let package = Package(
         .executable(name: "catflap-vmhost", targets: ["catflap-vmhost"]),
     ],
     targets: [
-        .target(name: "CatflapCore"),
+        // What crosses between the app and the VM host. The two sides never
+        // depend on each other: `catflap check` reads each binary for that.
+        .target(name: "CatflapShared"),
+        .target(name: "CatflapCore", dependencies: ["CatflapShared"]),
+        .target(name: "CatflapHost", dependencies: ["CatflapShared"]),
         .target(name: "CatflapMenu", dependencies: ["CatflapCore"]),
         .executableTarget(name: "catflap", dependencies: ["CatflapCore", "CatflapMenu"]),
-        .executableTarget(name: "catflap-vmhost", dependencies: ["CatflapCore"]),
-        .testTarget(name: "CatflapCoreTests", dependencies: ["CatflapCore"]),
+        .executableTarget(name: "catflap-vmhost", dependencies: ["CatflapHost"]),
+        .testTarget(name: "CatflapCoreTests", dependencies: ["CatflapShared", "CatflapCore", "CatflapHost"]),
     ]
 )

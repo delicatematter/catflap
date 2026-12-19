@@ -1,3 +1,4 @@
+import CatflapShared
 import Foundation
 
 /// What one VM boots with. There is deliberately no field for a shared
