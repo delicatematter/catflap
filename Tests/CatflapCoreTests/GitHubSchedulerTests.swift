@@ -366,6 +366,21 @@ extension VMSuites {
             g.github.stop()
         }
 
+        @Test func stoppingServeClosesTheSessionEvenRightAfterAFailedRenewal() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.clock.advance(by: GitHubScheduler<ManualClock>.renewGap)
+            // The next admin call gets a 401, and the renewal it sets off fails.
+            g.github.revokeAdminTokens()
+            g.github.failedRegistrations = 1
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.lines.contains { $0.contains("get a registration token") } }
+            #expect(g.github.isSessionOpen)
+            await g.served.shutDown()
+            #expect(!g.github.isSessionOpen)
+            g.github.stop()
+        }
+
         @Test func aScaleSetIsCreatedOnceUnderItsNameAsTheLabel() async throws {
             let g = try GitHubServed(name: "catflap-mac")
             try await g.waitForPolls()

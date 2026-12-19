@@ -151,6 +151,14 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     func ending(_ id: String) -> Ending? { ended.first { $0.0 == Offer.ID(id) }?.1 }
 }
 
+extension CheckReport.Probe {
+    static let hostPassing = [
+        Self(kind: .host, target: "entitlements", result: "app-sandbox,virtualization"),
+        Self(kind: .host, target: "network", result: "denied"),
+        Self(kind: .host, target: "keychain", result: "denied"),
+    ]
+}
+
 extension CheckReport {
     static func fake(passing: Bool) -> CheckReport {
         let text = """
@@ -162,7 +170,8 @@ extension CheckReport {
             probe guest config:write \(passing ? "refused" : "accepted")
             """
         return CheckReport(
-            probes: parse(text), expectedListenerProbes: 1, outcome: .exited(0), startSeconds: 0.1, leftovers: [])
+            probes: Probe.hostPassing + parse(text), expectedListenerProbes: 1, outcome: .exited(0), startSeconds: 0.1,
+            leftovers: [])
     }
 }
 
@@ -186,10 +195,11 @@ struct Served {
     init(
         maxVMs: Int = 2, engine: FakeEngine = FakeEngine(hang: true), setup: SetupScript? = nil,
         schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true), clock: ManualClock = ManualClock(),
-        output: VMOutput? = nil
+        output: VMOutput? = nil, fixture: Fixture? = nil, supervisor: Supervisor? = nil
     ) throws {
         self.clock = clock
-        fixture = try Fixture()
+        let fixture = try fixture ?? Fixture()
+        self.fixture = fixture
         self.engine = engine
         let fake = FakeScheduler()
         scheduler = fake
@@ -198,7 +208,7 @@ struct Served {
             cpus: 3, memoryGiB: 5, diskGiB: 7, maxVMs: maxVMs)
         let logged = logged, clock = clock
         dispatcher = Dispatcher(
-            supervisor: fixture.supervisor(engine), settings: settings, setup: setup, schedulers: schedulers ?? [fake],
+            supervisor: supervisor ?? fixture.supervisor(engine), settings: settings, setup: setup, schedulers: schedulers ?? [fake],
             clock: clock, check: { check }, log: { logged.add($0) },
             output: { id, data in _ = output?.feed(id, data) }, ended: { output?.end($0) })
         let d = dispatcher
@@ -376,7 +386,7 @@ extension VMSuites {
             #expect(s.scheduler.ending("2") == .stopped)
             #expect(s.engine.machines.allSatisfy { $0.stopCalls >= 1 })
             #expect(s.fixture.ourFiles().isEmpty)
-            #expect(s.fixture.supervisor(s.engine).leftovers().isEmpty)
+            #expect(try await s.fixture.supervisor(s.engine).leftovers().isEmpty)
             s.fixture.remove()
         }
 

@@ -16,16 +16,39 @@ import Testing
         """
 
     func report(
-        _ text: String, listeners: Int = 2, outcome: Outcome = .exited(0), leftovers: [String] = []
+        _ text: String, listeners: Int = 2, outcome: Outcome = .exited(0), leftovers: [String] = [],
+        host: [CheckReport.Probe] = CheckReport.Probe.hostPassing
     ) -> CheckReport {
         CheckReport(
-            probes: CheckReport.parse(text), expectedListenerProbes: listeners, outcome: outcome, startSeconds: 0.1,
-            leftovers: leftovers)
+            probes: host + CheckReport.parse(text), expectedListenerProbes: listeners, outcome: outcome,
+            startSeconds: 0.1, leftovers: leftovers)
+    }
+
+    func host(_ target: String, _ result: String) -> [CheckReport.Probe] {
+        CheckReport.Probe.hostPassing.map { $0.target == target ? CheckReport.Probe(kind: .host, target: target, result: result) : $0 }
+    }
+
+    @Test func failsUnlessTheVMHostHasOnlyItsTwoEntitlementsAndReachesNothing() {
+        #expect(report(passing).passed)
+        #expect(report(passing, host: host("keychain", "none")).passed, "no token stored")
+        for (target, result) in [
+            ("entitlements", "app-sandbox,network.client,virtualization"), ("entitlements", "app-sandbox,keychain-access-groups,virtualization"),
+            ("entitlements", "unreadable"), ("network", "open"), ("network", "failed"), ("keychain", "read"),
+        ] {
+            #expect(!report(passing, host: host(target, result)).passed, "\(target) \(result)")
+        }
+        #expect(report(passing, host: []).failures.contains("host probes missing"))
+    }
+
+    @Test func aGuestCannotPrintTheVMHostsProbes() {
+        let forged = passing + "\nprobe host entitlements app-sandbox,virtualization\nprobe host network denied\nprobe host keychain denied"
+        #expect(!report(forged, host: []).passed)
+        #expect(CheckReport.parse(forged).allSatisfy { $0.kind != .host })
     }
 
     @Test func passesWhenNothingLocalAnswersAndTwoPublicHostsConnect() {
         let r = report(passing)
-        #expect(r.probes.count == 8)
+        #expect(r.probes.count == 11)
         #expect(r.listenerProbes == 2)
         #expect(r.passed)
     }
@@ -75,7 +98,7 @@ import Testing
     }
 
     @Test func ignoresLinesThatAreNotProbes() {
-        #expect(report("probe local x\nprobe other a b\nhello").probes.isEmpty)
+        #expect(report("probe local x\nprobe other a b\nhello", host: []).probes.isEmpty)
     }
 
     @Test func aGuestProbeThatIsNotOneOfOursDoesNotCountAsOne() {

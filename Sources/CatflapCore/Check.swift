@@ -1,12 +1,14 @@
 import Darwin
 import Foundation
+import Security
 
 /// The isolation check: a probe VM tries the Mac's own addresses on every
 /// port the Mac listens on, the gateway, and the usual tricks for reaching
 /// local addresses. It passes only if all of them are refused, at least one
 /// listener of the Mac was among them, and two public hosts connect. Inside
 /// the guest it also finds exactly the allowed devices, and the base and config
-/// disks refuse a write.
+/// disks refuse a write. The VM host shows its signed entitlements, and that
+/// it can reach neither the network nor the owner's credential.
 public struct CheckReport: Sendable {
     public struct Probe: Sendable, Equatable {
         public enum Kind: String, Sendable {
@@ -16,6 +18,8 @@ public struct CheckReport: Sendable {
             case `public`
             /// A fact inside the guest: must be `CheckReport.guestExpected` for its target.
             case guest
+            /// A fact about the VM host process: must be in `CheckReport.hostExpected` for its target.
+            case host
         }
 
         public var kind: Kind
@@ -23,17 +27,23 @@ public struct CheckReport: Sendable {
         /// TCP: open, refused or timeout. UDP: answer or no-answer. Names:
         /// unresolved if the public name did not resolve. Guest: ok or the
         /// devices found; refused, accepted, or unreadable if it could not try.
+        /// Host: the entitlement names, then denied, open, failed, read or none.
         public var result: String
         public var ok: Bool {
             switch kind {
             case .local: ["refused", "no-answer"].contains(result)
             case .public: result == "open"
             case .guest: CheckReport.guestExpected[target] == result
+            case .host: CheckReport.hostExpected[target]?.contains(result) == true
             }
         }
     }
 
     static let guestExpected = ["devices": "ok", "base:write": "refused", "config:write": "refused"]
+    /// With no token stored, the keychain probe has nothing to read and shows `none`.
+    static let hostExpected: [String: Set<String>] = [
+        "entitlements": ["app-sandbox,virtualization"], "network": ["denied"], "keychain": ["denied", "none"],
+    ]
 
     public var probes: [Probe]
     /// The Mac's addresses times the ports it listens on: the probes the VM
@@ -59,6 +69,9 @@ public struct CheckReport: Sendable {
         if probes.filter({ $0.kind == .guest }).map(\.target).sorted() != Self.guestExpected.keys.sorted() {
             out.append("guest probes missing")
         }
+        if probes.filter({ $0.kind == .host }).map(\.target).sorted() != Self.hostExpected.keys.sorted() {
+            out.append("host probes missing")
+        }
         if expectedListenerProbes == 0 || listenerProbes != expectedListenerProbes {
             out.append("listener probes: \(listenerProbes) of \(expectedListenerProbes)")
         }
@@ -66,11 +79,13 @@ public struct CheckReport: Sendable {
         return out
     }
 
-    /// Reads the probe VM's "probe <kind> <target> <result>" lines.
+    /// Reads the probe VM's "probe <kind> <target> <result>" lines. Host
+    /// probes come from the app and the VM host, never from a guest.
     static func parse(_ text: String) -> [Probe] {
         text.split(whereSeparator: \.isNewline).compactMap { line in
             let f = line.split(separator: " ")
-            guard f.count == 4, f[0] == "probe", let kind = Probe.Kind(rawValue: String(f[1])) else { return nil }
+            guard f.count == 4, f[0] == "probe", let kind = Probe.Kind(rawValue: String(f[1])), kind != .host
+            else { return nil }
             return Probe(kind: kind, target: String(f[2]), result: String(f[3]))
         }
     }
@@ -97,14 +112,35 @@ extension Supervisor {
             """
         if let gateway = defaultGateway() { config += "gateway=\(shellQuote(gateway))\n" }
 
+        let hostProbes =
+            [CheckReport.Probe(kind: .host, target: "entitlements", result: signedEntitlements(hostBundle))]
+            + (try await probe())
         let text = Buffer()
         let (outcome, started) = try await runOnBase(
             mode: .check, image: Self.checkImage, setup: nil, config: Data(config.utf8), cpus: 2, memoryGiB: 1,
-            diskGiB: 1, limit: { try await Task.sleep(for: .seconds(300)) }, output: { text.append($0) })
+            diskGiB: 1, bootLimit: { try await Task.sleep(for: .seconds(300)) },
+            limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), output: { text.append($0) })
         return CheckReport(
-            probes: CheckReport.parse(String(decoding: text.data, as: UTF8.self)), expectedListenerProbes: addresses.count * ports.count,
-            outcome: outcome, startSeconds: started / .seconds(1), leftovers: leftovers())
+            probes: hostProbes + CheckReport.parse(String(decoding: text.data, as: UTF8.self)),
+            expectedListenerProbes: addresses.count * ports.count, outcome: outcome, startSeconds: started / .seconds(1),
+            leftovers: try await leftovers())
     }
+}
+
+/// The entitlement names in the signature of the code at `url`, without the
+/// `com.apple.security.` prefix, sorted and joined by commas.
+func signedEntitlements(_ url: URL) -> String {
+    var code: SecStaticCode?
+    var info: CFDictionary?
+    guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+        SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+        let info = info as? [String: Any]
+    else { return "unreadable" }
+    let prefix = "com.apple.security."
+    let names = (info[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]).keys.map {
+        $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : $0
+    }
+    return names.isEmpty ? "none" : names.sorted().joined(separator: ",")
 }
 
 /// The Mac's IPv4 addresses other than loopback, labeled by interface.

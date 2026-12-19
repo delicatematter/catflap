@@ -36,6 +36,8 @@ final class FakeEngine: Engine, @unchecked Sendable {
     let prepDelay: Duration
     /// How many prep VMs fail before one succeeds.
     let prepFailures: Int
+    /// A stop that never ends the VM: it returns only after 30 s.
+    let stopHangs: Bool
     /// What this engine's prep VMs write, so two engines' bases differ.
     let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
@@ -47,8 +49,9 @@ final class FakeEngine: Engine, @unchecked Sendable {
 
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
-        prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0
+        prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false
     ) {
+        self.stopHangs = stopHangs
         self.prepFailures = prepFailures
         self.console = console
         self.hang = hang
@@ -64,7 +67,7 @@ final class FakeEngine: Engine, @unchecked Sendable {
         let handles = try spec.disks.map {
             $0.readOnly ? try FileHandle(forReadingFrom: $0.url) : try FileHandle(forUpdating: $0.url)
         }
-        let machine = FakeMachine()
+        let machine = FakeMachine(stopHangs: stopHangs)
         var boot = Boot(spec: spec, mode: mode, handles: handles, configAtStart: Data())
         boot.configAtStart = boot.contents(handles.count - 1)
         let number = lock.withLock {
@@ -96,9 +99,12 @@ final class FakeMachine: Machine, @unchecked Sendable {
     private let lock = NSLock()
     private var _stopCalls = 0
     var stopCalls: Int { lock.withLock { _stopCalls } }
+    let stopHangs: Bool
+    init(stopHangs: Bool = false) { self.stopHangs = stopHangs }
     func wait() async { await stopped.wait() }
     func stop() async {
         lock.withLock { _stopCalls += 1 }
+        if stopHangs { try? await Task.sleep(for: .seconds(30)) }
         stopped.open()
     }
 }
@@ -146,10 +152,25 @@ struct Fixture {
         guard cc.terminationStatus == 0 else { throw CatflapError("cc failed") }
     }
 
-    func supervisor(_ engine: any Engine) -> Supervisor {
-        Supervisor(
+    /// A supervisor whose VM host runs `engine` behind an XPC listener in this
+    /// process, so every test crosses the messages and descriptors the app does.
+    func supervisor(
+        _ engine: any Engine, grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) -> Supervisor {
+        supervisor(XPCHost(host(engine)), grace: grace)
+    }
+
+    func supervisor(
+        _ host: XPCHost, grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) -> Supervisor {
+        Supervisor(host: host.connection(), relay: relay, hostBundle: root, grace: grace)
+    }
+
+    func host(_ engine: any Engine) -> VMHostCore {
+        VMHostCore(
             engine: engine, kernel: URL(fileURLWithPath: "/kernel"), initrd: URL(fileURLWithPath: "/initrd"),
-            relay: relay, stateDirectory: state, bases: BaseStore(directory: bases))
+            stateDirectory: state, bases: BaseStore(directory: bases),
+            ownProbes: { [CheckReport.Probe(kind: .host, target: "network", result: "denied")] })
     }
 
     func baseFiles() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: bases.path)) ?? []).sorted() }
@@ -365,7 +386,7 @@ extension VMSuites {
             #expect(engine.modes == ["prep", "run", "prep", "run"])
 
             try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: base.path)
-            s.sweep()
+            f.host(engine).sweep()
             #expect(f.baseFiles().isEmpty)
         }
 
@@ -387,7 +408,7 @@ extension VMSuites {
             let s = f.supervisor(FakeEngine(console: "catflap-exit 0\n"))
             _ = try await s.run(job()) { _ in }
             #expect(f.ourFiles().isEmpty)
-            #expect(s.leftovers().isEmpty)
+            #expect(try await s.leftovers().isEmpty)
         }
 
         @Test func theTimeLimitDestroysTheVM() async throws {
@@ -401,7 +422,7 @@ extension VMSuites {
             #expect(outcome == .timedOut)
             #expect(engine.machines.last?.stopCalls ?? 0 >= 1)
             #expect(f.ourFiles().isEmpty)
-            #expect(s.leftovers().isEmpty)
+            #expect(try await s.leftovers().isEmpty)
         }
 
         @Test func cancellingARunStopsTheVMAndLeavesNothing() async throws {
@@ -416,7 +437,7 @@ extension VMSuites {
             await #expect(throws: CancellationError.self) { try await run.value }
             #expect(engine.machines.last?.stopCalls ?? 0 >= 1)
             #expect(f.ourFiles().isEmpty)
-            #expect(s.leftovers().isEmpty)
+            #expect(try await s.leftovers().isEmpty)
         }
 
         @Test func aVMThatStopsWithoutAnExitLineHasNoExitCode() async throws {
@@ -432,7 +453,7 @@ extension VMSuites {
             let s = f.supervisor(FakeEngine(fail: true))
             await #expect(throws: CatflapError.self) { try await s.run(job()) { _ in } }
             #expect(f.ourFiles().isEmpty)
-            #expect(s.leftovers().isEmpty)
+            #expect(try await s.leftovers().isEmpty)
         }
 
         @Test func aStartRemovesWhatACrashLeftButNotALiveRun() async throws {
@@ -456,6 +477,7 @@ extension VMSuites {
             try await waitFor { relayProcesses().contains { $0.parent == 1 } }
 
             f.supervisor(FakeEngine()).sweep()
+            f.host(FakeEngine()).sweep()
 
             #expect(f.ourFiles() == ["catflap-live"])
             try await waitFor { !relayProcesses().contains { $0.parent == 1 } }

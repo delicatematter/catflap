@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public struct Job: Sendable {
     public var image: String
@@ -78,55 +79,95 @@ func validateImage(_ image: String) throws {
     else { throw CatflapError("bad image reference") }
 }
 
-/// Runs VMs: a fresh run folder, scratch and config disk, one relay, one VM,
-/// and nothing a job wrote left afterwards on any path out.
-public struct Supervisor: Sendable {
-    public var engine: any Engine
-    public var kernel: URL
-    public var initrd: URL
-    public var relay: URL
-    /// Holds a `catflap-` folder per running VM, and nothing else of ours.
-    public var stateDirectory: URL
-    public var bases: BaseStore
+extension CatflapError {
+    /// The VM host did not answer in time. The app cannot kill it, so
+    /// Catflap stops, and the system ends the host with it.
+    static let hostLost = CatflapError("the VM host stopped answering")
+    /// A boot outlasted its bound and the host answered the cancel.
+    static let notStarted = CatflapError("the VM did not start in time")
+}
 
-    public init(engine: any Engine, kernel: URL, initrd: URL, relay: URL, stateDirectory: URL, bases: BaseStore) {
-        self.engine = engine
-        self.kernel = kernel
-        self.initrd = initrd
+/// Set once the VM host has not answered in time. Then every ask fails at
+/// once, since a host that hangs may hang the next ask too.
+final class HostLoss: Sendable {
+    private let lost = OSAllocatedUnfairLock(initialState: false)
+    private let latch = Latch()
+
+    var isLost: Bool { lost.withLock { $0 } }
+
+    func lose(_ host: any VMHost) {
+        guard lost.withLock({ was in defer { was = true }; return !was }) else { return }
+        host.abandon()
+        latch.open()
+    }
+
+    /// Returns once the host is lost. Cancelling ends the wait.
+    func wait() async throws {
+        let latch = latch
+        try await untrusted { await latch.wait() }
+    }
+}
+
+/// Runs VMs in the VM host, each with one relay and a console here, on this
+/// process's clock, and nothing a job wrote left afterwards on any path out.
+public struct Supervisor: Sendable {
+    var host: any VMHost
+    var relay: URL
+    /// The VM host's signed bundle, whose entitlements the check reads.
+    var hostBundle: URL
+    /// Sleeps for how long the VM host has to answer an ask, or a cancel. A
+    /// host that does not is lost.
+    var grace: @Sendable (Duration) async throws -> Void
+    let loss = HostLoss()
+
+    /// Added to a VM's own bounds for the VM host's deadline, so the app's
+    /// clock always acts first.
+    static let hostMargin: Duration = .seconds(60)
+    static let answerBound: Duration = .seconds(10)
+    /// Keeping a base prunes old ones; removing a fragmented 16 GiB base took 2.6 s.
+    static let keepBaseBound: Duration = .seconds(60)
+
+    init(host: any VMHost, relay: URL, hostBundle: URL, grace: @escaping @Sendable (Duration) async throws -> Void) {
+        self.host = host
         self.relay = relay
-        self.stateDirectory = stateDirectory
-        self.bases = bases
+        self.hostBundle = hostBundle
+        self.grace = grace
     }
 
     /// The setup scripts inside the signed app.
     public static var bundledSetupScripts: URL { Bundle.main.bundleURL.appending(path: "Contents/Resources/setup") }
 
-    /// The supervisor for the signed app: assets from the bundle, run folders
-    /// in the sandbox's temporary folder, base disks in its Application Support.
+    /// The supervisor for the signed app, with the VM host's XPC service in its bundle.
     public static func bundled() -> Supervisor {
-        let macOS = Bundle.main.bundleURL.appending(path: "Contents/MacOS")
-        let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+        let contents = Bundle.main.bundleURL.appending(path: "Contents")
         return Supervisor(
-            engine: VZEngine(),
-            kernel: resources.appending(path: "kernel"),
-            initrd: resources.appending(path: "initrd"),
-            relay: macOS.appending(path: Relay.processName),
-            stateDirectory: FileManager.default.temporaryDirectory,
-            bases: BaseStore(directory: (support.first ?? FileManager.default.temporaryDirectory).appending(path: "bases")))
+            host: HostConnection(service: VMHostCore.serviceName),
+            relay: contents.appending(path: "MacOS/\(Relay.processName)"),
+            hostBundle: contents.appending(path: "XPCServices/\(VMHostCore.serviceName).xpc"),
+            // Not counting time asleep: a wait is always out during a job, and a
+            // grace that ran through the Mac's sleep would be over at wake.
+            grace: { try await SuspendingClock().sleep(for: $0) })
     }
 
     /// Runs `job` in a fresh VM over the image's base disk, building that first
-    /// if needed. Console output streams to `output` as it arrives and is not kept.
+    /// if needed. The boot gets `job.timeout`, and so does the run. Console
+    /// output streams to `output` as it arrives and is not kept.
     public func run(_ job: Job, output: @escaping @Sendable (Data) -> Void) async throws -> Outcome {
-        try await run(job, limit: { try await Task.sleep(for: job.timeout) }, output: output)
+        let timeout = job.timeout
+        return try await run(
+            job, bootLimit: { try await Task.sleep(for: timeout) }, limit: { try await Task.sleep(for: timeout) },
+            lifetime: timeout * 2, output: output)
     }
 
-    /// As `run`, with the VM stopped when `limit` returns. `limit` starts once
-    /// the VM is running, and is cancelled when the VM stops first. `started`
-    /// is called then too.
+    /// As `run`. A boot ask is cancelled when `bootLimit` returns, which it
+    /// starts at that ask; the VM is stopped when `limit` returns, which
+    /// starts once the VM runs and is cancelled when it stops first. `started`
+    /// is called then too, and `prepared` when a stale base was rebuilt before
+    /// the boot. `lifetime` is the most the two may add up to.
     func run(
-        _ job: Job, limit: @escaping @Sendable () async throws -> Void, started: @escaping @Sendable () -> Void = {},
+        _ job: Job, bootLimit: @escaping @Sendable () async throws -> Void,
+        limit: @escaping @Sendable () async throws -> Void, lifetime: Duration,
+        prepared: @escaping @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> Outcome {
         guard !job.command.isEmpty else { throw CatflapError("no command") }
@@ -138,67 +179,52 @@ public struct Supervisor: Sendable {
         script += "exec \(job.command.map(shellQuote).joined(separator: " "))\n"
         return try await runOnBase(
             mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
-            memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, limit: limit, started: started, output: output
+            memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, bootLimit: bootLimit, limit: limit, lifetime: lifetime,
+            prepared: prepared, started: started, output: output
         ).0
     }
 
-    /// Boots a job or check VM: base read-only, a fresh scratch disk, the config disk read-only.
+    /// Boots a job or check VM over the image's base, building the base first if
+    /// the host has none fresh. The build has its own bounds.
     func runOnBase(
         mode: GuestMode, image: String, setup: SetupScript?, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int,
-        limit: @escaping @Sendable () async throws -> Void, started: @escaping @Sendable () -> Void = {},
+        bootLimit: @escaping @Sendable () async throws -> Void, limit: @escaping @Sendable () async throws -> Void,
+        lifetime: Duration, prepared: @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
         try validateImage(image)
-        let lock = try await bases.lock()
-        // Held until the VM has the base open, so no build replaces it in between.
-        defer { lock.release() }
-        let base = try await ensureBase(image, setup: setup)
-
-        let folder = try RunFolder(in: stateDirectory)
-        defer { folder.remove() }
-        let scratch = try folder.makeDisk(name: "scratch.img", gib: diskGiB)
-        let configDisk = try folder.makeConfig(config)
-        return try await boot(
-            mode: mode,
-            disks: [
-                Disk(url: base, readOnly: true), Disk(url: scratch, readOnly: false),
-                Disk(url: configDisk.url, readOnly: true),
-            ],
-            scratch: [scratch], config: configDisk, cpus: cpus, memoryGiB: memoryGiB, limit: limit,
-            output: output,
-            started: {
-                lock.release()
-                started()
-            })
+        let request = VMRequest(
+            mode: mode, image: image, setup: setup?.content, config: config, cpus: cpus, memoryGiB: memoryGiB,
+            diskGiB: diskGiB, lifetime: lifetime + Self.hostMargin)
+        let attempt = {
+            guard
+                let ran = try await runVM(request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+            else { throw CatflapError("the VM host started no VM") }
+            return ran
+        }
+        do {
+            return try await attempt()
+        } catch is NoBase {
+            try await prepare(image, setup: setup)
+            prepared()
+            return try await attempt()
+        }
     }
 
-    /// Builds the base for `image` now if it is missing or stale.
+    /// Builds the base for `image` now if it is missing or stale. The host
+    /// holds the store's lock for the whole prep, so two runs never build one base.
     func prepare(_ image: String, setup: SetupScript?) async throws {
         try validateImage(image)
-        let lock = try await bases.lock()
-        defer { lock.release() }
-        _ = try await ensureBase(image, setup: setup)
-    }
-
-    /// The base disk for `image`, built by a prep VM if it is missing or stale.
-    /// The caller holds the store's lock.
-    private func ensureBase(_ image: String, setup: SetupScript?) async throws -> URL {
-        let base = bases.url(for: image, setup: setup?.content)
-        if bases.isFresh(base) { return base }
-
-        let folder = try RunFolder(in: stateDirectory)
-        defer { folder.remove() }
-        // Written in the run folder and moved into the store only on success, so a
-        // half-written base is never used, and a crash leaves it to the sweep.
-        let disk = try folder.makeDisk(name: "base.img", gib: BaseStore.diskGiB)
         var prep = "image=\(shellQuote(image))\n"
         if let setup { prep += "setup_script=\(shellQuote(setup.content))\n" }
-        let config = try folder.makeConfig(Data(prep.utf8))
         let log = Buffer(limit: 64 * 1024)
-        let (outcome, _) = try await boot(
-            mode: .prep, disks: [Disk(url: disk, readOnly: false), Disk(url: config.url, readOnly: true)],
-            scratch: [], config: config, cpus: 2, memoryGiB: 2, limit: { try await Task.sleep(for: BaseStore.prepTimeout) },
-            output: { log.append($0) })
+        let request = VMRequest(
+            mode: .prep, image: image, setup: setup?.content, config: Data(prep.utf8), cpus: 2, memoryGiB: 2,
+            diskGiB: BaseStore.diskGiB, lifetime: BaseStore.prepTimeout * 2 + Self.hostMargin)
+        let bound: @Sendable () async throws -> Void = { try await Task.sleep(for: BaseStore.prepTimeout) }
+        guard
+            let (outcome, _) = try await runVM(request, bootLimit: bound, limit: bound, output: { log.append($0) })
+        else { return }
         // The prep VM's word only: a base is trusted no more than its image.
         guard outcome == .exited(0) else {
             // Filtered: the image shapes this output, and it may reach a terminal.
@@ -206,87 +232,164 @@ public struct Supervisor: Sendable {
             let text = String(decoding: filter.filter(log.data), as: UTF8.self)
             throw CatflapError("preparing \(image) failed: \(outcome)\n\(text)")
         }
-        guard rename(disk.path, base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
-        bases.pruneLocked()
-        return base
     }
 
-    /// Boots one VM. Once it has its disks open, the `scratch` files and the
-    /// config file are unlinked, and only then is the config written.
-    func boot(
-        mode: GuestMode, disks: [Disk], scratch: [URL], config: ConfigDisk, cpus: Int, memoryGiB: Int,
-        limit: @escaping @Sendable () async throws -> Void, output: @escaping @Sendable (Data) -> Void,
-        started: @Sendable () -> Void = {}
-    ) async throws -> (Outcome, started: Duration) {
+    private enum End { case stopped, timedOut }
+
+    /// Runs one VM to its end. Nil if a prep found its base fresh. A prep VM's
+    /// disk becomes the base only if it exits 0. Once the host is lost, every
+    /// run fails with `hostLost`, a cancelled one too.
+    private func runVM(
+        _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
+        limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void = {},
+        output: @escaping @Sendable (Data) -> Void
+    ) async throws -> (Outcome, started: Duration)? {
+        do {
+            return try await runVMOnHost(request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+        } catch {
+            if loss.isLost { throw CatflapError.hostLost }
+            throw error
+        }
+    }
+
+    private func runVMOnHost(
+        _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
+        limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void,
+        output: @escaping @Sendable (Data) -> Void
+    ) async throws -> (Outcome, started: Duration)? {
         try Task.checkCancellation()
-        let commandLine = "console=hvc0 rdinit=/init quiet loglevel=0 catflap.mode=\(mode.rawValue)"
         let relay = try Relay(executable: relay)
         defer { relay.stop() }
         let console = ConsoleReader(output: output)
         defer { console.stop() }
+        let id = UUID()
+        let host = host
 
         let clock = ContinuousClock()
         let asked = clock.now
-        let machine = try await engine.boot(
-            BootSpec(
-                kernel: kernel, initrd: initrd, commandLine: commandLine, cpus: cpus,
-                memoryBytes: UInt64(memoryGiB) << 30, disks: disks, network: relay.vmEnd, console: console.writeEnd))
-        let startedAfter = clock.now - asked
-        // Virtualization.framework opens disk files during start, so this is the
-        // first moment they can go. A kill -9 before it leaves files of zeros.
-        for url in scratch + [config.url] { unlink(url.path) }
-        do { try config.fill() } catch {
-            await machine.stop()
-            throw error
+        let booted = try await ask(.forward, cut: bootLimit) {
+            try await host.boot(id, request, network: relay.vmEnd, console: console.writeEnd)
         }
+        if booted == .fresh { return nil }
+        let startedAfter = clock.now - asked
         started()
 
-        let timer = Task {
-            do { try await limit() } catch { return false }
-            await machine.stop()
-            return true
-        }
         // Cancelling the run (a signal, a closed output) stops the VM like a timeout.
-        await withTaskCancellationHandler {
-            await machine.wait()
-        } onCancel: {
-            Task { await machine.stop() }
+        let end = await withTaskGroup(of: Result<End, Error>.self) { group in
+            group.addTask {
+                do {
+                    // Each wait is answered within the slice, so a hung host shows within the grace.
+                    while try await !ask(.giveUp, { try await host.wait(id) }) {}
+                    return .success(.stopped)
+                } catch { return .failure(error) }
+            }
+            group.addTask {
+                do {
+                    try await limit()
+                    return .success(.timedOut)
+                } catch { return .failure(error) }
+            }
+            let first = await group.next() ?? .failure(CancellationError())
+            group.cancelAll()
+            return first
         }
-        timer.cancel()
-        let timedOut = await timer.value
-        await machine.stop()
-        let code = console.stop()
-        try Task.checkCancellation()
-        if timedOut { return (.timedOut, startedAfter) }
-        return (code.map(Outcome.exited) ?? .noExitCode, startedAfter)
+        switch end {
+        case .success(.stopped):
+            let code = console.stop()
+            let keep = request.mode == .prep && code == 0
+            try await ask(.ignore, bound: keep ? Self.keepBaseBound : Self.answerBound) {
+                try await host.finish(id, keepBase: keep)
+            }
+            try Task.checkCancellation()
+            return (code.map(Outcome.exited) ?? .noExitCode, startedAfter)
+        case .success(.timedOut):
+            try await ask(.ignore) { try await host.finish(id, keepBase: false) }
+            console.stop()
+            try Task.checkCancellation()
+            return (.timedOut, startedAfter)
+        case .failure(let error):
+            // A dead host took its VMs with it; a cancelled run still stops its VM.
+            if !Task.isCancelled { throw error }
+            try await ask(.ignore) { try await host.finish(id, keepBase: false) }
+            throw CancellationError()
+        }
     }
 
-    /// Removes what a crashed run left: run folders no live process holds,
-    /// relays whose parent is gone, and stale base disks. A VM cannot outlive
-    /// its process. Call once when the process starts: a run's folder is not
-    /// locked until it exists, so a sweep in a second process could remove it.
+    /// What an ask does when its caller is cancelled: carry on, so a stop
+    /// still gets through; give up at once; or pass the cancel to the host
+    /// and wait for its answer.
+    private enum OnCancel { case ignore, giveUp, forward }
+
+    /// Asks the VM host. The host gets `grace` to answer: from the start, or
+    /// with `.forward` from the moment the ask is cancelled or `cut` returns.
+    /// A host that does not answer in time is lost. The ask runs in a task of
+    /// its own, so a cancelled caller does not cancel a stop.
+    private func ask<T: Sendable>(
+        _ onCancel: OnCancel, cut: (@Sendable () async throws -> Void)? = nil, bound: Duration = answerBound,
+        _ body: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        if loss.isLost { throw CatflapError.hostLost }
+        let result = OneShot<T>()
+        let call = Task.detached {
+            do { result.set(.success(try await body())) } catch { result.set(.failure(error)) }
+        }
+        let host = host, grace = grace, loss = loss
+        let timers = OSAllocatedUnfairLock<[Task<Void, Never>]>(initialState: [])
+        let startGrace: @Sendable () -> Void = {
+            let t = Task.detached {
+                guard (try? await grace(bound)) != nil, !Task.isCancelled else { return }
+                loss.lose(host)
+                result.set(.failure(CatflapError.hostLost))
+            }
+            timers.withLock { $0.append(t) }
+        }
+        let forward: @Sendable () -> Void = {
+            call.cancel()
+            startGrace()
+        }
+        if onCancel != .forward { startGrace() }
+        let cutPassed = Flag()
+        if let cut {
+            let t = Task.detached {
+                guard (try? await cut()) != nil, !Task.isCancelled else { return }
+                cutPassed.set()
+                forward()
+            }
+            timers.withLock { $0.append(t) }
+        }
+        defer { timers.withLock { $0.forEach { $0.cancel() } } }
+        do {
+            return try await withTaskCancellationHandler {
+                try await result.value()
+            } onCancel: {
+                switch onCancel {
+                case .ignore: break
+                case .giveUp: result.set(.failure(CancellationError()))
+                case .forward: forward()
+                }
+            }
+        } catch is CancellationError where cutPassed.isSet && !Task.isCancelled {
+            throw CatflapError.notStarted
+        }
+    }
+
+    /// Kills relays a crashed run of this app left. Call once when the process starts.
     public func sweep() {
-        for url in unheldFolders() { try? FileManager.default.removeItem(at: url) }
         for p in relayProcesses() where p.parent == 1 { kill(p.pid, SIGKILL) }
-        bases.prune()
     }
 
-    /// What a run of ours would have left behind: run folders no live process
+    /// What a run of ours would have left behind: run folders no live run
     /// holds, and relays that are ours or orphaned. Empty after every run.
-    public func leftovers() -> [String] {
-        unheldFolders().map(\.lastPathComponent)
+    public func leftovers() async throws -> [String] {
+        let host = host
+        return try await ask(.ignore) { try await host.leftovers() }
             + relayProcesses().filter { $0.parent == 1 || $0.parent == getpid() }
             .map { "\(Relay.processName) pid \($0.pid)" }
     }
 
-    private func unheldFolders() -> [URL] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: stateDirectory.path)) ?? []
-        return names.filter { $0.hasPrefix(RunFolder.prefix) }.map { stateDirectory.appending(path: $0) }.filter { url in
-            let fd = open(url.path, O_RDONLY)
-            guard fd >= 0 else { return true }
-            defer { close(fd) }
-            return flock(fd, LOCK_EX | LOCK_NB) == 0
-        }
+    func probe() async throws -> [CheckReport.Probe] {
+        let host = host
+        return try await ask(.ignore) { try await host.probe() }
     }
 }
 

@@ -36,6 +36,22 @@ public struct Keychain: Sendable {
         return s
     }
 
+    /// The VM host's try at reading `account`, with no dialog: `read`, `none`
+    /// if nothing is stored, or `denied`.
+    func probe(account: String) -> String {
+        // A dialog would wait for the owner.
+        SecKeychainSetUserInteractionAllowed(false)
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        switch SecItemCopyMatching(q as CFDictionary, &item) {
+        case errSecSuccess: return "read"
+        case errSecItemNotFound: return "none"
+        default: return "denied"
+        }
+    }
+
     /// False if there was none.
     public func remove(account: String) throws -> Bool {
         let status = SecItemDelete(query(account) as CFDictionary)

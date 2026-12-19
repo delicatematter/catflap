@@ -3,7 +3,7 @@
 **Planned.** Nothing here is built. Today `scripts/build.sh` makes `build/Catflap.app` on the builder's Mac.
 
 ### One Catflap.app on GitHub releases, signed ad hoc
-**Chose:** one `Catflap.app` as a zip on the repo's GitHub releases, signed ad hoc, with the relay inside the bundle.
+**Chose:** one `Catflap.app` as a zip on the repo's GitHub releases, signed ad hoc, with the relay and the VM host's XPC service inside the bundle.
 **Over:** a Developer ID signature and notarization.
 **Because:** no Apple developer account.
 

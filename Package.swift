@@ -7,10 +7,12 @@ let package = Package(
     products: [
         .library(name: "CatflapCore", targets: ["CatflapCore"]),
         .executable(name: "catflap", targets: ["catflap"]),
+        .executable(name: "catflap-vmhost", targets: ["catflap-vmhost"]),
     ],
     targets: [
         .target(name: "CatflapCore"),
         .executableTarget(name: "catflap", dependencies: ["CatflapCore"]),
+        .executableTarget(name: "catflap-vmhost", dependencies: ["CatflapCore"]),
         .testTarget(name: "CatflapCoreTests", dependencies: ["CatflapCore"]),
     ]
 )

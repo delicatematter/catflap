@@ -22,6 +22,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     private var admin: (url: URL, token: String, expires: Date)?
     private var renewedAt: C.Instant?
+    private var renewals = 0
     private var lastPoll: C.Instant?
     /// Reset only by a poll that worked, so a failing session backs off to the most.
     private var sessionBackoff = Backoff(first: .seconds(5), most: .seconds(120))
@@ -236,11 +237,14 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// The only call that sends the owner's token.
     private var mayRenew: Bool { renewedAt.map { $0.duration(to: clock.now) >= Self.renewGap } ?? true }
 
-    private func adminConnection() async throws -> (url: URL, token: String) {
+    /// `pastFloor` lets one renewal through the once-a-minute floor.
+    private func adminConnection(pastFloor: Bool = false) async throws -> (url: URL, token: String) {
+        let mayRenew = mayRenew || pastFloor
         // A token with a wrong expiry must not make every call use the owner's.
         if let a = admin, a.expires.timeIntervalSinceNow > 60 || !mayRenew { return (a.url, a.token) }
         guard mayRenew else { throw GitHubError(step: "get a registration token: tried less than a minute ago", status: nil) }
         renewedAt = clock.now
+        renewals += 1
         let reg = try await http.send(
             "POST", target.api.appending(path: target.registrationTokenPath),
             headers: [
@@ -275,14 +279,18 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         }
     }
 
-    /// A 401 gets a new admin token and one more try.
+    /// A 401 gets a new admin token and one more try. With `pastFloor`, the
+    /// call may use the owner's token once even inside the floor.
     private func service(
         _ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, queueToken: String? = nil,
-        step: String
+        pastFloor: Bool = false, step: String
     ) async throws -> HTTPAnswer {
         var fresh = false
+        var pastFloor = pastFloor
         while true {
-            let conn = try await adminConnection()
+            let before = renewals
+            let conn = try await adminConnection(pastFloor: pastFloor)
+            if renewals != before { pastFloor = false }
             var parts = URLComponents(url: conn.url.appending(path: path), resolvingAgainstBaseURL: false)
             parts?.queryItems = query + [URLQueryItem(name: "api-version", value: Self.apiVersion)]
             guard let url = parts?.url else { throw GitHubError(step: "\(step): bad address", status: nil) }
@@ -290,7 +298,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 method, url,
                 headers: ["Authorization": "Bearer \(queueToken ?? conn.token)", "Content-Type": "application/json"],
                 body: body, step: step)
-            if answer.status == 401 && queueToken == nil && !fresh && mayRenew {
+            if answer.status == 401 && queueToken == nil && !fresh && (mayRenew || pastFloor) {
                 admin = nil
                 fresh = true
                 continue
@@ -353,7 +361,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         do {
             let answer = try await service(
                 "DELETE", "_apis/runtime/runnerscalesets/\(set)/sessions/\(s.id.uuidString.lowercased())",
-                step: "close the session")
+                // A session left open blocks the next start until GitHub drops it.
+                pastFloor: true, step: "close the session")
             if answer.status != 204 { log("\(GitHubError(step: "close the session", status: answer.status))") }
         } catch {
             log("\(error)")

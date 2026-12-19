@@ -14,33 +14,34 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Setup script | `SetupScript`, `setup/` | A script of ours, shipped in the app and named in settings, that the prep VM runs once as root in the image's root. |
 | Scratch path | `/etc/catflap/scratch-paths` | A path a base lists to get a fresh folder on the scratch disk's ext4 instead of the overlay. |
 | Engine | `Engine`, `VZEngine` | What boots a VM from a `BootSpec`: Virtualization.framework directly ([engine.md](engine.md)). |
-| Supervisor | `Supervisor` | Runs VMs: builds a missing base, makes the run folder, starts the relay and the VM, enforces the time limit, and leaves nothing behind. |
+| Supervisor | `Supervisor` | Runs VMs from the app: starts the relay and the console, asks the VM host for the VM, enforces the time limit, and leaves nothing behind. |
+| VM host | `VMHost`, `VMHostCore`, `catflap-vmhost` | The XPC service in the app bundle that runs every VM and holds their disks. It has the sandbox and virtualization only: no network, no credential ([isolation.md](isolation.md)). |
 | Relay | `relay/`, `catflap-relay`, `Relay` | The process that is a VM's only network: a small user-space network that opens each outbound connection itself. One per VM. |
 | Deny list | `relay/deny`, `deny.Refused` | The address ranges the relay refuses. With the Mac's own addresses it makes the whole deny check, `deny.Allowed`. |
 | Mac's own addresses | `deny.mac` | Every address on one of the Mac's interfaces, read at each dial. Refused whatever its range. |
 | Gateway | `gatewayIP` | The relay's own address inside the VM's network. It serves no service. |
 | Check | `catflap check`, `Supervisor.check`, `CheckReport` | The isolation check: a probe VM tries to reach the Mac and local targets, and the check passes only if all are refused ([check.md](check.md)). |
-| Probe | `CheckReport.Probe`, `guest/probe.sh` | One try inside the check. A local probe must be refused, a public probe must connect, and a guest probe checks the VM's own devices. |
-| Run folder | `RunFolder`, `catflap-<uuid>` | A folder in the sandbox's temporary folder that holds one VM's disk files. Locked while its run is alive. |
+| Probe | `CheckReport.Probe`, `guest/probe.sh` | One try inside the check. A local probe must be refused, a public probe must connect, a guest probe checks the VM's own devices, and a host probe checks the VM host's sandbox. |
+| Run folder | `RunFolder`, `catflap-<uuid>` | A folder in the VM host's temporary folder that holds one VM's disk files. Locked while its run is alive. |
 | Disk | `Disk`, `BootSpec.disks` | A file the VM sees as a virtio block device, writable or read-only at the device. |
 | Base disk | `BaseStore` | One image's files after its setup script, and the guest's tools, written by a prep VM. Read-only to job VMs. At most 8 are kept, none older than 24 hours. |
-| Base store | `BaseStore`, `bases/` | The folder of base disks in the sandbox's Application Support, with one lock for building them. |
+| Base store | `BaseStore`, `bases/` | The folder of base disks in the VM host's Application Support, with one lock for building them. |
 | Scratch disk | `scratch.img` | A sparse file a job VM formats and lays over the base. Unlinked once the VM has it open. |
 | Config disk | `ConfigDisk`, `config.img` | The command and environment as raw bytes, read-only to the VM. Written only after it is unlinked. |
-| Sweep | `Supervisor.sweep` | At process start, removes run folders no live process holds, relays whose parent is gone, and base disks past their age. |
+| Sweep | `VMHostCore.sweep`, `Supervisor.sweep` | When the VM host starts, removes run folders no live process holds and base disks past their age. When the app starts, kills relays whose parent is gone. |
 | Leftovers | `Supervisor.leftovers` | What a run left on the Mac. Empty after every run; a check with leftovers fails. |
 | Guest init | `guest/init` | PID 1 of every VM. Sets up the network, then builds a base, runs the Job or runs the probes, and prints the exit line. |
-| Initrd | `Resources/initrd` | An Alpine minirootfs with the guest init and `probe.sh`, built by `scripts/build.sh`. |
-| Kernel | `Resources/kernel` | The Linux kernel from Apple's `container` tool, copied into the app by `scripts/build.sh`. |
+| Initrd | `Resources/initrd` | An Alpine minirootfs with the guest init and `probe.sh`, built by `scripts/build.sh` into the VM host's bundle. |
+| Kernel | `Resources/kernel` | The Linux kernel from Apple's `container` tool, copied into the VM host's bundle by `scripts/build.sh`. |
 | Console | `ConsoleReader`, `ConsoleParser` | The VM's one channel back to the Mac. Streamed to the caller, never written to a file. |
 | Terminal filter | `TerminalFilter` | Removes control bytes from a job's output when `catflap run` writes to a terminal. |
 | Exit line | `ConsoleParser.marker` | The last console line, `catflap-exit <code>`. It is the Job's result and nothing more. |
 | Outcome | `Outcome` | How a run ended: exited with a code, timed out, or stopped with no exit code. |
 | Time limit | `Job.timeout`, `--timeout`, `Settings.jobLimit` | How long a VM may run before it is destroyed. 30 minutes by default under `catflap serve`. |
-| Start limit | `Settings.startLimit` | How long a VM may run before its scheduler says the job started. 5 minutes by default. |
-| App Sandbox | `scripts/catflap.entitlements` | The macOS sandbox the app runs in, with three entitlements: sandbox, virtualization, outgoing network. The relay inherits it. |
+| Start limit | `Settings.startLimit` | How long from taking an offer until its scheduler says the job started, the boot included. A base rebuilt for the job starts it again. 5 minutes by default. |
+| App Sandbox | `scripts/*.entitlements` | The macOS sandbox every process of ours runs in. The app's has outgoing network, and the relay inherits it. The VM host's has virtualization. |
 | Entitlement | `scripts/*.entitlements` | A permission signed into a binary. |
-| Catflap.app | `build/Catflap.app` | The built bundle: the tool, the relay, the kernel and the initrd, signed ad hoc. |
+| Catflap.app | `build/Catflap.app` | The built bundle: the tool, the relay, and the VM host with the kernel and the initrd, signed ad hoc. |
 | Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). One kind is built: GitHub. |
 | GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
 | Scale set | `GitHubTarget.name` | GitHub's name for a group of runners Catflap provides. Its name is the `runs-on` label. |

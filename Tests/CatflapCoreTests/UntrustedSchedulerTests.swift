@@ -166,7 +166,7 @@ extension VMSuites {
             s.task.cancel()
             #expect(await ends(s.task, within: 5))
             #expect(s.engine.machines.allSatisfy { $0.stopCalls >= 1 })
-            #expect(s.fixture.supervisor(s.engine).leftovers().isEmpty)
+            #expect(try await s.fixture.supervisor(s.engine).leftovers().isEmpty)
             s.fixture.remove()
             h.release()
         }

@@ -47,13 +47,13 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Revisit if:** a real run logs "refused the host" for a GitHub host.
 
 ### A session conflict waits
-**Chose:** a 409 on opening the session waits 5 s, doubling to 2 minutes. A dropped poll or an unreadable message waits 1 s, doubling to 1 minute, on the same session. Any other failure closes the session and opens a new one after the backoff. Only a poll that answers 200 or 202 with a readable body resets a backoff. Polls are at least 1 s apart, whatever GitHub answers. The owner's token is used at most once a minute, whatever the admin token's expiry says.
+**Chose:** a 409 on opening the session waits 5 s, doubling to 2 minutes. A dropped poll or an unreadable message waits 1 s, doubling to 1 minute, on the same session. Any other failure closes the session and opens a new one after the backoff. Only a poll that answers 200 or 202 with a readable body resets a backoff. Polls are at least 1 s apart, whatever GitHub answers. The owner's token is used at most once a minute, whatever the admin token's expiry says. Closing a session may use it once more, inside that minute.
 **Over:** deleting the scale set to clear a stale session.
 **Because:** what GitHub does with the session a crash left open is not known; the client has no code for it. A backoff reset on each new session kept a failing poll at 36 tries a minute; found in review.
 **Revisit if:** a real crash shows the old session blocks a new one for long.
 
 ### At shutdown the session closes and the scale set stays
-**Chose:** on a signal the session is closed, with 10 s to do it. The scale set is kept and found by name at the next start.
+**Chose:** on a signal the session is closed, with 10 s to do it. The scale set is kept and found by name at the next start. A session left open blocks the next start, so the close may pass the once-a-minute floor.
 **Over:** deleting it, as the client's example does.
 **Because:** jobs queue while Catflap is off. It holds no runner and no VM. Decided while building; the coordinator agreed.
 

@@ -12,7 +12,7 @@ Each job gets a fresh Linux VM, and three layers sit between it and the Mac:
 
 - **VM.** Its own kernel and a temporary disk. No shared folder, no Rosetta, no clipboard; only disk, network, console and entropy devices.
 - **Relay.** The VM's only network card is a socket into a small relay (`relay/`). The relay opens each outbound connection itself and refuses any address that is not the public internet: the Mac's own addresses, loopback, private ranges, CGNAT, link-local, multicast. To reach something on the Mac or the local network, a job has to go out and come back in like any outside client.
-- **App Sandbox.** The tool runs in it with three entitlements: sandbox, virtualization and outgoing network. The relay inherits it; a second Seatbelt profile cannot be applied inside the App Sandbox. This is there in case our own code has a bug.
+- **App Sandbox.** The tool runs in it with outgoing network, and the relay inherits it. VMs run in a separate VM host process, with the sandbox and virtualization only: no network and no credential. A second Seatbelt profile cannot be applied inside the App Sandbox. This is there in case our own code has a bug.
 
 Nothing a job writes outlives it. See [docs/architecture/isolation.md](docs/architecture/isolation.md) for what this covers and what it does not, and [docs/architecture/engine.md](docs/architecture/engine.md) for how the VM is built.
 
@@ -39,7 +39,7 @@ build/Catflap.app/Contents/MacOS/catflap run --image rust:1-slim --cpus 4 --memo
 
 `check` boots a probe VM and tries to reach the Mac's own addresses on every port it listens on, the gateway, and a few other local targets. It passes only if all of them are refused, at least one listener of the Mac was probed, and two public hosts connect.
 
-`run` runs one command in a fresh VM made from an OCI image and exits with its exit code. Memory and disk are in GiB, the timeout in seconds; when it runs out the VM is destroyed. Ctrl-C, SIGTERM and SIGHUP end a run the same way. `--env NAME` passes a variable from the caller's environment. `--setup NAME` runs one of the app's setup scripts (`setup/NAME.sh`) once when the image's base disk is built: `actions-runner` readies the GitHub Actions runner image for Docker. The first run of an image first builds its base disk in a prep VM, with a limit of 15 minutes; later runs within 24 hours start at once.
+`run` runs one command in a fresh VM made from an OCI image and exits with its exit code. Memory and disk are in GiB, the timeout in seconds; when it runs out the VM is destroyed. The boot gets the same timeout. Ctrl-C, SIGTERM and SIGHUP end a run the same way. `--env NAME` passes a variable from the caller's environment. `--setup NAME` runs one of the app's setup scripts (`setup/NAME.sh`) once when the image's base disk is built: `actions-runner` readies the GitHub Actions runner image for Docker. The first run of an image first builds its base disk in a prep VM, with a limit of 15 minutes; later runs within 24 hours start at once.
 
 `serve --config FILE` runs the isolation check, builds the base disk, then runs the schedulers its settings list until Ctrl-C, SIGTERM or SIGHUP, and then stops every VM. If the check fails, no scheduler starts. The sandbox reads only files in the app's container, so `--config -` reads the settings from stdin. Each line a VM prints starts with the VM's short id. The one scheduler kind is `github`: [docs/github.md](docs/github.md) shows how to set it up, with `catflap credential set github` for the token.
 

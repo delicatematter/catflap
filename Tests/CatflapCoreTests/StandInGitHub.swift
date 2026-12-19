@@ -54,6 +54,11 @@ final class StandInGitHub: @unchecked Sendable {
     var redirectPolls = 0
     /// Seconds an acquire answer waits after its JobAssigned is queued.
     var acquireDelay: TimeInterval = 0
+    /// Registration-token asks answered with a 500.
+    var failedRegistrations = 0
+
+    /// Every admin token given so far stops working.
+    func revokeAdminTokens() { lock.withLock { adminTokens = [] } }
 
     var requests: [Request] { lock.withLock { _requests } }
     var api: URL { URL(string: "http://127.0.0.1:\(port)")! }
@@ -210,6 +215,13 @@ final class StandInGitHub: @unchecked Sendable {
         switch (r.method, r.path) {
         case ("POST", "/orgs/acme/actions/runners/registration-token"):
             guard auth == "Bearer \(pat)" else { return respond(c, 401) }
+            if lock.withLock({ () -> Bool in
+                if failedRegistrations > 0 {
+                    failedRegistrations -= 1
+                    return true
+                }
+                return false
+            }) { return respond(c, 500) }
             respond(c, 201, ["token": registrationToken, "expires_at": "2099-01-01T00:00:00Z"])
         case ("POST", "/actions/runner-registration"):
             guard auth == "RemoteAuth \(registrationToken)" else { return respond(c, 401) }

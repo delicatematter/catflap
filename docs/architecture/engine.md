@@ -1,6 +1,6 @@
 # Engine
 
-Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `Supervisor.swift`, `guest/`.
+Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `VMHost.swift`, `Supervisor.swift`, `guest/`. VMs run in the VM host process ([isolation.md](isolation.md)).
 
 ### Virtualization.framework directly, one way
 **Chose:** `VZEngine` builds the VM from Virtualization.framework. The device list is `BootSpec` and nothing else: disks, one network card, console, entropy. The Mac gives a VM its disks and reads nothing back but the console.
@@ -32,7 +32,7 @@ Code: `Sources/CatflapCore/Engine.swift`, `VZEngine.swift`, `Supervisor.swift`, 
 ### The command travels on a config disk
 **Chose:** a read-only `vdc` of raw bytes: a `catflap-config` line, a byte count, then shell lines the Mac quoted, an `export` per variable and an `exec` of the command. The kernel command line carries only the mode.
 **Over:** the kernel command line.
-**Because:** the arm64 kernel cuts its command line at 2048 bytes, and any guest process can read it. The config disk can hold a secret later: it is never logged and never on argv, and no named file ever holds its bytes ([storage.md](storage.md)). The Mac writes them after the VM has started, so the guest init waits up to 10 s for them. `catflap run --env NAME` takes the value from its own environment, not argv. Decided while building.
+**Because:** the arm64 kernel cuts its command line at 2048 bytes, and any guest process can read it. The config disk can hold a secret later: it is never logged and never on argv, and no named file ever holds its bytes ([storage.md](storage.md)). The VM host writes them after the VM has started, so the guest init waits up to 10 s for them. `catflap run --env NAME` takes the value from its own environment, not argv. Decided while building.
 
 ### The console is the only way back
 **Chose:** output and the result come back on the console. The result is the last line, `catflap-exit <code>`, with a code from 0 to 255. It counts only if nothing follows it. The init prints a newline before it, and the parser drops that newline, so the output is the job's bytes exactly.

@@ -1,6 +1,6 @@
 # Isolation
 
-How [invariants 1 and 2](../../INVARIANTS.md) and the three layers fit.
+How [invariants 1, 2 and 7](../../INVARIANTS.md) and the three layers fit.
 
 
 ### Three layers
@@ -15,10 +15,37 @@ How [invariants 1 and 2](../../INVARIANTS.md) and the three layers fit.
 | App Sandbox | a bug in Catflap's own code | below |
 
 
-### The App Sandbox has three entitlements
-**Chose:** the app runs with `app-sandbox`, `virtualization` and `network.client`. The relay has `app-sandbox` and `inherit`, so it runs in the app's sandbox: no user folders, no listening sockets.
-**Over:** a broader sandbox, or none.
-**Because:** they are what booting a VM and dialing out need. Ad-hoc signing is enough, as long as the tool sits in an app bundle.
+### Each process holds only what its work needs
+**Chose:** three processes, each under the App Sandbox with entitlements of its own.
+
+| Process | Entitlements | Holds | Can reach |
+|---|---|---|---|
+| `catflap`, the app | `app-sandbox`, `network.client` | the owner's token, the schedulers, the clock, each VM's relay and console | the internet and its own container |
+| `catflap-relay`, one per VM | `app-sandbox`, `inherit`: the app's | one VM's network | the public internet only ([relay.md](relay.md)) |
+| `catflap-vmhost`, the VM host | `app-sandbox`, `virtualization` | the VMs, the base disks and the run folders | its own container: no network, no keychain item |
+
+**Over:** one process with all three entitlements.
+**Because:** [invariant 7](../../INVARIANTS.md): the process that hosts a VM holds no network permission and no credential. The app starts no VM and opens no disk. `catflap check` proves the VM host's half each run ([check.md](check.md)). Ad hoc signing is enough, as long as each binary sits in the app bundle. No process has a listening socket or the user's folders.
+
+### The VM host is an XPC service in the bundle
+**Chose:** `Contents/XPCServices/com.delicatematter.catflap.vmhost.xpc`. launchd starts one for each app process, and it ends with that process.
+**Over:** a helper the app starts as a child, or VMs in the app beside a network service.
+**Because:** a child inherits the app's sandbox whole, network entitlement included, so it cannot be narrower than the app. An XPC service gets a sandbox and a container of its own. Measured with an ad hoc signature: `run`, `serve` and `check` reach it from the bare executable; its `connect` fails with "Operation not permitted"; it cannot read the app's `Resources`, so the kernel and initrd sit in its own bundle. The app keeps the network, since a relay it starts inherits it. Decided while building (issue 7).
+
+### The app keeps the clock, and the VM host ends with the app
+**Chose:** the app times every VM and asks the VM host to stop it. Every ask gets 10 s to answer, on a clock that stops while the Mac sleeps; a finish that keeps a base gets 60 s, since it prunes old bases. A wait answers within 5 s, running or stopped, so a hung host shows while a VM runs. A boot gets the start limit, then 10 s to answer its cancel. If the VM host dies, its VMs' jobs fail. When the app's connection ends, the VM host stops every VM and exits, at most 5 s later.
+**Over:** limits kept inside the VM host.
+**Because:** [invariant 5](../../INVARIANTS.md): Catflap acts on its own clock, and the clock belongs with the dispatcher. No VM may run on with nobody timing it. Measured: 3 s after a `kill -9` of `catflap run`, the VM host, Apple's VM process and the relay were all gone. Decided while building (issue 7).
+
+### A lost VM host ends Catflap
+**Chose:** a VM host that does not answer in time is lost. Every job on it fails with "the VM host stopped answering", no offer is taken, and `serve` and `run` exit with that line.
+**Over:** dropping the host and starting another.
+**Because:** the app cannot kill the host: the sandbox refuses the signal with "Operation not permitted". A dropped connection does not end a host that hangs, and its VMs run on. The app's own exit is what makes the system end the host and its VMs. Measured with the host stopped by SIGSTOP during `serve`'s check: `serve` exited 10.5 s later, and the host and Apple's VM process were gone 15.8 s after the stop. Decided while building (issue 7).
+
+### The VM host leaves when a VM outlives its deadline
+**Chose:** the app gives each VM a deadline at boot: its own bounds plus 60 s. A stop request moves it to 10 s from then. The deadline ends when the VM stops, before any prune. A thread of the host's own checks each second, apart from Virtualization.framework's queue and from XPC. A VM past its deadline makes the host exit at once, which ends every VM it holds.
+**Over:** trusting the app's clock alone.
+**Because:** [invariant 3](../../INVARIANTS.md): a VM is destroyed when its time limit passes. A host whose VM queue is stuck never stops a VM, even when asked. The app's clock still acts first; this is the backstop. It cannot help a host that is stopped whole, like the SIGSTOP above. Decided while building (issue 7).
 
 ### No second Seatbelt profile
 **Chose:** the relay inherits the App Sandbox instead of running under a profile of its own. Decided while building.
@@ -37,8 +64,8 @@ How [invariants 1 and 2](../../INVARIANTS.md) and the three layers fit.
 **Because:** the Mac would have to read inside the disk to check it. The prep VM runs our init but the image's bytes, so a hostile image can shape its base, and the job runs that image anyway. Decided while building.
 
 ### What is not covered
-- Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices.
+- Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices. The guest runs in Apple's `com.apple.Virtualization.VirtualMachine` process, which Virtualization.framework starts for the VM host.
+- The owner's keychain, apart from its secrets. The VM host can list the login keychain's item names and accounts, and open the keychain's file read-only, whose contents are encrypted. It cannot read a secret: an item trusts only the app that stored it. Measured and accepted.
 - What a job sends to the internet. It can reach anything public, including the router's public address and any port that forwards back to the Mac. That is the way out and back in that the design allows.
 - Denial of service: a job can use all the CPU, memory and disk it was given, and the relay's bandwidth.
 - The Mac's IPv6 addresses are not probed, since the VM has no IPv6.
-- The process that holds the GitHub credential. Until #7 is built, one `catflap` process holds the credential, holds network permission and creates the VMs. That is the unbuilt half of [invariant 7](../../INVARIANTS.md).
