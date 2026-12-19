@@ -91,6 +91,8 @@ final class HostConnection: VMHost, @unchecked Sendable {
         return xpc_dictionary_get_bool(reply.raw, "fresh") ? .fresh : .running
     }
 
+    func ping() async throws { _ = try await ask(message("ping")) }
+
     func wait(_ id: UUID) async throws -> Bool {
         xpc_dictionary_get_bool(try await ask(message("wait", id)).raw, "stopped")
     }
@@ -191,6 +193,9 @@ public enum HostService {
             core.deadlines.start(id, lifetime: request.lifetime)
             let booted = try await core.boot(id, request, network: handles.0, console: handles.1)
             xpc_dictionary_set_bool(reply, "fresh", booted == .fresh)
+        case "ping":
+            // Not through the actor: a long boot there must not look like a lost host.
+            break
         case "wait":
             guard let id else { throw CatflapError("no id") }
             xpc_dictionary_set_bool(reply, "stopped", try await core.wait(id))

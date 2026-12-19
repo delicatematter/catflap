@@ -50,7 +50,10 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |
 | Slot | `Dispatcher` | Room for one VM under the settings' most VMs at once. An offer is taken only while one is free. |
 | Dispatcher | `Dispatcher` | Asks schedulers for offers while a slot is free, runs each in a fresh VM, and publishes the state the menu shows. |
-| Settings | `Settings`, `catflap serve --config` | What `catflap serve` runs: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
+| Settings | `Settings`, `SettingsFile`, `catflap serve --config` | What `catflap serve` and the menu bar app run: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
 | Ending | `Ending` | How an offer's VM ended, as its scheduler hears it: an outcome, stopped by Catflap, or failed. |
 | One-job config | `JITConfig`, `catflap-github-runner` | GitHub's runner configuration that accepts one job. It is an offer's bytes. |
-| Menu bar app | | **Planned.** The app's whole surface: a menu bar item with no Dock icon and no main window. |
+| Menu bar app | `MenuBar`, `CatflapMenu` | The app's whole surface: a menu bar item with no Dock icon and no main window. `catflap` with no arguments ([menubar.md](menubar.md)). |
+| Menu model | `MenuModel` | What the menu shows, as words and numbers: state word, glyph, VM rows, totals, recent jobs, check result, actions. |
+| Pause | `Dispatcher.setPaused` | No scheduler is asked for an offer; running VMs go on. |
+| Log book | `LogBook` | The last console lines of the last few VMs, in memory, for the Logs window. |

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds build/Catflap.app: the catflap tool, the relay, and the VM host's XPC
-# service with a Linux kernel and the guest initrd, each signed ad hoc with its
-# own App Sandbox entitlements.
+# Builds build/Catflap.app: the menu bar app and the catflap tool in one
+# executable, the relay, and the VM host's XPC service with a Linux kernel and
+# the guest initrd, each signed ad hoc with its own App Sandbox entitlements.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -26,6 +26,16 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 cp "$kernel_src" "$host/Contents/Resources/kernel"
 rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
 
+iconset=build/AppIcon.iconset
+rm -rf "$iconset" && mkdir "$iconset"
+for size in 16 32 128 256; do
+	sips -z $size $size design/icon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+	sips -z $((size * 2)) $((size * 2)) design/icon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+cp design/icon.png "$iconset/icon_512x512.png"
+iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$iconset"
+rm -rf "$iconset"
+
 tarball="$cache/alpine-minirootfs-$alpine-aarch64.tar.gz"
 if [ ! -f "$tarball" ]; then
 	curl -fsSL -o "$tarball.part" "https://dl-cdn.alpinelinux.org/alpine/v${alpine%.*}/releases/aarch64/alpine-minirootfs-$alpine-aarch64.tar.gz"
@@ -46,7 +56,9 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>Catflap</string>
 <key>CFBundleExecutable</key><string>catflap</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
 

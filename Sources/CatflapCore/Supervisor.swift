@@ -124,6 +124,9 @@ public struct Supervisor: Sendable {
     /// clock always acts first.
     static let hostMargin: Duration = .seconds(60)
     static let answerBound: Duration = .seconds(10)
+    /// How often a boot, which may wait minutes for the store, checks that
+    /// the host still answers.
+    static let pingEvery: Duration = .seconds(5)
     /// Keeping a base prunes old ones; removing a fragmented 16 GiB base took 2.6 s.
     static let keepBaseBound: Duration = .seconds(60)
 
@@ -267,8 +270,10 @@ public struct Supervisor: Sendable {
 
         let clock = ContinuousClock()
         let asked = clock.now
-        let booted = try await ask(.forward, cut: bootLimit) {
-            try await host.boot(id, request, network: relay.vmEnd, console: console.writeEnd)
+        let booted = try await pinging {
+            try await ask(.forward, cut: bootLimit) {
+                try await host.boot(id, request, network: relay.vmEnd, console: console.writeEnd)
+            }
         }
         if booted == .fresh { return nil }
         let startedAfter = clock.now - asked
@@ -313,6 +318,23 @@ public struct Supervisor: Sendable {
             try await ask(.ignore) { try await host.finish(id, keepBase: false) }
             throw CancellationError()
         }
+    }
+
+    /// Runs `body`, an ask that may rightly take minutes, and pings the host
+    /// every `pingEvery` meanwhile. An unanswered ping loses the host, which
+    /// ends the open asks, so a host lost during `body` shows within the
+    /// grace, as it does while a VM runs.
+    private func pinging<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+        let host = host, grace = grace
+        let pinger = Task.detached {
+            while !Task.isCancelled {
+                guard (try? await grace(Self.pingEvery)) != nil, !Task.isCancelled,
+                    (try? await ask(.giveUp) { try await host.ping() }) != nil
+                else { return }
+            }
+        }
+        defer { pinger.cancel() }
+        return try await body()
     }
 
     /// What an ask does when its caller is cancelled: carry on, so a stop

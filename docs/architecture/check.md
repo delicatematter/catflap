@@ -2,7 +2,7 @@
 
 How [invariant 6](../../INVARIANTS.md) is meant to hold. Code: `Check.swift`, `VMHost.swift`, `guest/probe.sh`.
 
-`catflap check` runs it on demand. `catflap serve` runs it at start: if it fails, serve prints the failing lines, starts no scheduler and exits 1.
+`catflap check` runs it on demand. `catflap serve` runs it at start: if it fails, serve prints the failing lines, starts no scheduler and exits 1. The menu bar app runs it at start and from the menu: until it passes no scheduler starts, and a failure later stops every VM ([menubar.md](menubar.md)).
 
 ### The check fails closed
 **Chose:** it passes only if the probe VM exits 0, every guest probe passes, every local probe is refused, at least two public probes connect, no run folder or relay is left, and the probes cover the Mac's real listeners. No listener found is a failure. A name that does not resolve is a failure.

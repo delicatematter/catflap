@@ -1,0 +1,387 @@
+import Foundation
+
+/// Turns Start at Login on and off. The app's is `SMAppService.mainApp`.
+public protocol LoginSwitch: Sendable {
+    var state: LoginState { get }
+    func set(_ on: Bool) throws
+}
+
+public enum LoginState: Sendable {
+    case off, on
+    /// Registered, but waiting for the owner in System Settings.
+    case approve
+}
+
+/// What the menu bar app runs: what `catflap serve` runs, in its own process.
+/// The isolation check runs first; until it passes no dispatcher exists, so
+/// no scheduler is asked for a job (invariant 6). A check that fails later
+/// stops every VM.
+@MainActor public final class MenuBar<C: Clock> where C.Duration == Duration {
+    public struct Parts: Sendable {
+        public var supervisor: Supervisor
+        public var clock: C
+        public var check: @Sendable () async throws -> CheckReport
+        public var makeScheduler:
+            @Sendable (SchedulerSettings, _ cap: Int, _ log: @escaping @Sendable (String) -> Void) throws -> any Scheduler
+        public var loadSetup: @Sendable (String) throws -> SetupScript
+        public var settingsFile: SettingsFile
+        public var token: any TokenStore
+        public var login: any LoginSwitch
+        /// Starts a fresh copy of the app and ends this one. `afterLoss`
+        /// tells the copy a lost VM host caused it.
+        public var relaunch: @MainActor (_ afterLoss: Bool) -> Void
+        /// When this copy was started after a lost VM host, if it was.
+        public var relaunchedAt: Date?
+        public var now: @Sendable () -> Date
+
+        public init(
+            supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
+            makeScheduler:
+                @escaping @Sendable (SchedulerSettings, Int, @escaping @Sendable (String) -> Void) throws -> any Scheduler,
+            loadSetup: @escaping @Sendable (String) throws -> SetupScript, settingsFile: SettingsFile,
+            token: any TokenStore, login: any LoginSwitch, relaunch: @escaping @MainActor (Bool) -> Void,
+            relaunchedAt: Date? = nil, now: @escaping @Sendable () -> Date = { Date() }
+        ) {
+            self.relaunch = relaunch
+            self.relaunchedAt = relaunchedAt
+            self.now = now
+            self.supervisor = supervisor
+            self.clock = clock
+            self.check = check
+            self.makeScheduler = makeScheduler
+            self.loadSetup = loadSetup
+            self.settingsFile = settingsFile
+            self.token = token
+            self.login = login
+        }
+    }
+
+    /// VM consoles and Catflap's own lines, in memory only.
+    public let logs = LogBook()
+    public private(set) var settings: Settings
+    /// Why the settings file could not be read; the standard settings run meanwhile.
+    public private(set) var settingsProblem: String?
+    /// Called after every change the menu shows.
+    public var changed: () -> Void = {}
+
+    private let parts: Parts
+    private var dispatcher: Dispatcher<C>?
+    private var running: Task<Void, Never>?
+    private var watching: Task<Void, Never>?
+    private var state = Dispatcher<C>.State()
+    private var check = MenuModel.CheckWord.checking
+    private var checkLines: [String] = []
+    private var checkTask: Task<Void, Never>?
+    private var paused = false
+    private var loginFailed = false
+    /// Set by `quit`: a check that ends after it starts nothing.
+    private var quitting = false
+    /// The VM host was lost again soon after a relaunch.
+    private var hostLost = false
+
+    /// A second loss this soon after a relaunch stops relaunching.
+    public static var relaunchWindow: TimeInterval { 600 }
+    /// The Blocked row for a lost VM host, in the check's style.
+    public static var lostLine: String { "FAIL host   lost" }
+
+    public init(_ parts: Parts) {
+        self.parts = parts
+        do {
+            settings = try parts.settingsFile.load()
+        } catch {
+            settings = .standard
+            settingsProblem = Offer.cleanLabel("\(error)")
+        }
+    }
+
+    public func model(now: Date = Date()) -> MenuModel {
+        let login = parts.login.state
+        return MenuModel(
+            state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
+            startsAtLogin: login != .off, loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
+            now: now)
+    }
+
+    /// The check, then the schedulers if it passed.
+    public func start() { recheck() }
+
+    /// Runs the check again, unless it runs now. A pass starts the schedulers
+    /// if they are not running; a failure stops them and every VM.
+    public func recheck() {
+        guard checkTask == nil, !quitting else { return }
+        // Only a new process gets a new VM host.
+        if hostLost {
+            parts.relaunch(false)
+            return
+        }
+        check = .checking
+        changed()
+        checkTask = Task {
+            let report: CheckReport?
+            do { report = try await parts.check() } catch {
+                report = nil
+                checkLines = ["\(error)"]
+            }
+            if let report {
+                checkLines = report.failingLines
+            }
+            if parts.supervisor.loss.isLost {
+                checkTask = nil
+                lost()
+                return
+            }
+            if let report, report.passed {
+                check = .passed
+                if dispatcher == nil && !quitting { startDispatcher(report) }
+            } else {
+                check = .failed
+                log("the isolation check failed; no job runs")
+                for line in checkLines { log(line) }
+                await stopDispatcher()
+            }
+            checkTask = nil
+            changed()
+        }
+    }
+
+    /// Waits for the check started last.
+    public func checked() async { await checkTask?.value }
+
+    public func setPaused(_ on: Bool) {
+        paused = on
+        if let dispatcher { Task { await dispatcher.setPaused(on) } }
+    }
+
+    public func stop(_ id: UUID) {
+        if let dispatcher { Task { await dispatcher.stop(id) } }
+    }
+
+    /// A failure shows as Failed beside the switch.
+    public func setStartsAtLogin(_ on: Bool) {
+        defer { changed() }
+        do {
+            try parts.login.set(on)
+            loginFailed = false
+        } catch {
+            loginFailed = true
+            log("Start at Login: \(error)")
+        }
+    }
+
+    public var tokenIsSet: Bool { parts.token.isSet }
+
+    /// Stores the token and restarts the schedulers, which read it.
+    public func setToken(_ input: Data) throws {
+        try parts.token.set(input)
+        restartSchedulers()
+    }
+
+    public func removeToken() throws {
+        try parts.token.remove()
+        restartSchedulers()
+    }
+
+    /// Checks and saves the form. New VMs get the new settings; running VMs
+    /// go on. The schedulers restart only if they changed.
+    public func save(_ form: SettingsForm) throws {
+        let new = try form.settings(over: settings)
+        try parts.settingsFile.save(new)
+        let restart = new.schedulers != settings.schedulers
+        settings = new
+        settingsProblem = nil
+        if restart {
+            restartSchedulers()
+        } else if let dispatcher {
+            let setup = try? new.setup.map(parts.loadSetup)
+            Task { await dispatcher.apply(new, setup: setup, schedulers: nil) }
+        }
+        changed()
+    }
+
+    /// Stops every VM, and returns once all have ended or `limit` has passed,
+    /// whichever is first. What is still pending ends with the process: the
+    /// VM host stops its VMs when the app goes, and the next start sweeps.
+    public func quit(within limit: Duration) async {
+        willQuit()
+        let done = OneShot<Void>()
+        Task {
+            await stopDispatcher()
+            done.set(.success(()))
+        }
+        Task.detached {
+            try? await Task.sleep(for: limit)
+            done.set(.success(()))
+        }
+        _ = try? await done.value()
+    }
+
+    /// Marks the quit at once, before `quit` gets to run: from now nothing
+    /// starts and no fresh copy is opened.
+    public func willQuit() {
+        quitting = true
+        checkTask?.cancel()
+    }
+
+    /// What to do once opening a fresh copy has finished.
+    public enum RelaunchEnd: Equatable, Sendable {
+        /// The fresh copy runs: this one quits.
+        case endThisCopy
+        /// A person quit meanwhile: the fresh copy is told to quit too.
+        case endNewCopy
+        /// Nothing opened: this copy stays, Blocked if it was not quitting.
+        case stay
+    }
+
+    /// `opened` is whether the fresh copy started.
+    public func relaunchOpened(_ opened: Bool) -> RelaunchEnd {
+        if quitting { return opened ? .endNewCopy : .stay }
+        guard opened else {
+            log("a fresh copy could not be opened; no job runs")
+            blockLost()
+            return .stay
+        }
+        return .endThisCopy
+    }
+
+    /// Blocked with the lost-host row. The host's own dead-man ends its VMs.
+    private func blockLost() {
+        hostLost = true
+        check = .failed
+        checkLines = [Self.lostLine]
+        changed()
+    }
+
+    private func log(_ line: String) { logs.note(line) }
+
+    private func restartSchedulers() {
+        guard let dispatcher else { return }
+        let (setup, schedulers) = build(settings)
+        let settings = settings
+        Task { await dispatcher.apply(settings, setup: setup, schedulers: schedulers) }
+    }
+
+    /// A scheduler that cannot be made is left out, with a log line.
+    private func build(_ settings: Settings) -> (SetupScript?, [any Scheduler]) {
+        let setup: SetupScript?
+        do { setup = try settings.setup.map(parts.loadSetup) } catch {
+            log("no scheduler runs: \(error)")
+            return (nil, [])
+        }
+        let logs = logs
+        let schedulers = settings.schedulers.compactMap { s -> (any Scheduler)? in
+            do { return try parts.makeScheduler(s, settings.maxVMs) { logs.note($0) } } catch {
+                log("a scheduler was left out: \(error)")
+                return nil
+            }
+        }
+        return (setup, schedulers)
+    }
+
+    private func startDispatcher(_ report: CheckReport) {
+        let (setup, schedulers) = build(settings)
+        let logs = logs
+        let d = Dispatcher(
+            supervisor: parts.supervisor, settings: settings, setup: setup, schedulers: schedulers,
+            clock: parts.clock, check: { report }, log: { logs.note($0) },
+            output: { logs.feed($0, $1) }, ended: { logs.end($0) })
+        dispatcher = d
+        let paused = paused
+        let loss = parts.supervisor.loss
+        running = Task {
+            await d.setPaused(paused)
+            do { try await d.run() } catch { logs.note("\(error)") }
+            // The dispatcher has ended every job on the lost host as failed.
+            if loss.isLost { lost() }
+        }
+        watching = Task {
+            for await s in d.states {
+                for vm in s.vms { logs.name(vm.id, vm.label) }
+                state = s
+                changed()
+            }
+        }
+    }
+
+    /// The app cannot end a lost VM host; its own exit does. So it starts a
+    /// fresh copy, unless this copy is one started for a loss under
+    /// `relaunchWindow` ago: then it shows Blocked and runs nothing.
+    private func lost() {
+        guard !quitting else { return }
+        dispatcher = nil
+        running = nil
+        state.vms = []
+        if let at = parts.relaunchedAt, (0..<Self.relaunchWindow).contains(parts.now().timeIntervalSince(at)) {
+            log("the VM host was lost again soon after a relaunch; no job runs")
+            blockLost()
+        } else {
+            log("the VM host was lost; starting a fresh copy")
+            parts.relaunch(true)
+        }
+    }
+
+    private func stopDispatcher() async {
+        guard let running else { return }
+        running.cancel()
+        await running.value
+        await watching?.value
+        dispatcher = nil
+        self.running = nil
+        state.vms = []
+        changed()
+    }
+}
+
+/// With no argument, or the `-psn_` one Finder may add, the executable is the
+/// menu bar app. Any other argument goes to the tool, so `--help` gets usage.
+public func startsMenuBarApp(_ arguments: [String]) -> Bool {
+    arguments.first.map { $0.hasPrefix("-psn_") } ?? true
+}
+
+/// Tells the next copy of the app that it was started for a lost VM host,
+/// and when. macOS drops the arguments of an app a sandboxed app opens, so it
+/// is a file in the container's temporary folder that the next copy reads and
+/// deletes at launch. It holds only the time.
+public struct RelaunchNote: Sendable {
+    public var url: URL
+
+    public init(url: URL) { self.url = url }
+
+    public static func inContainer() -> RelaunchNote {
+        RelaunchNote(url: FileManager.default.temporaryDirectory.appending(path: "relaunched"))
+    }
+
+    /// `afterLoss` false marks a relaunch the owner asked for.
+    public func write(afterLoss: Bool, at: Date) throws {
+        let seconds = afterLoss ? Int(at.timeIntervalSince1970) : 0
+        try Data(String(seconds).utf8).write(to: url, options: .atomic)
+    }
+
+    /// Nil if this copy was not relaunched. Deletes the note.
+    public func take() -> (afterLoss: Bool, at: Date)? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        try? FileManager.default.removeItem(at: url)
+        guard let seconds = Int(String(decoding: data, as: UTF8.self)) else { return nil }
+        return (seconds > 0, Date(timeIntervalSince1970: TimeInterval(seconds)))
+    }
+}
+
+/// Whether a quit first stops the VMs, up to 15 s. Only a person's quit
+/// waits. A log out, restart or shutdown, named by the quit event's
+/// `kAEQuitReason`, ends at once: the session takes the VM host and its VMs
+/// with it, and the next start sweeps.
+public func quitWaits(reason: UInt32?) -> Bool {
+    guard let reason else { return true }
+    return !sessionEnds.contains(reason)
+}
+
+/// kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart,
+/// kAEShowShutdownDialog, kAEShutDown.
+private let sessionEnds: Set<UInt32> = Set(["logo", "rlgo", "rrst", "rest", "rsdn", "shut"].map(fourCharCode))
+
+func fourCharCode(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+
+/// One copy of the app runs. Of copies started together, the first to
+/// launch stays; at the same moment, the one with the lower process id.
+public func staysAsTheOneCopy(_ me: (pid: Int32, launched: Date), others: [(pid: Int32, launched: Date)]) -> Bool {
+    others.allSatisfy { ($0.launched, $0.pid) > (me.launched, me.pid) }
+}

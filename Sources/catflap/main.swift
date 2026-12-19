@@ -1,9 +1,16 @@
 import CatflapCore
+import CatflapMenu
 import Foundation
 import os
 
+// With no subcommand, from Finder or at login, this is the menu bar app.
+if startsMenuBarApp(Array(CommandLine.arguments.dropFirst())) {
+    runMenuBarApp()
+}
+
 let usage = """
-    usage: catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--setup NAME] [--env NAME]... -- COMMAND...
+    usage: catflap                       (the menu bar app)
+           catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--setup NAME] [--env NAME]... -- COMMAND...
            catflap check
            catflap serve --config FILE|-
            catflap credential set github     (reads the token from stdin)
@@ -89,19 +96,6 @@ func runToEnd(_ body: @escaping @Sendable () async throws -> Int32) async -> Nev
 
 func log(_ line: String) { FileHandle.standardError.write(Data("catflap: \(line)\n".utf8)) }
 
-func makeScheduler(_ settings: SchedulerSettings, cap: Int) throws -> any Scheduler {
-    switch settings.kind {
-    case "github":
-        let target = try GitHubTarget(options: settings.options)
-        guard let token = try Keychain().get(account: "github") else {
-            throw CatflapError("no GitHub token: run 'catflap credential set github'")
-        }
-        return GitHubScheduler(target: target, token: token, cap: cap, clock: ContinuousClock(), log: log)
-    default:
-        throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
-    }
-}
-
 /// Reads stdin with echo off when it is a terminal.
 func readSecret() -> Data {
     var old = termios()
@@ -129,10 +123,10 @@ if args.first == "credential" {
     do {
         switch args.dropFirst().first {
         case "set":
-            try Keychain().set(try readGitHubToken(readSecret()), account: "github")
+            try GitHubCredential().set(readSecret())
             print("stored the GitHub token in the keychain")
         case "remove":
-            print(try Keychain().remove(account: "github") ? "removed the GitHub token" : "no GitHub token was stored")
+            print(try GitHubCredential().remove() ? "removed the GitHub token" : "no GitHub token was stored")
         default:
             fail(usage)
         }
@@ -164,7 +158,7 @@ case "check":
     await runToEnd {
         let report = try await supervisor.check()
         for p in report.probes {
-            print("\(p.ok ? "ok  " : "FAIL") \(p.kind.rawValue.padding(toLength: 6, withPad: " ", startingAt: 0)) \(p.target) \(p.result)")
+            print(p.line)
         }
         print("listener probes: \(report.listenerProbes)")
         print("vm started in \(String(format: "%.2f", report.startSeconds))s, \(report.outcome)")
@@ -183,7 +177,9 @@ case "serve":
             ? try Settings.parse(FileHandle.standardInput.readToEnd() ?? Data())
             : try Settings.load(URL(fileURLWithPath: path))
         setup = try settings.setup.map { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) }
-        schedulers = try settings.schedulers.map { try makeScheduler($0, cap: settings.maxVMs) }
+        schedulers = try settings.schedulers.map {
+            try makeScheduler($0, cap: settings.maxVMs, token: GitHubCredential(), log: log)
+        }
     } catch {
         fail("\(error)")
     }

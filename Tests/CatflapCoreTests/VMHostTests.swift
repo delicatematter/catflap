@@ -46,7 +46,7 @@ final class XPCHost: @unchecked Sendable {
 /// run until stopped, and each wait answers at once. A stuck ask gives up
 /// after 30 s, so a failing test still ends.
 final class StuckHost: VMHost, @unchecked Sendable {
-    enum Ask { case boot, wait, finish, leftovers }
+    enum Ask { case boot, wait, finish, leftovers, ping }
     let stuck: Set<Ask>
     /// A boot that waits for its cancel, then answers it.
     let slowBoot: Bool
@@ -122,6 +122,10 @@ final class StuckHost: VMHost, @unchecked Sendable {
 
     func probe() async throws -> [CheckReport.Probe] { [] }
 
+    func ping() async throws {
+        if stuck.contains(.ping) { try await hang() }
+    }
+
     func abandon() {
         lock.withLock { _abandoned += 1 }
         dropped.open()
@@ -153,6 +157,7 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     }
     func leftovers() async throws -> [String] { try await inner.leftovers() }
     func probe() async throws -> [CheckReport.Probe] { try await inner.probe() }
+    func ping() async throws { try await inner.ping() }
     func abandon() { inner.abandon() }
 }
 
@@ -242,9 +247,9 @@ extension VMSuites {
             let s = try StuckServed(StuckHost(stuck: [.boot]))
             s.scheduler.add("1")
             try await waitFor { s.host.boots == 1 }
-            #expect(s.grace.sleeping == 0, "a boot is bounded by the start limit, not the grace")
+            #expect(s.grace.sleeping == 1, "a boot is bounded by the start limit, and pinged meanwhile")
             s.clock.advance(by: .seconds(5 * 60))
-            try await waitFor { s.grace.sleeping == 1 }
+            try await waitFor { s.grace.sleeping == 2 }
             s.grace.advance(by: .seconds(10))
             try await s.expectLost()
         }
@@ -330,6 +335,59 @@ extension VMSuites {
             s.scheduler.add("2")
             try await waitFor { s.jobBoots.count == 1 }
             await s.shutDown()
+        }
+
+        /// The check's VM, with the check's bounds.
+        func checkVM(_ s: Supervisor) async throws {
+            _ = try await s.runOnBase(
+                mode: .check, image: Supervisor.checkImage, setup: nil, config: Data(), cpus: 2, memoryGiB: 1,
+                diskGiB: 1, bootLimit: { try await Task.sleep(for: .seconds(300)) },
+                limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), output: { _ in })
+        }
+
+        @Test func aHostThatStopsAnsweringDuringTheChecksBootIsLostWithinFifteenSeconds() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            // Stopped whole, like SIGSTOP: neither the boot nor a ping answers.
+            let host = StuckHost(stuck: [.boot, .ping])
+            let grace = ManualClock()
+            let s = Supervisor(
+                host: host, relay: f.relay, hostBundle: f.root, grace: { try await grace.sleep(for: $0) })
+            let check = Task { try await checkVM(s) }
+            try await waitFor { host.boots == 1 && grace.sleeping == 1 }
+            grace.advance(by: .seconds(5))
+            try await waitFor { grace.sleeping == 1 }
+            #expect(!s.loss.isLost, "a ping has its 10 s to answer")
+            grace.advance(by: .seconds(10))
+            let error = await #expect(throws: CatflapError.self) { try await check.value }
+            #expect(error?.description == "the VM host stopped answering")
+            #expect(host.abandoned == 1)
+        }
+
+        @Test func theServiceAnswersAPing() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            try await XPCHost(f.host(FakeEngine())).connection().ping()
+        }
+
+        @Test func aBootThatWaitsLongIsNotLostWhileThePingsAnswer() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let host = StuckHost(stuck: [.boot])
+            let grace = ManualClock()
+            let s = Supervisor(
+                host: host, relay: f.relay, hostBundle: f.root, grace: { try await grace.sleep(for: $0) })
+            let check = Task { try await checkVM(s) }
+            try await waitFor { host.boots == 1 }
+            for _ in 0..<12 {
+                try await waitFor { grace.sleeping == 1 }
+                grace.advance(by: .seconds(5))
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!s.loss.isLost && host.abandoned == 0)
+            check.cancel()
+            host.abandon()
+            _ = try? await check.value
         }
 
         @Test func aLeftoversAskThatIsNeverAnsweredLosesTheHostAndEveryLaterAskFailsAtOnce() async throws {

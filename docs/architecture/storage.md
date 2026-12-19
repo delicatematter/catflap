@@ -20,7 +20,7 @@ How [invariant 4](../../INVARIANTS.md) holds. Code: `VMHost.swift`, `Storage.swi
 **Given up:** a prep VM's disk is not unlinked, so a `kill -9` during a prep leaves a half-written base in its run folder until the next start.
 
 ### The console is never a file
-**Chose:** console output streams to the caller and is not kept. Planned: the last lines per VM, in memory, for a log window.
+**Chose:** console output streams to the caller and is not kept. The menu bar app keeps the last lines of the last few VMs in memory, for its Logs window ([menubar.md](menubar.md)).
 **Over:** a log file.
 **Because:** a log is a job's output outliving the job.
 

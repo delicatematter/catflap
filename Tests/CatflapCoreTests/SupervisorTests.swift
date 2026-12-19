@@ -38,6 +38,8 @@ final class FakeEngine: Engine, @unchecked Sendable {
     let prepFailures: Int
     /// A stop that never ends the VM: it returns only after 30 s.
     let stopHangs: Bool
+    /// Only job VMs' stops hang, so a base can still be built.
+    let jobStopHangs: Bool
     /// What this engine's prep VMs write, so two engines' bases differ.
     let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
@@ -49,8 +51,10 @@ final class FakeEngine: Engine, @unchecked Sendable {
 
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
-        prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false
+        prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false,
+        jobStopHangs: Bool = false
     ) {
+        self.jobStopHangs = jobStopHangs
         self.stopHangs = stopHangs
         self.prepFailures = prepFailures
         self.console = console
@@ -67,7 +71,7 @@ final class FakeEngine: Engine, @unchecked Sendable {
         let handles = try spec.disks.map {
             $0.readOnly ? try FileHandle(forReadingFrom: $0.url) : try FileHandle(forUpdating: $0.url)
         }
-        let machine = FakeMachine(stopHangs: stopHangs)
+        let machine = FakeMachine(stopHangs: stopHangs || (jobStopHangs && mode != "prep"))
         var boot = Boot(spec: spec, mode: mode, handles: handles, configAtStart: Data())
         boot.configAtStart = boot.contents(handles.count - 1)
         let number = lock.withLock {

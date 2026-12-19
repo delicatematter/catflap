@@ -24,7 +24,7 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Because:** a scheduler that fails at once forever would spin the process. Decided while building.
 
 ### No VM runs until a job waits
-**Chose:** `serve` first runs the isolation check and builds the base disk, so no job's limit holds a first-time build. A failed check ends `serve`. A failed build is tried again after 5 s, doubling to 2 minutes: the Mac may start Catflap before its network is up. Then each scheduler is asked for an offer only while a slot is free, and each offer gets a fresh VM. With more offers than slots, the rest wait with their scheduler.
+**Chose:** `serve` first runs the isolation check and builds the base disk, so no job's limit holds a first-time build. With no scheduler in the settings, no base is built. A failed check ends `serve`. A failed build is tried again after 5 s, doubling to 2 minutes: the Mac may start Catflap before its network is up. Then each scheduler is asked for an offer only while a slot is free, and each offer gets a fresh VM. With more offers than slots, the rest wait with their scheduler.
 **Over:** a pool of idle VMs, each holding a registered runner.
 **Because:** an idle VM holds memory and a credential for nothing.
 **Given up:** a job waits for its VM to boot: about 2.5 s for the runner image, until Docker answers.
@@ -47,4 +47,4 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 ### The menu reads a state stream
 **Chose:** `Dispatcher.states` carries each change. Per VM it gives the label, the start time, and the CPUs and memory the VM was given. It also gives the last 5 ended jobs, kept in memory only. CPU and memory in use are not measured.
 **Over:** showing a number for use.
-**Because:** Virtualization.framework reports no use per VM, and each VM runs in a system process the API does not name. What the menu shows is still open.
+**Because:** Virtualization.framework reports no use per VM, and each VM runs in a system process the API does not name. What the menu shows is still open. The state also says whether the dispatcher is paused.

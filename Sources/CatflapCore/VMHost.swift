@@ -46,6 +46,8 @@ protocol VMHost: Sendable {
     func leftovers() async throws -> [String]
     /// The host's own tries at the network and at the owner's credential.
     func probe() async throws -> [CheckReport.Probe]
+    /// Answers at once, apart from the host's work: the host still runs.
+    func ping() async throws
     /// Gives up on a host that stopped answering. It stops its VMs and exits.
     func abandon()
 }
@@ -121,6 +123,8 @@ actor VMHostCore: VMHost {
             stateDirectory: FileManager.default.temporaryDirectory,
             bases: BaseStore(directory: (support.first ?? FileManager.default.temporaryDirectory).appending(path: "bases")))
     }
+
+    nonisolated func ping() {}
 
     func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
         deadlines.start(id, lifetime: request.lifetime)

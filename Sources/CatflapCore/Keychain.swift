@@ -13,12 +13,16 @@ public struct Keychain: Sendable {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
 
+    /// Replaces the secret in place, so a failed store keeps the old one.
     public func set(_ secret: String, account: String) throws {
-        SecItemDelete(query(account) as CFDictionary)
-        var add = query(account)
-        add[kSecValueData as String] = Data(secret.utf8)
-        add[kSecAttrLabel as String] = "Catflap \(account)"
-        let status = SecItemAdd(add as CFDictionary, nil)
+        var status = SecItemUpdate(
+            query(account) as CFDictionary, [kSecValueData as String: Data(secret.utf8)] as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = query(account)
+            add[kSecValueData as String] = Data(secret.utf8)
+            add[kSecAttrLabel as String] = "Catflap \(account)"
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
         guard status == errSecSuccess else { throw CatflapError("could not store it in the keychain: \(Self.message(status))") }
     }
 
@@ -34,6 +38,13 @@ public struct Keychain: Sendable {
             throw CatflapError("could not read the keychain: \(Self.message(status))")
         }
         return s
+    }
+
+    /// Whether an item is stored. Reads no secret, so it asks for no approval.
+    public func has(account: String) -> Bool {
+        var q = query(account)
+        q[kSecReturnAttributes as String] = true
+        return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
     }
 
     /// The VM host's try at reading `account`, with no dialog: `read`, `none`
@@ -74,4 +85,24 @@ public func readGitHubToken(_ input: Data) throws -> String {
     let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard token.wholeMatch(of: /[A-Za-z0-9_]{20,255}/) != nil else { throw CatflapError("that is not a GitHub token") }
     return token
+}
+
+/// Where the Settings window puts the token. It is never read back to be shown.
+public protocol TokenStore: Sendable {
+    var isSet: Bool { get }
+    func set(_ input: Data) throws
+    @discardableResult func remove() throws -> Bool
+}
+
+/// The owner's GitHub token, as the Settings window and `catflap credential` keep it.
+public struct GitHubCredential: TokenStore {
+    public var keychain: Keychain
+
+    public init(keychain: Keychain = Keychain()) { self.keychain = keychain }
+
+    public var isSet: Bool { keychain.has(account: "github") }
+    public func token() throws -> String? { try keychain.get(account: "github") }
+    public func set(_ input: Data) throws { try keychain.set(try readGitHubToken(input), account: "github") }
+    /// False if there was none.
+    @discardableResult public func remove() throws -> Bool { try keychain.remove(account: "github") }
 }

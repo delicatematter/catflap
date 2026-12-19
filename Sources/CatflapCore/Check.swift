@@ -29,6 +29,11 @@ public struct CheckReport: Sendable {
         /// devices found; refused, accepted, or unreadable if it could not try.
         /// Host: the entitlement names, then denied, open, failed, read or none.
         public var result: String
+        /// As `catflap check` prints it.
+        public var line: String {
+            "\(ok ? "ok  " : "FAIL") \(kind.rawValue.padding(toLength: 6, withPad: " ", startingAt: 0)) \(target) \(result)"
+        }
+
         public var ok: Bool {
             switch kind {
             case .local: ["refused", "no-answer"].contains(result)
@@ -60,6 +65,12 @@ public struct CheckReport: Sendable {
     }
 
     public var passed: Bool { failures.isEmpty }
+
+    /// The check's failing lines as `catflap check` prints them: each failed
+    /// probe's line, then each other reason.
+    public var failingLines: [String] {
+        probes.filter { !$0.ok }.map(\.line) + failures.filter { !$0.hasPrefix("probe ") || $0.hasPrefix("probe VM") }
+    }
 
     /// One line per reason the check fails.
     public var failures: [String] {

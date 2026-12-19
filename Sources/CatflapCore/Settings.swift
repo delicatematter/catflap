@@ -165,3 +165,102 @@ public struct SchedulerSettings: Sendable, Equatable, Decodable {
         options = try c.decodeIfPresent([String: String].self, forKey: .options) ?? [:]
     }
 }
+
+extension Settings {
+    /// What the app runs with no settings file: the GitHub Actions runner image, and no scheduler yet.
+    public static let standard = Settings(
+        image: "ghcr.io/actions/actions-runner:latest", setup: "actions-runner",
+        command: ["/usr/local/bin/catflap-with-docker", "/home/runner/run.sh"])
+
+    /// The JSON `parse` reads, with every key.
+    public func json() -> Data {
+        var file: [String: Any] = [
+            "image": image, "command": command, "cpus": cpus, "memoryGiB": memoryGiB, "diskGiB": diskGiB,
+            "maxVMs": maxVMs, "jobLimitMinutes": Int(jobLimit.components.seconds / 60),
+            "startLimitMinutes": Int(startLimit.components.seconds / 60),
+            "schedulers": schedulers.map { ["kind": $0.kind, "options": $0.options] },
+        ]
+        if let setup { file["setup"] = setup }
+        // Every value is a string, a number or a list or map of those, so this cannot throw.
+        return (try? JSONSerialization.data(
+            withJSONObject: file, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
+    }
+}
+
+/// The app's settings, as JSON in its own container.
+public struct SettingsFile: Sendable {
+    public var url: URL
+
+    public init(url: URL) { self.url = url }
+
+    /// `Application Support/Catflap/settings.json`, inside the sandbox container.
+    public static func inContainer() -> SettingsFile {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return SettingsFile(url: support.appending(path: "Catflap/settings.json"))
+    }
+
+    /// `Settings.standard` if there is no file.
+    public func load() throws -> Settings {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .standard }
+        return try Settings.load(url)
+    }
+
+    public func save(_ settings: Settings) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try settings.json().write(to: url, options: .atomic)
+    }
+}
+
+/// What the Settings window edits: the GitHub schedulers and the caps. The
+/// image, setup script, command and other schedulers' kinds stay as they are.
+public struct SettingsForm: Sendable, Equatable {
+    public struct GitHub: Sendable, Equatable, Identifiable {
+        public var id = UUID()
+        public var url: String
+        public var name: String
+
+        public init(url: String = "", name: String = "") {
+            self.url = url
+            self.name = name
+        }
+    }
+
+    public var github: [GitHub]
+    public var cpus: Int
+    public var memoryGiB: Int
+    public var diskGiB: Int
+    public var maxVMs: Int
+    public var jobLimitMinutes: Int
+    public var startLimitMinutes: Int
+
+    public init(_ settings: Settings) {
+        github = settings.schedulers.filter { $0.kind == "github" }.map {
+            GitHub(url: $0.options["url"] ?? "", name: $0.options["name"] ?? "")
+        }
+        cpus = settings.cpus
+        memoryGiB = settings.memoryGiB
+        diskGiB = settings.diskGiB
+        maxVMs = settings.maxVMs
+        jobLimitMinutes = Int(settings.jobLimit.components.seconds / 60)
+        startLimitMinutes = Int(settings.startLimit.components.seconds / 60)
+    }
+
+    /// `base` with this form's values, checked as `catflap serve` checks a
+    /// file. The GitHub schedulers go after any others.
+    public func settings(over base: Settings) throws -> Settings {
+        var s = base
+        s.cpus = cpus
+        s.memoryGiB = memoryGiB
+        s.diskGiB = diskGiB
+        s.maxVMs = maxVMs
+        s.jobLimit = .seconds(jobLimitMinutes * 60)
+        s.startLimit = .seconds(startLimitMinutes * 60)
+        let github = try github.map { g in
+            let options = ["url": g.url.trimmingCharacters(in: .whitespaces), "name": g.name.trimmingCharacters(in: .whitespaces)]
+            _ = try GitHubTarget(options: options)
+            return SchedulerSettings(kind: "github", options: options)
+        }
+        s.schedulers = base.schedulers.filter { $0.kind != "github" } + github
+        return try Settings.parse(s.json())
+    }
+}

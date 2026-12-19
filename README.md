@@ -18,7 +18,19 @@ Nothing a job writes outlives it. See [docs/architecture/isolation.md](docs/arch
 
 What always holds is in [INVARIANTS.md](INVARIANTS.md); the architecture notes are in [docs/](docs/architecture/README.md).
 
-Right now this is the headless core: a command line tool over the `CatflapCore` library. The menu bar app and GitHub runners come next; the plan is one `Catflap.app` from the GitHub releases, with the relay inside it.
+Catflap is one `Catflap.app`: a menu bar app, and the same executable as a command line tool.
+
+## Install
+
+```sh
+gh api repos/delicatematter/catflap/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh
+```
+
+This downloads `Catflap.zip` from the latest GitHub release, puts `Catflap.app` in `/Applications` (or `~/Applications`), and opens it. Once the repo is public, `curl -fsSL https://raw.githubusercontent.com/delicatematter/catflap/main/install.sh | sh` does the same. No release exists yet.
+
+## Start
+
+Open `Catflap.app`. It lives in the menu bar: a closed flap when nothing runs, a cat and a count when VMs run, and a red dot when the isolation check has not passed. It runs the check, then the schedulers from Settings. Settings takes the GitHub address and name, the token, and the caps. Start at Login is a switch in the menu, off until you turn it on.
 
 ## Build
 
@@ -28,7 +40,7 @@ Needs macOS 26 or later on Apple silicon, Xcode, Go, and Apple's `container` too
 scripts/build.sh
 ```
 
-This builds `build/Catflap.app`, signs it ad hoc, and puts the kernel and a small Alpine initrd inside it.
+This builds `build/Catflap.app`, signs it ad hoc, and puts the kernel and a small Alpine initrd inside it. `scripts/release.sh` also zips it as `build/Catflap.zip` for a release.
 
 ## Run
 
@@ -64,5 +76,5 @@ A settings file, with every key. All but `image` and `command` are optional; the
 
 ```sh
 (cd relay && go test ./...)
-swift test
+xcrun swift test
 ```
