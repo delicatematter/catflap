@@ -85,7 +85,12 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     func report(_ c: Connection) { lock.withLock { reporter }?(c) }
 
     func add(_ id: String, label: String? = nil, config: Data = Data("cfg".utf8)) {
-        let offer = Offer(id: Offer.ID(id), label: label ?? "job \(id)", config: config)
+        add(Offer(id: Offer.ID(id), label: label ?? "job \(id)", config: config))
+    }
+
+    func add(_ id: String, job: JobLabel) { add(Offer(id: Offer.ID(id), label: job, config: Data("cfg".utf8))) }
+
+    private func add(_ offer: Offer) {
         let w = lock.withLock { () -> CheckedContinuation<Offer, Error>? in
             if let w = waiter {
                 waiter = nil
@@ -126,7 +131,7 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         }
     }
 
-    func started(_ id: Offer.ID) async throws -> String? {
+    func started(_ id: Offer.ID) async throws -> JobLabel? {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                 let done = lock.withLock { () -> Result<Void, Error>? in

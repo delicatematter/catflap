@@ -97,6 +97,8 @@ public struct MenuModel: Sendable, Equatable {
     public struct VMRow: Sendable, Equatable, Identifiable {
         public var id: UUID
         public var label: String
+        /// After the label: `PR 2903` or `main`, at most 18 characters.
+        public var ref: String? = nil
         /// Nil once the VM runs its job.
         public var word: RowWord?
         public var time: String
@@ -124,6 +126,7 @@ public struct MenuModel: Sendable, Equatable {
         public var id: UUID
         public var mark: Mark
         public var label: String
+        public var ref: String?
         public var note: String?
         public var duration: String
     }
@@ -191,7 +194,7 @@ public struct MenuModel: Sendable, Equatable {
             ] : []
         let queued = state.queued.map {
             VMRow(
-                id: $0.id, label: $0.label, word: .queued, time: "", cpu: Amount(text: "", fraction: nil),
+                id: $0.id, label: $0.label, ref: $0.job.shortRef, word: .queued, time: "", cpu: Amount(text: "", fraction: nil),
                 memory: Amount(text: "", fraction: nil), stoppable: false)
         }
         vms = base + state.vms.map { vm in
@@ -215,12 +218,12 @@ public struct MenuModel: Sendable, Equatable {
                     ]
                 } ?? [RowWord.starting.rawValue]
             let details =
-                [vm.label] + phase + [
+                vm.job.lines + phase + [
                     "CPU \(cores.map { "\(Self.tenths($0)) of " } ?? "")\(Self.cores(vm.cpus))",
                     "Memory \(gib.map { "\(Self.tenths($0)) of " } ?? "")\(vm.memoryGiB) GB",
                 ]
             return VMRow(
-                id: vm.id, label: vm.label, word: vm.startedAt == nil ? .starting : nil,
+                id: vm.id, label: vm.label, ref: vm.job.shortRef, word: vm.startedAt == nil ? .starting : nil,
                 time: Self.clock(ran ?? 0), cpu: cpu, memory: memory, stoppable: true, details: details)
         } + queued
         let cpuCap = settings.maxVMs * settings.cpus, memoryCap = settings.maxVMs * settings.memoryGiB
@@ -237,7 +240,7 @@ public struct MenuModel: Sendable, Equatable {
         recent = state.recent.map { e in
             let (mark, note) = Self.result(e.ending)
             return RecentRow(
-                id: e.id, mark: mark, label: e.label, note: note,
+                id: e.id, mark: mark, label: e.label, ref: e.job.shortRef, note: note,
                 duration: e.startedAt.map { Self.duration(e.endedAt.timeIntervalSince($0)) } ?? "–")
         }
         self.check = check

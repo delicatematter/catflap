@@ -881,6 +881,22 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        /// Issue 53: the short ref follows the name; the run id stays out.
+        @Test func aNotificationNamesTheJobsPullRequestOrBranch() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add(
+                "1", job: JobLabel(repository: "acme/app", name: "build", ref: "PR 2903", run: "Run 20000000078"))
+            try await until { b.notifier.posted.count == 1 }
+            #expect(b.notifier.posted == ["acme/app: build (PR 2903) started"])
+            b.bar.stop(b.model().vms[0].id)
+            try await until { b.notifier.posted.count == 2 }
+            #expect(b.notifier.posted[1].hasPrefix("acme/app: build (PR 2903) stopped"))
+            await b.shutDown()
+        }
+
         @Test func aJobThatStartsAndEndsPostsTwoNotificationsAndNoneWhenTheItemIsOff() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))

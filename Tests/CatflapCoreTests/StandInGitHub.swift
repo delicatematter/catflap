@@ -36,7 +36,7 @@ final class StandInGitHub: @unchecked Sendable {
     private var nextMessageID = 1
     private var available: Set<Int64> = []
     private var acquiredIDs: Set<Int64> = []
-    private var jobs: [Int64: (repo: String, name: String)] = [:]
+    private var jobs: [Int64: (repo: String, name: String, ref: String)] = [:]
     /// Jobs assigned to the scale set and not completed: the statistics' demand.
     private var assignedIDs: Set<Int64> = []
     private var nextRunnerID: Int64 = 1
@@ -142,18 +142,23 @@ final class StandInGitHub: @unchecked Sendable {
         }
     }
 
-    func job(_ type: String, _ id: Int64, runner: String? = nil, repo: String = "acme/app", name: String = "build")
-        -> [String: Any]
-    {
+    /// Shaped like GitHub's: the run id is the job's id plus 20 billion, and `ref` is
+    /// what the workflow ref ends in. A pull request's is `refs/pull/<n>/merge`.
+    func job(
+        _ type: String, _ id: Int64, runner: String? = nil, repo: String = "acme/app", name: String = "build",
+        ref: String = "refs/heads/main"
+    ) -> [String: Any] {
         var m: [String: Any] = [
             "messageType": type, "runnerRequestId": id, "repositoryName": repo, "jobDisplayName": name,
-            "ownerName": "acme",
+            "ownerName": "acme", "workflowRunId": 20_000_000_000 + id,
+            "jobWorkflowRef": "\(repo)/.github/workflows/ci.yml@\(ref)",
+            "eventName": ref.hasPrefix("refs/pull/") ? "pull_request" : "push",
         ]
         if let runner { m["runnerName"] = runner }
         if type == "JobAvailable" {
             lock.withLock {
                 available.insert(id)
-                jobs[id] = (repo, name)
+                jobs[id] = (repo, name, ref)
             }
         }
         return m
@@ -300,8 +305,8 @@ final class StandInGitHub: @unchecked Sendable {
                 return got
             }
             for id in got where assignedMessages {
-                let j = lock.withLock { jobs[id] } ?? ("acme/app", "build")
-                push([job("JobAssigned", id, repo: j.repo, name: j.name)])
+                let j = lock.withLock { jobs[id] } ?? ("acme/app", "build", "refs/heads/main")
+                push([job("JobAssigned", id, repo: j.repo, name: j.name, ref: j.ref)])
             }
             let answer: [String: Any] = ["count": got.count, "value": got]
             if acquireDelay > 0 {

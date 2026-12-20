@@ -60,7 +60,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     private struct Waiting {
         var job: Int64
-        var label: String
+        var label: JobLabel
     }
 
     private struct Runner {
@@ -70,7 +70,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         /// Removed if the runner never takes a job.
         var registration: Int64?
         /// The job's label, learned when it started.
-        var label: String?
+        var label: JobLabel?
         var started = false
         var done = false
         var result = JobResult.unknown
@@ -118,7 +118,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         return offer
     }
 
-    public func started(_ id: Offer.ID) async throws -> String? {
+    public func started(_ id: Offer.ID) async throws -> JobLabel? {
         try await wait(Signal(runner: id.raw, done: false))
         return runners[id.raw]?.label
     }
@@ -291,7 +291,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     }
 
     private func handle(_ m: JobMessage) async {
-        let label = "\(m.repositoryName ?? "?"): \(m.jobDisplayName ?? "?")"
+        let label = Self.label(m)
         switch m.messageType {
         case "JobAvailable":
             guard let id = m.runnerRequestId, !hasRunner(id), !available.contains(where: { $0.job == id }),
@@ -338,6 +338,24 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         }
     }
 
+    /// Read only from the message, so no job costs a GitHub call. The workflow
+    /// ref ends in `@refs/pull/2903/merge`, `@refs/heads/main` or `@refs/tags/v1.2`.
+    /// A reusable workflow's job carries that workflow's own ref.
+    static func label(_ m: JobMessage) -> JobLabel {
+        var ref: String?
+        if let full = m.jobWorkflowRef?.value, let at = full.range(of: "@refs/") {
+            let rest = full[at.upperBound...]
+            if let pr = rest.wholeMatch(of: /pull\/([0-9]{1,10})\/(?:merge|head)/).flatMap({ Int64($0.1) }), pr > 0 {
+                ref = "PR \(pr)"
+            } else if let name = rest.wholeMatch(of: /(?:heads|tags)\/(.+)/) {
+                ref = String(name.1)
+            }
+        }
+        return JobLabel(
+            repository: m.repositoryName ?? "?", name: m.jobDisplayName ?? "?", ref: ref,
+            run: m.workflowRunId?.value.flatMap { $0 > 0 ? "Run \($0)" : nil })
+    }
+
     private func forget(_ job: Int64) {
         available.removeAll { $0.job == job }
         assigned.removeAll { $0.job == job }
@@ -355,7 +373,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 return
             }
             runners[name]?.registration = registration
-            deliver(Offer(id: Offer.ID(name), label: job?.label ?? target.name, config: Data(config.utf8)))
+            deliver(Offer(id: Offer.ID(name), label: job?.label ?? JobLabel(name: target.name), config: Data(config.utf8)))
         } catch {
             runners[name] = nil
             if !(error is CancellationError) { log("\(error)") }

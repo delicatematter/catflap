@@ -9,7 +9,7 @@ public protocol Scheduler: AnyObject, Sendable {
     func nextOffer() async throws -> Offer
     /// Returns once the scheduler says the offer's job started, with the job's
     /// label if the scheduler learned it only then. Cancelled when the VM ends first.
-    func started(_ id: Offer.ID) async throws -> String?
+    func started(_ id: Offer.ID) async throws -> JobLabel?
     /// Returns once the scheduler says the offer's job is over, with how it
     /// ended. The VM is stopped if it still runs `Dispatcher.doneGrace` later.
     func done(_ id: Offer.ID) async throws -> JobResult
@@ -48,15 +48,18 @@ public struct Offer: Sendable {
     public static let maxConfig = 64 * 1024
 
     public var id: ID
-    /// Shown, never acted on.
-    public var label: String
+    public var label: JobLabel
     /// Reaches the VM, and nowhere else, as `CATFLAP_OFFER` in base64.
     public var config: Data
 
-    public init(id: ID, label: String, config: Data) {
+    public init(id: ID, label: JobLabel, config: Data) {
         self.id = id
         self.label = label
         self.config = config
+    }
+
+    public init(id: ID, label: String, config: Data) {
+        self.init(id: id, label: JobLabel(name: label), config: config)
     }
 
     /// A label that is safe to show: no control or format characters, at most
@@ -76,6 +79,50 @@ public struct Offer: Sendable {
         }
         return out
     }
+}
+
+/// What a scheduler tells of a job. Shown, never acted on.
+public struct JobLabel: Sendable, Equatable {
+    public var repository: String?
+    /// The job's name, or the scale set's until a job is named.
+    public var name: String
+    /// What the job runs for: `PR 2903`, or a branch or tag like `main`.
+    public var ref: String?
+    /// `Run 20000000078`: only in the submenu, since a run id is too wide for a row.
+    public var run: String?
+
+    public init(repository: String? = nil, name: String, ref: String? = nil, run: String? = nil) {
+        self.repository = repository
+        self.name = name
+        self.ref = ref
+        self.run = run
+    }
+
+    public static let maxShortRef = 18
+
+    /// The row's words without the ref: `acme/app: build`.
+    public var text: String { Offer.cleanLabel(repository.map { "\($0): \(name)" } ?? name) }
+
+    /// The ref as a row shows it: past 18 characters, cut in the middle, so
+    /// `feature/…-cleanup` keeps both ends.
+    public var shortRef: String? {
+        guard let ref else { return nil }
+        guard ref.count > Self.maxShortRef else { return ref }
+        let keep = Self.maxShortRef - 1
+        return ref.prefix(keep - keep / 2) + "…" + ref.suffix(keep / 2)
+    }
+
+    /// The name and its ref, for a notification: `acme/app: build (PR 2903)`.
+    public var titled: String { shortRef.map { "\(text) (\($0))" } ?? text }
+
+    /// Each part cleaned and cut on its own, so a long name never cuts the ref.
+    public var cleaned: JobLabel {
+        JobLabel(
+            repository: repository.map(Offer.cleanLabel), name: Offer.cleanLabel(name),
+            ref: ref.map(Offer.cleanLabel), run: run.map(Offer.cleanLabel))
+    }
+
+    public var lines: [String] { [repository, name, ref, run].compactMap { $0 } }
 }
 
 /// How a scheduler says a job ended. The words come from outside, so only

@@ -68,6 +68,37 @@ import Testing
         #expect(menu.items[5].isSeparatorItem)
     }
 
+    /// Issue 53: the name is cut, never the ref; a long branch is cut in the middle.
+    @Test func aLongJobNameIsCutAndItsRefStillShows() {
+        let branch = "feature/rework-the-whole-cleanup"
+        let vm = Dispatcher<ContinuousClock>.VM(
+            id: UUID(),
+            job: JobLabel(
+                repository: "acme/app", name: String(repeating: "x", count: 200), ref: branch, run: "Run 20000000078"
+            ).cleaned,
+            startedAt: now, cpus: 4, memoryGiB: 8)
+        let m = MenuModel(
+            state: Dispatcher<ContinuousClock>.State(vms: [vm]), running: true, check: .passed, checkLines: [],
+            settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: now)
+        let r = m.vms[0]
+        #expect(r.label.count == Offer.maxLabel && r.label.hasPrefix("acme/app: xx"))
+        #expect(r.ref == "feature/r…-cleanup")
+        #expect(Array(r.details[2...3]) == [branch, "Run 20000000078"])
+
+        let font = NSFont.menuFont(ofSize: 13)
+        let label = RowView.width(r.label, font)
+        for shown in ["PR 2903", "main"] {
+            let ref = RowView.width(shown, font)
+            let fit = RowView.fit(label: label, ref: ref, maxWidth: RowView.runningLabelWidth)
+            #expect(fit.ref == ref)
+            #expect(fit.label > 0 && fit.label < label)
+            #expect(fit.label + RowView.refGap + fit.ref <= RowView.runningLabelWidth)
+        }
+        // Wider than a running row's room: the ref alone stays on the line.
+        let wide = RowView.fit(label: label, ref: RowView.width(r.ref ?? "", font), maxWidth: RowView.runningLabelWidth)
+        #expect(wide.ref <= RowView.runningLabelWidth)
+    }
+
     @Test func aStartingJobHasNoRunTimeOrTimeLimitAndShowsWhatItWasGiven() {
         #expect(row().details == ["repo · build", "Starting", "CPU 4 cores", "Memory 8 GB"])
     }

@@ -41,17 +41,21 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     public struct Queued: Sendable, Equatable, Identifiable {
         public var id: UUID
-        public var label: String
+        public var job: JobLabel
+        public var label: String { job.text }
 
-        public init(id: UUID, label: String) {
+        public init(id: UUID, job: JobLabel) {
             self.id = id
-            self.label = label
+            self.job = job
         }
+
+        public init(id: UUID, label: String) { self.init(id: id, job: JobLabel(name: label)) }
     }
 
     public struct VM: Sendable, Equatable, Identifiable {
         public var id: UUID
-        public var label: String
+        public var job: JobLabel
+        public var label: String { job.text }
         /// Once the VM is running; nil while it is prepared or boots.
         public var startedAt: Date?
         public var cpus: Int
@@ -60,31 +64,45 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         public var jobLimit: Duration
 
         public init(
-            id: UUID, label: String, startedAt: Date?, cpus: Int, memoryGiB: Int,
+            id: UUID, job: JobLabel, startedAt: Date?, cpus: Int, memoryGiB: Int,
             jobLimit: Duration = Settings.defaultJobLimit
         ) {
             self.id = id
-            self.label = label
+            self.job = job
             self.startedAt = startedAt
             self.cpus = cpus
             self.memoryGiB = memoryGiB
             self.jobLimit = jobLimit
         }
+
+        public init(
+            id: UUID, label: String, startedAt: Date?, cpus: Int, memoryGiB: Int,
+            jobLimit: Duration = Settings.defaultJobLimit
+        ) {
+            self.init(
+                id: id, job: JobLabel(name: label), startedAt: startedAt, cpus: cpus, memoryGiB: memoryGiB,
+                jobLimit: jobLimit)
+        }
     }
 
     public struct Ended: Sendable, Equatable {
         public var id: UUID
-        public var label: String
+        public var job: JobLabel
+        public var label: String { job.text }
         public var startedAt: Date?
         public var endedAt: Date
         public var ending: Ending
 
-        public init(id: UUID, label: String, startedAt: Date?, endedAt: Date, ending: Ending) {
+        public init(id: UUID, job: JobLabel, startedAt: Date?, endedAt: Date, ending: Ending) {
             self.id = id
-            self.label = label
+            self.job = job
             self.startedAt = startedAt
             self.endedAt = endedAt
             self.ending = ending
+        }
+
+        public init(id: UUID, label: String, startedAt: Date?, endedAt: Date, ending: Ending) {
+            self.init(id: id, job: JobLabel(name: label), startedAt: startedAt, endedAt: endedAt, ending: ending)
         }
     }
 
@@ -425,7 +443,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 continue
             }
             // Another scheduler may have taken the last slot meanwhile.
-            let queued = Queued(id: UUID(), label: Offer.cleanLabel(offer.label))
+            let queued = Queued(id: UUID(), job: offer.label.cleaned)
             if free <= 0 {
                 state.queued.append(queued)
                 publish.yield(state)
@@ -544,15 +562,15 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     // MARK: VMs
 
     private func start(_ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, retired: Flag, taken: C.Instant) {
-        let label = Offer.cleanLabel(offer.label)
+        let shown = offer.label.cleaned
         let id = UUID()
         live.insert(key)
         state.vms.append(
             VM(
-                id: id, label: label, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB,
+                id: id, job: shown, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB,
                 jobLimit: settings.jobLimit))
         publish.yield(state)
-        log("starting \(label)")
+        log("starting \(shown.text)")
         // The settings of this moment: a later `apply` does not change a running VM.
         let job = Job(
             image: settings.image, setup: setup, command: settings.command,
@@ -593,7 +611,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             if outcome == .timedOut, let result = over.result {
                 switch (began.isSet, result) {
                 case (true, .succeeded):
-                    log("the VM of \(Offer.cleanLabel(offer.label)) did not shut down by itself after its job succeeded, and was ended")
+                    log("the VM of \(offer.label.text) did not shut down by itself after its job succeeded, and was ended")
                     ending = .outcome(.exited(0))
                 case (true, .failed), (true, .unknown): ending = .runnerLost
                 default: ending = .stopped
@@ -670,17 +688,17 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
     }
 
-    private func relabel(_ id: UUID, _ label: String) {
-        let label = Offer.cleanLabel(label)
-        guard let i = state.vms.firstIndex(where: { $0.id == id }), state.vms[i].label != label else { return }
-        state.vms[i].label = label
+    private func relabel(_ id: UUID, _ job: JobLabel) {
+        let job = job.cleaned
+        guard let i = state.vms.firstIndex(where: { $0.id == id }), state.vms[i].job != job else { return }
+        state.vms[i].job = job
         publish.yield(state)
     }
 
     private func markStarted(_ id: UUID) {
         guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
         state.vms[i].startedAt = Date()
-        announce(.started(label: state.vms[i].label))
+        announce(.started(label: state.vms[i].job.titled))
         publish.yield(state)
     }
 
@@ -691,12 +709,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             let vm = state.vms.remove(at: i)
             let endedAt = Date()
             state.recent.insert(
-                Ended(id: id, label: vm.label, startedAt: vm.startedAt, endedAt: endedAt, ending: ending), at: 0)
+                Ended(id: id, job: vm.job, startedAt: vm.startedAt, endedAt: endedAt, ending: ending), at: 0)
             state.recent = Array(state.recent.prefix(Self.recentCount))
             log("ended \(vm.label): \(ending)")
             announce(
                 .ended(
-                    label: vm.label, ending: ending, runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
+                    label: vm.job.titled, ending: ending, runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
         }
         publish.yield(state)
         releaseSlot()

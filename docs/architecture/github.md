@@ -63,6 +63,13 @@ After 3 such counts with no message between, it stops until GitHub sends one, so
 **Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. The capacity header sends the settings' cap, as advice to GitHub.
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
 
+### A job's ref and run come from its messages
+**Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `PR <n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner the statistics started gets its facts with `JobStarted`.
+**Over:** a REST call per job for the run or its pull request.
+**Because:** Catflap does not poll GitHub for a job's details; its messages already carry the ref.
+**Given up:** a job of a reusable workflow carries that workflow's own ref. `workflowRunId` is the run's id, as in its address, not the run's number in its workflow.
+**Not confirmed without a live call:** that a pull request's job carries `refs/pull/<n>/merge`. GitHub documents that ref for `GITHUB_WORKFLOW_REF` on `pull_request`; `pull_request_target` runs on the base branch and shows it.
+
 ### GitHub is not trusted
 **Chose:** every answer is cut off at 1 MiB before it is parsed; the largest known one is 50 job messages. Each call has a deadline. Redirects are refused; only HTTPS is called. Strings from GitHub are data: labels are cleaned, the session id must be a UUID, the config must be base64 of at most 64 KB. An unknown message type is acknowledged and ignored; a malformed one is logged without its body. Log lines name the step and status, never a URL, token or body.
 

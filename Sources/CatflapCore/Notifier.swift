@@ -11,7 +11,7 @@ public enum JobEvent: Sendable, Equatable {
     /// `runTime` is nil when the job never started.
     case ended(label: String, ending: Ending, runTime: TimeInterval?)
 
-    /// Only the job's name, the outcome word and the run time.
+    /// Only the job's name and ref, the outcome word and the run time.
     public var body: String {
         switch self {
         case .started(let label):

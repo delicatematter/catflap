@@ -45,6 +45,10 @@ final class RowView: NSView {
     static let right: CGFloat = width - 17
     /// A job row's values end here; the submenu arrow takes the key equivalents' place.
     static let valuesRight: CGFloat = right - 16
+    // A running row: room for `12.5/16 GB`, and the meter with `15.9/16`.
+    static let cpuRight = valuesRight - 68 - 10
+    static let timeRight = cpuRight - 76
+    static let runningLabelWidth = timeRight - 44 - textX
 
     var row: Row { didSet { if row != oldValue { needsDisplay = true } } }
     /// The pointer is on this row.
@@ -101,17 +105,13 @@ final class RowView: NSView {
         case .vm(let r) where r.word != nil:
             if r.stoppable { submenuArrow(primary) }
             let right = r.stoppable ? Self.valuesRight : Self.right
-            text(r.label, body, primary, x: Self.textX, maxWidth: right - 90 - Self.textX)
+            name(r.label, r.ref, body, primary, secondary, maxWidth: right - 90 - Self.textX)
             if let word = r.word { text(word.rawValue, body, secondary, right: right) }
         case .vm(let r):
             submenuArrow(primary)
-            // Room for `12.5/16 GB` and the meter with `15.9/16`.
-            let memLeft = Self.valuesRight - 68
-            let cpuRight = memLeft - 10
-            let timeRight = cpuRight - 76
-            text(r.label, body, primary, x: Self.textX, maxWidth: timeRight - 44 - Self.textX)
-            text(r.time, digits, primary, right: timeRight)
-            amount(r.cpu, digits, primary, right: cpuRight, meterWidth: 22)
+            name(r.label, r.ref, body, primary, secondary, maxWidth: Self.runningLabelWidth)
+            text(r.time, digits, primary, right: Self.timeRight)
+            amount(r.cpu, digits, primary, right: Self.cpuRight, meterWidth: 22)
             amount(r.memory, digits, primary, right: Self.valuesRight, meterWidth: nil)
         case .totals(let t):
             let half = (Self.right - Self.textX) / 2
@@ -123,7 +123,7 @@ final class RowView: NSView {
             mark(r.mark)
             let durLeft = Self.right - 58
             let noteRight = durLeft - 10
-            text(r.label, body, primary, x: Self.textX, maxWidth: noteRight - 64 - Self.textX)
+            name(r.label, r.ref, body, primary, secondary, maxWidth: noteRight - 64 - Self.textX)
             if let note = r.note {
                 text(note, body, r.mark == .failed ? (hot ? .white : .systemRed) : secondary, right: noteRight)
             }
@@ -172,14 +172,41 @@ final class RowView: NSView {
         }
     }
 
+    static let refGap: CGFloat = 6
+
+    /// How wide the label and the ref may be in `maxWidth`. The label is cut
+    /// first; the ref only when it alone is wider than the row's room.
+    static func fit(label: CGFloat, ref: CGFloat?, maxWidth: CGFloat) -> (label: CGFloat, ref: CGFloat) {
+        guard let full = ref else { return (min(label, maxWidth), 0) }
+        let ref = min(full, maxWidth)
+        return (max(0, min(label, maxWidth - ref - refGap)), ref)
+    }
+
+    static func width(_ s: String, _ font: NSFont) -> CGFloat {
+        ceil(NSAttributedString(string: s, attributes: [.font: font]).size().width)
+    }
+
+    /// The label, then the ref in the secondary color right after it.
+    private func name(
+        _ label: String, _ ref: String?, _ font: NSFont, _ color: NSColor, _ secondary: NSColor, maxWidth: CGFloat
+    ) {
+        let w = Self.fit(label: Self.width(label, font), ref: ref.map { Self.width($0, font) }, maxWidth: maxWidth)
+        let drawn = w.label > 0 ? text(label, font, color, x: Self.textX, maxWidth: w.label) : 0
+        if let ref {
+            text(
+                ref, font, secondary, x: Self.textX + drawn + (drawn > 0 ? Self.refGap : 0), maxWidth: w.ref,
+                lineBreak: .byTruncatingMiddle)
+        }
+    }
+
     /// Draws `s` vertically centered; returns its width.
     @discardableResult
     private func text(
         _ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat? = nil, right: CGFloat? = nil, y: CGFloat? = nil,
-        maxWidth: CGFloat = .greatestFiniteMagnitude
+        maxWidth: CGFloat = .greatestFiniteMagnitude, lineBreak: NSLineBreakMode = .byTruncatingTail
     ) -> CGFloat {
         let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
+        style.lineBreakMode = lineBreak
         let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
         let size = a.size()
         let w = min(ceil(size.width), maxWidth)

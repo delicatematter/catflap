@@ -67,7 +67,7 @@ final class Hostile: Scheduler, @unchecked Sendable {
         return try await inner.nextOffer()
     }
 
-    func started(_ id: Offer.ID) async throws -> String? {
+    func started(_ id: Offer.ID) async throws -> JobLabel? {
         switch startedCall {
         case .hang: await hang()
         case .throwing: throw Failure(description: failure)

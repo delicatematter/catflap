@@ -446,6 +446,61 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// Issue 53: a pull request's number, else the branch, from the job's own messages.
+        @Test func aJobsLineShowsItsPullRequestOrItsBranch() async throws {
+            let g = try GitHubServed(maxVMs: 2)
+            try await g.waitForPolls()
+            g.github.push([
+                g.github.job("JobAssigned", 77, repo: "acme/web", name: "test", ref: "refs/pull/2903/merge"),
+                g.github.job("JobAssigned", 78, name: "release"),
+            ])
+            try await waitFor { g.jobBoots.count == 2 }
+            let model = MenuModel(
+                state: await g.state(), running: true, check: .passed, checkLines: [],
+                settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date())
+            let pr = try #require(model.vms.first { $0.label == "acme/web: test" })
+            #expect(pr.ref == "PR 2903")
+            #expect(Array(pr.details.prefix(4)) == ["acme/web", "test", "PR 2903", "Run 20000000077"])
+            let push = try #require(model.vms.first { $0.label == "acme/app: release" })
+            #expect(push.ref == "main")
+            #expect(Array(push.details.prefix(4)) == ["acme/app", "release", "main", "Run 20000000078"])
+            // Only the scale set's calls: nothing asks GitHub about a run or a pull request.
+            let known = ["/orgs/acme/actions/runners/registration-token", "/actions/runner-registration"]
+            #expect(
+                g.github.requests.allSatisfy { known.contains($0.path) || $0.path.hasPrefix("/as/") || $0.path.hasPrefix("/queue") },
+                "\(Set(g.github.requests.map(\.path)))")
+            await g.shutDown()
+        }
+
+        @Test func aRunIdOfTheWrongTypeLosesOnlyTheRun() throws {
+            let json = #"{"messageType":"JobAssigned","repositoryName":"acme/app","jobDisplayName":"build","workflowRunId":"7"}"#
+            let m = try JSONDecoder().decode(JobMessage.self, from: Data(json.utf8))
+            #expect(GitHubScheduler<ManualClock>.label(m) == JobLabel(repository: "acme/app", name: "build"))
+        }
+
+        @Test(arguments: [
+            ("acme/app/.github/workflows/ci.yml@refs/tags/v1.2", "v1.2"),
+            ("acme/app/.github/workflows/ci.yml@refs/heads/feature/x", "feature/x"),
+            ("acme/app/.github/workflows/ci.yml@refs/pull/7/head", "PR 7"),
+            ("acme/app/.github/workflows/ci.yml@0123abcd", nil),
+        ] as [(String, String?)])
+        func aWorkflowRefGivesThePullRequestOrTheBranchOrTag(ref: String, shown: String?) throws {
+            let json = #"{"messageType":"JobAssigned","jobWorkflowRef":""# + ref + #""}"#
+            let m = try JSONDecoder().decode(JobMessage.self, from: Data(json.utf8))
+            #expect(GitHubScheduler<ManualClock>.label(m).ref == shown)
+        }
+
+        @Test func aRunnerNamedOnlyWhenItsJobStartsGetsItsRefThen() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            #expect(await g.state().vms.first?.job.ref == nil)
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 101, runner: runner, ref: "refs/pull/12/merge")])
+            try await waitForAsync { await g.state().vms.first?.job.ref == "PR 12" }
+            await g.shutDown()
+        }
+
         @Test func jobsAssignedBeforeTheSessionOpenedStartVMs() async throws {
             let g = try GitHubServed(maxVMs: 4)
             g.github.assignWithoutMessage([101, 102, 103, 104])

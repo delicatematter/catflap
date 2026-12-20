@@ -49,6 +49,8 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Message session | `GitHubScheduler.run` | The one long-polled queue on which GitHub sends job messages to a scale set. |
 | Credential | `Keychain`, `catflap credential` | The owner's GitHub token, in the login keychain. Never reaches a VM. |
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |
+| Job label | `JobLabel` | What a scheduler tells of a job, to show: repository, name, job ref and run. |
+| Job ref | `JobLabel.ref` | `PR 2903` when a job runs for a pull request, else its branch or tag. Shown after the name on a row ([menubar.md](menubar.md)). |
 | Slot | `Dispatcher` | Room for one VM under the settings' most VMs at once. An offer is taken only while one is free. |
 | Dispatcher | `Dispatcher` | Asks schedulers for offers while a slot is free, runs each in a fresh VM, and publishes the state the menu shows. |
 | Settings | `Settings`, `SettingsFile`, `catflap serve --config` | What `catflap serve` and the menu bar app run: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
