@@ -59,3 +59,5 @@ jobs:
         run: |
           # shellcheck takes each file's dialect from its shebang.
           docker run --rm -v "$PWD":/src -w /src koalaman/shellcheck:v0.11.0 $(cat "$RUNNER_TEMP/shell-files")
+      - name: release script checks
+        run: sh scripts/release-test.sh

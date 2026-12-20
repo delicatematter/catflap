@@ -5,6 +5,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# The release script passes the version; a plain build is 0.0.0.
+version=${CATFLAP_VERSION:-0.0.0}
+
 alpine=3.25.1
 alpine_sha256=ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
 kernel_src="$HOME/Library/Application Support/com.apple.container/kernels/default.kernel-arm64"
@@ -54,6 +57,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.delicatematter.catflap</string>
 <key>CFBundleName</key><string>Catflap</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleExecutable</key><string>catflap</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
