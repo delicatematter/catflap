@@ -45,7 +45,7 @@ graph LR
 ### The VM host is an XPC service in the bundle
 **Chose:** `Contents/XPCServices/com.delicatematter.catflap.vmhost.xpc`. launchd starts one for each app process, and it ends with that process.
 **Over:** a helper the app starts as a child, or VMs in the app beside a network service.
-**Because:** a child inherits the app's sandbox whole, network entitlement included, so it cannot be narrower than the app. An XPC service gets a sandbox and a container of its own. Measured with an ad hoc signature: `run`, `serve` and `check` reach it from the bare executable; its `connect` fails with "Operation not permitted"; it cannot read the app's `Resources`, so the kernel and initrd sit in its own bundle. The app keeps the network, since a relay it starts inherits it. Decided while building (issue 7).
+**Because:** a child inherits the app's sandbox whole, network entitlement included, so it cannot be narrower than the app. An XPC service gets a sandbox and a container of its own. The app passes it two descriptors per VM, the VM socket end and the console write end. Measured with an ad hoc signature: `run`, `serve` and `check` reach it from the bare executable; its `connect` fails with "Operation not permitted"; it cannot read the app's `Resources`, so the kernel and initrd sit in its own bundle. The app keeps the network, since a relay it starts inherits it. Decided while building (issue 7).
 
 ### The app keeps the clock, and the VM host ends with the app
 **Chose:** the app times every VM and asks the VM host to stop it. Every ask gets 10 s to answer, on a clock that stops while the Mac sleeps; a finish that keeps a base gets 60 s, since it prunes old bases. A wait answers within 5 s, running or stopped, so a hung host shows while a VM runs. A boot gets the start limit, then 10 s to answer its cancel. If the VM host dies, its VMs' jobs fail. When the app's connection ends, the VM host stops every VM and exits, at most 5 s later.
@@ -65,7 +65,7 @@ graph LR
 ### No second Seatbelt profile
 **Chose:** the relay inherits the App Sandbox instead of running under a profile of its own. Decided while building.
 **Over:** a profile for the relay, as the design first said.
-**Because:** a sandboxed process cannot apply a second profile: `sandbox-exec` fails with "Operation not permitted". A Seatbelt profile also cannot express address ranges, so the relay's check does the network filtering either way.
+**Because:** measured: a sandboxed process cannot apply a second profile: `sandbox-exec` fails with "Operation not permitted". A Seatbelt profile also cannot express address ranges, so the relay's check does the network filtering either way.
 **Revisit if:** the relay can be launched outside the app's sandbox with its own profile.
 
 ### The base disk is read-only at the device

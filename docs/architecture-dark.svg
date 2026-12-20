@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 630" width="1010" height="630" role="img" aria-label="Catflap architecture">
+<style>
+.b{fill:none;stroke:#e6edf3;stroke-width:1}
+.z{fill:none;stroke:#8b949e;stroke-width:1}
+.l{fill:none;stroke:#e6edf3;stroke-width:1}
+.g{stroke:#3fb950}
+.r{stroke:#f85149;stroke-dasharray:5 3}
+.rs{stroke:#f85149;stroke-width:1.5}
+text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.n{font-size:13px;fill:#e6edf3}
+.t{font-size:11px;fill:#8b949e}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1L9,5L0,9z" fill="#e6edf3"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1L9,5L0,9z" fill="#3fb950"/></marker>
+</defs>
+<rect x="20" y="96" width="970" height="514" rx="2" class="z"/>
+<text x="32" y="114" class="t">Mac</text>
+<rect x="240" y="134" width="520" height="176" rx="2" class="z"/>
+<text x="312" y="152" class="t">Catflap.app · App Sandbox</text>
+<rect x="240" y="380" width="520" height="210" rx="2" class="z"/>
+<text x="312" y="398" class="t">Linux VM · per job</text>
+<rect x="220" y="24" width="160" height="44" rx="2" class="b"/>
+<text x="300.0" y="50.5" class="n" text-anchor="middle">GitHub</text>
+<rect x="620" y="24" width="160" height="44" rx="2" class="b"/>
+<text x="700.0" y="50.5" class="n" text-anchor="middle">Internet</text>
+<rect x="40" y="194" width="140" height="50" rx="2" class="b"/>
+<text x="110.0" y="223.5" class="n" text-anchor="middle">login keychain</text>
+<rect x="270" y="194" width="130" height="50" rx="2" class="b"/>
+<text x="335.0" y="223.5" class="n" text-anchor="middle">catflap</text>
+<rect x="435" y="194" width="130" height="50" rx="2" class="b"/>
+<text x="500.0" y="216.0" class="n" text-anchor="middle">catflap-vmhost</text>
+<text x="500.0" y="232.0" class="t" text-anchor="middle">no network</text>
+<rect x="600" y="194" width="130" height="50" rx="2" class="b"/>
+<text x="665.0" y="216.0" class="n" text-anchor="middle">catflap-relay</text>
+<text x="665.0" y="232.0" class="t" text-anchor="middle">per VM</text>
+<rect x="850" y="185" width="126" height="40" rx="2" class="b"/>
+<text x="913.0" y="209.5" class="n" text-anchor="middle">Mac, LAN</text>
+<rect x="850" y="430" width="126" height="50" rx="2" class="b"/>
+<text x="913.0" y="459.5" class="n" text-anchor="middle">files, devices</text>
+<rect x="270" y="420" width="460" height="50" rx="2" class="b"/>
+<text x="500.0" y="449.5" class="n" text-anchor="middle">job</text>
+<rect x="270" y="520" width="130" height="50" rx="2" class="b"/>
+<text x="335.0" y="542.0" class="n" text-anchor="middle">base</text>
+<text x="335.0" y="558.0" class="t" text-anchor="middle">read-only</text>
+<rect x="435" y="520" width="130" height="50" rx="2" class="b"/>
+<text x="500.0" y="549.5" class="n" text-anchor="middle">scratch</text>
+<rect x="600" y="520" width="130" height="50" rx="2" class="b"/>
+<text x="665.0" y="542.0" class="n" text-anchor="middle">config</text>
+<text x="665.0" y="558.0" class="t" text-anchor="middle">read-only</text>
+<path d="M335,520V470" class="l" />
+<path d="M500,520V470" class="l" />
+<path d="M665,520V470" class="l" />
+<path d="M180,219H268" class="l" marker-end="url(#a)"/>
+<text x="186" y="211" class="t" text-anchor="start">token</text>
+<path d="M300,192V70" class="l" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="308" y="118" class="t" text-anchor="start">HTTPS</text>
+<path d="M402,219H433" class="l" marker-end="url(#a)"/>
+<text x="417" y="211" class="t" text-anchor="middle">XPC</text>
+<path d="M370,192V170H630V192" class="l" marker-end="url(#a)"/>
+<text x="570" y="164" class="t" text-anchor="middle">spawns</text>
+<path d="M700,192V70" class="l g" marker-end="url(#g)"/>
+<text x="708" y="118" class="t" text-anchor="start">allowed</text>
+<path d="M500,246V418" class="l" marker-end="url(#a)"/>
+<text x="508" y="354" class="t" text-anchor="start">boots</text>
+<path d="M665,418V246" class="l" marker-end="url(#a)"/>
+<text x="673" y="354" class="t" text-anchor="start">Ethernet frames</text>
+<path d="M300,418V246" class="l" marker-end="url(#a)"/>
+<text x="308" y="354" class="t" text-anchor="start">console</text>
+<path d="M730,205H838" class="l r" />
+<path d="M838,198V212" class="l rs" />
+<text x="768" y="198" class="t" text-anchor="start">blocked</text>
+<path d="M730,455H838" class="l r" />
+<path d="M838,448V462" class="l rs" />
+<text x="770" y="449" class="t" text-anchor="start">no access</text>
+</svg>

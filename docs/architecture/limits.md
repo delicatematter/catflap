@@ -3,6 +3,8 @@
 Code: `Supervisor.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`.
 
 ### CPU, memory and disk are VM properties
+Defaults and ranges: 4 CPUs (1-64), 8 GiB memory (1-512), 32 GiB disk (1-2048), 1 VM at once (1-16), job limit 30 min (1-1440), start limit 5 min (1-1440). A prep VM gets 2 CPUs, 2 GiB, a 15 min limit.
+
 **Chose:** settings, or `catflap run`'s flags, set a VM's CPU count, memory and disk size. The VM cannot take more.
 **Over:** limits enforced from outside the VM.
 **Because:** the VM is the box. Its size is the most it can use of the Mac's CPU and memory ([isolation.md](isolation.md)).

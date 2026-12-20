@@ -16,7 +16,7 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 | 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=1&name=N` | Find the scale set | admin | source only, `client.go:431` |
 | 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, label = name, runner updates off | admin | source only, `client.go:585` |
 | 5 | `POST AS/.../{id}/sessions`, `{ownerName}` | Open the message session: queue address and queue token | admin | source only, `session_client.go:44` |
-| 6 | `GET queue[?lastMessageId=N]`, header `X-ScaleSetMaxCapacity` | Long poll: held about 50 s, 202 when nothing came | queue | source only, `session_client.go:147` |
+| 6 | `GET queue[?lastMessageId=N]`, header `X-ScaleSetMaxCapacity` | Long poll: held about 50 s (GitHub's behavior), 202 when nothing came | queue | source only, `session_client.go:147` |
 | 7 | `DELETE queue/{messageId}` | Acknowledge a handled message | queue | source only, `session_client.go:219` |
 | 8 | `POST AS/.../{id}/acquirejobs`, `[runnerRequestId]` | Claim one job | queue | source only, `session_client.go:282` |
 | 9 | `POST AS/.../{id}/generatejitconfig`, `{name, workFolder}` | A one-job config for a new runner name | admin | source only, `client.go:780` |

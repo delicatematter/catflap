@@ -4,6 +4,8 @@ How [invariant 6](../../INVARIANTS.md) is meant to hold. Code: `Check.swift`, `S
 
 `catflap check` runs it on demand. `catflap serve` runs it at start: if it fails, serve prints the failing lines, starts no scheduler and exits 1. The menu bar app runs it at start and from the menu: until it passes no scheduler starts, and a failure later stops every VM ([menubar.md](menubar.md)).
 
+The probes: the guest sees exactly one network card, three disks, a console and an entropy device; writes to the base and config disks are refused; TCP to every port the Mac listens on, at each of its IPv4 addresses, is refused; TCP to the Mac's default router (its gateway on its own network, not the relay's `192.168.127.1`) on 22, 53, 80 and 443, `100.100.100.100:53`, `169.254.169.254:80`, and `localtest.me` and `*.nip.io` names that lead to the Mac or loopback, is refused; the router gives no DNS answer over UDP; `github.com:443` and `1.1.1.1:443` connect; the VM host's entitlements are exactly `app-sandbox` and `virtualization` and its own TCP try is denied; neither binary holds the other side's code; no run folder or relay is left.
+
 ### The check fails closed
 **Chose:** it passes only if the probe VM exits 0, every guest probe passes, every local probe is refused, at least two public probes connect, no run folder or relay is left, and the probes cover the Mac's real listeners. No listener found is a failure. A name that does not resolve is a failure.
 **Over:** passing when nothing answered.
@@ -41,11 +43,11 @@ A relay stopped by hand, its run killed, was named by `catflap check` as `leftov
 **Because:** `netstat` shows nothing inside the App Sandbox.
 
 ### UDP answers or does not
-**Chose:** the one UDP probe, the gateway's DNS, passes on `no-answer`.
+**Chose:** the one UDP probe, the Mac's default router's DNS, passes on `no-answer`.
 **Over:** a refusal check for UDP.
 **Because:** UDP gives no refusal. The probe answers when the relay's check is off, which is what it can show.
 
 ### Output names probes, never addresses
-**Chose:** targets are labels from the Mac, like `mac-<interface>` and `gateway`.
+**Chose:** targets are labels from the Mac, like `mac-<interface>` and `gateway` (the Mac's default router).
 **Over:** printing addresses.
 **Because:** the output can be pasted into an issue without the Mac's addresses. Decided while building.

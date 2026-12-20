@@ -12,6 +12,7 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 **Chose:** the check is a `Control` hook on the relay's dialer, so it sees the address the socket is about to connect to. The relay resolves no names; the guest does.
 **Over:** checking the address the VM asked for.
 **Because:** a name or an alias that leads to a refused address is then refused too, with nothing to forget in each forwarder.
+Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4`, `192.88.99/24` (6to4 relay), Azure `168.63.129.16`. Refused IPv6: `::`, `::1`, IPv4-mapped, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), Teredo, 6to4, `fc00::/7`, `fe80::/10`, `ff00::/8`.
 **Revisit if:** a dial path appears that the hook cannot cover.
 
 ### The Mac's own addresses are refused whatever their range
@@ -20,7 +21,7 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 **Because:** a public IPv4 or a global IPv6 address of the Mac is in no refused range, and dialing it reaches the Mac's own listeners. Interfaces change, so the list is not cached.
 
 ### The relay is a gateway and forwarders, nothing else
-**Chose:** TCP and UDP forwarders. No DNS server, no DHCP server, no NAT table, no port forward, no control API, no host alias, no listener. The guest sets its own address and uses the public resolvers 1.1.1.1 and 9.9.9.9.
+**Chose:** TCP and UDP forwarders. No DNS server, no DHCP server, no NAT table, no port forward, no control API, no host alias, no listener. The guest sets its own address, `192.168.127.2/24`, with the relay's gateway at `192.168.127.1`, a random locally administered MAC, and uses the public resolvers 1.1.1.1 and 9.9.9.9.
 **Over:** upstream's full network.
 **Because:** each service is a way for a job to reach the relay itself, and DNS is a way to the Mac's resolver. Decided while building.
 **Revisit if:** a job needs something the guest cannot set itself.
@@ -32,7 +33,7 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 **Revisit if:** the sandbox allows the socket, or a job needs ping.
 
 ### One relay per VM
-**Chose:** a relay process per VM, given one socket pair as descriptor 3. It exits when its stdin closes, so it dies with the process that started it.
+**Chose:** a relay process per VM, given one socket pair as descriptor 3. Its descriptors are 0 a lifeline pipe, 1 `/dev/null`, 2 stderr, 3 the VM socket, and its environment is empty; the app starts it with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`, and kills it with SIGKILL when the VM ends. It exits when its stdin closes, so it dies with the process that started it.
 **Over:** one relay serving many VMs.
 **Because:** one VM's traffic and the relay's state never meet another's. Decided while building.
 **Revisit if:** starting a process per VM becomes the cost that matters.

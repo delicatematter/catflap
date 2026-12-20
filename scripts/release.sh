@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds Catflap.app, signed ad hoc, and zips it as build/Catflap.zip, the
-# file a GitHub release carries and install.sh downloads.
+# file a GitHub release carries.
 set -eu
 cd "$(dirname "$0")/.."
 scripts/build.sh
