@@ -33,7 +33,7 @@ The VM host can also list this user's processes with `sysctl` and read their nam
 
 ```mermaid
 graph LR
-  catflap --> CatflapMenu --> CatflapCore
+  catflap --> CatflapMenuUI --> CatflapMenu --> CatflapCore
   catflap --> CatflapCore --> CatflapShared
   catflap-vmhost --> CatflapHost --> CatflapShared
 ```

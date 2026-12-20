@@ -764,19 +764,6 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        @Test func theSettingsWindowOpensAtOneWidthAsTallAsItsContent() async throws {
-            let b = try Bar()
-            let window = Windows().settings(b.bar)
-            let content = try #require(window.contentView)
-            #expect(content.frame.width == 480)
-            #expect(abs(content.frame.height - content.fittingSize.height) < 1, "the window rounds to whole points")
-            #expect(content.frame.height <= 760, "past that the form scrolls")
-            #expect(!window.styleMask.contains(.resizable))
-            #expect(window.level == .floating, "above other windows until closed")
-            window.close()
-            await b.shutDown()
-        }
-
         @Test func anUntouchedWindowCannotSaveAndItsSaveChangesNothing() async throws {
             let b = try Bar()
             let form = SettingsForm(b.bar.settings)
@@ -854,16 +841,6 @@ extension VMSuites {
             form.cpus = 2
             try await b.bar.save(form)
             #expect(closes == 1)
-            await b.shutDown()
-        }
-
-        @Test func theSettingsWindowClosesWhenASaveWorks() async throws {
-            let b = try Bar()
-            let window = Windows().settings(b.bar)
-            var form = b.bar.form()
-            form.cpus = 2
-            try await b.bar.save(form)
-            #expect(window.contentViewController == nil, "a closed window drops its view")
             await b.shutDown()
         }
 

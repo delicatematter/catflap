@@ -1,6 +1,6 @@
 # Menu bar app
 
-Code: `Sources/CatflapMenu/`, `MenuBar.swift`, `MenuModel.swift`, `LogBook.swift`. The approved mockup and glyphs are in `design/`.
+Code: `Sources/CatflapMenu/`, `Sources/CatflapMenuUI/` (the SwiftUI files), `MenuBar.swift`, `MenuModel.swift`, `LogBook.swift`. The approved mockup and glyphs are in `design/`.
 
 
 ### One executable, two faces

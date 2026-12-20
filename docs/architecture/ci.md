@@ -12,3 +12,5 @@ Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every pu
 **Over:** a `core` job on Linux.
 **Because:** tried once in the official Swift image. `CatflapShared`, the smallest target, already imports `os`, `XPC` and `Darwin`, which Linux lacks. `CatflapCore` adds `Security`, `AppKit` and `UserNotifications`. That is a port, not a few lines.
 **Revisit if:** a target with no Apple framework appears.
+
+Without Xcode, with only the Command Line Tools: `swift build --target CatflapCoreTests -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`, then `swift test --skip-build --filter CatflapCoreTests`. `CatflapMenuUITests` needs Xcode.

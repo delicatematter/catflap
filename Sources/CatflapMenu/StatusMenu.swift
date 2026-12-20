@@ -2,8 +2,8 @@ import AppKit
 import CatflapCore
 
 /// The status item and its menu, drawn from a `MenuModel`.
-@MainActor final class StatusMenu: NSObject, NSMenuDelegate {
-    enum Command {
+@MainActor public final class StatusMenu: NSObject, NSMenuDelegate {
+    public enum Command {
         case pause(Bool), stop(UUID), startAtLogin(Bool), notifications(Bool), checkIsolation, logs(UUID), settings, quit
         case menuOpen(Bool)
     }
@@ -21,7 +21,7 @@ import CatflapCore
     /// Job rows whose details show below them, until the menu closes.
     private var open: Set<UUID> = []
 
-    init(
+    public init(
         model: @escaping () -> MenuModel, logs: @escaping () -> [LogBook.Entry], inStatusBar: Bool = true,
         act: @escaping (Command) -> Void
     ) {
@@ -39,7 +39,7 @@ import CatflapCore
     }
 
     /// Shows the model now: the glyph always, the items if the menu is open.
-    func refresh() {
+    public func refresh() {
         let m = model()
         if m.glyph != shown?.glyph {
             item?.button?.image = Glyph.image(m.glyph)
@@ -52,9 +52,9 @@ import CatflapCore
 
     // MARK: NSMenuDelegate
 
-    func menuNeedsUpdate(_ menu: NSMenu) { fill(model()) }
+    public func menuNeedsUpdate(_ menu: NSMenu) { fill(model()) }
 
-    func menuWillOpen(_ menu: NSMenu) {
+    public func menuWillOpen(_ menu: NSMenu) {
         isOpen = true
         // Run times tick while the menu is open.
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
@@ -63,7 +63,7 @@ import CatflapCore
         act(.menuOpen(true))
     }
 
-    func menuDidClose(_ menu: NSMenu) {
+    public func menuDidClose(_ menu: NSMenu) {
         act(.menuOpen(false))
         isOpen = false
         open = []
@@ -72,7 +72,7 @@ import CatflapCore
         highlight(nil)
     }
 
-    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) { highlight(item) }
+    public func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) { highlight(item) }
 
     private func highlight(_ item: NSMenuItem?) {
         for i in menu.items { (i.view as? RowView)?.hot = i === item }

@@ -1,5 +1,5 @@
 import CatflapCore
-import CatflapMenu
+import CatflapMenuUI
 import Foundation
 import os
 

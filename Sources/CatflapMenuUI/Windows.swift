@@ -1,5 +1,6 @@
 import AppKit
 import CatflapCore
+import CatflapMenu
 import SwiftUI
 
 /// The schedulers, the caps and the token. Save saves all of it and restarts

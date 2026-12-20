@@ -1,6 +1,7 @@
 import AppKit
 import CoreServices
 import CatflapCore
+import CatflapMenu
 import ServiceManagement
 import SwiftUI
 

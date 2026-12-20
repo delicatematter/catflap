@@ -16,8 +16,10 @@ let package = Package(
         .target(name: "CatflapCore", dependencies: ["CatflapShared"]),
         .target(name: "CatflapHost", dependencies: ["CatflapShared"]),
         .target(name: "CatflapMenu", dependencies: ["CatflapCore"]),
-        .executableTarget(name: "catflap", dependencies: ["CatflapCore", "CatflapMenu"]),
+        .target(name: "CatflapMenuUI", dependencies: ["CatflapCore", "CatflapMenu"]),
+        .executableTarget(name: "catflap", dependencies: ["CatflapCore", "CatflapMenuUI"]),
         .executableTarget(name: "catflap-vmhost", dependencies: ["CatflapHost"]),
         .testTarget(name: "CatflapCoreTests", dependencies: ["CatflapShared", "CatflapCore", "CatflapHost", "CatflapMenu"]),
+        .testTarget(name: "CatflapMenuUITests", dependencies: ["CatflapShared", "CatflapCore", "CatflapMenuUI"]),
     ]
 )
