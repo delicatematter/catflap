@@ -17,8 +17,9 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Supervisor | `Supervisor` | Runs VMs from the app: starts the relay and the console, asks the VM host for the VM, enforces the time limit, and leaves nothing behind. |
 | VM host | `VMHost`, `VMHostCore`, `catflap-vmhost` | The XPC service in the app bundle that runs every VM and holds their disks. It has the sandbox and virtualization only: no network, no credential ([isolation.md](isolation.md)). |
 | Relay | `relay/`, `catflap-relay`, `Relay` | The process that is a VM's only network: a small user-space network that opens each outbound connection itself. One per VM. |
-| Deny list | `relay/deny`, `deny.Refused` | The address ranges the relay refuses. With the Mac's own addresses it makes the whole deny check, `deny.Allowed`. |
-| Mac's own addresses | `deny.mac` | Every address on one of the Mac's interfaces, read at each dial. Refused whatever its range. |
+| Deny list | `relay/deny`, `deny.Refused` | The address ranges the relay refuses. With IPv6, the Mac's networks and the way out it makes the whole deny check, `deny.Allowed`. |
+| Mac's networks | `deny.onLink` | The whole prefix of each of the Mac's interfaces, read at each dial. Refused whatever its range. |
+| Way out | `deny.wayOut` | The interface of the Mac's default route, or of a VPN that takes the whole internet. A relay connection leaves only through it. |
 | Gateway | `gatewayIP` | The relay's own address inside the VM's network. It serves no service. |
 | Check | `catflap check`, `Supervisor.check`, `CheckReport` | The isolation check: a probe VM tries to reach the Mac and local targets, and the check passes only if all are refused ([check.md](check.md)). |
 | Probe | `CheckReport.Probe`, `guest/probe.sh` | One try inside the check. A local probe must be refused, a public probe must connect, a guest probe checks the VM's own devices, and a host probe checks the VM host's sandbox. |

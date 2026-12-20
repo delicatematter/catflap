@@ -20,6 +20,11 @@ The aim is to isolate those workloads completely from the Mac itself and its loc
 
 The details, and what is not covered: [docs/architecture/isolation.md](docs/architecture/isolation.md).
 
+## Risks
+
+- A job reaches the internet, so it can send out anything it can read: its code, the secrets it is given, its logs.
+- A job reaches the Mac's services that the internet can reach, through the router's public address, like a port forward to the Mac.
+
 ## Install
 
 - Needs macOS 26 or later on Apple silicon.

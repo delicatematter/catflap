@@ -4,7 +4,8 @@ beside this file), https://github.com/containers/gvisor-tap-vsock at commit
 
 forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
 - TCP and UDP dial through deny.Dial, which refuses any address that is not
-  the public internet or is the Mac's own.
+  public IPv4, is on one of the Mac's networks, or routes through any interface
+  but the Mac's way out.
 - The ICMP forwarder is dropped: inside the App Sandbox it cannot open its
   socket ("bind: operation not permitted"), so it could never send.
 - The NAT table, the EC2 metadata switch and the port forwarder are removed.

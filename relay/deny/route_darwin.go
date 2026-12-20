@@ -1,0 +1,123 @@
+package deny
+
+import (
+	"encoding/binary"
+	"errors"
+	"net/netip"
+	"os"
+	"sync/atomic"
+	"syscall"
+)
+
+var routeSeq atomic.Int32
+
+// kernelRoute asks the kernel's routing table over a routing socket, which the
+// App Sandbox allows: it is what `route -n get` uses. A /32 asks which route
+// the kernel would send that address by; a shorter prefix asks for the route
+// of exactly that prefix.
+func kernelRoute(dst netip.Prefix) (int, error) {
+	if !dst.Addr().Is4() {
+		return 0, errNoRoute
+	}
+	fd, err := syscall.Socket(syscall.AF_ROUTE, syscall.SOCK_RAW, syscall.AF_UNSPEC)
+	if err != nil {
+		return 0, err
+	}
+	defer syscall.Close(fd)
+	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 1}); err != nil {
+		return 0, err
+	}
+
+	seq := routeSeq.Add(1)
+	addrs := int32(syscall.RTA_DST | syscall.RTA_IFP)
+	msg := make([]byte, syscall.SizeofRtMsghdr, syscall.SizeofRtMsghdr+2*16+20)
+	msg = append(msg, sockaddrIn(dst.Addr())...)
+	if dst.Bits() < 32 {
+		addrs |= syscall.RTA_NETMASK
+		var mask [4]byte
+		for i := range mask {
+			mask[i] = byte(0xff << (8 - max(0, min(8, dst.Bits()-8*i))))
+		}
+		msg = append(msg, sockaddrIn(netip.AddrFrom4(mask))...)
+	}
+	// An empty link-level address asks the kernel to name the route's interface.
+	msg = append(msg, 20, syscall.AF_LINK)
+	msg = append(msg, make([]byte, 18)...)
+	binary.LittleEndian.PutUint16(msg[0:], uint16(len(msg)))
+	msg[2] = syscall.RTM_VERSION
+	msg[3] = syscall.RTM_GET
+	binary.LittleEndian.PutUint32(msg[12:], uint32(addrs))
+	binary.LittleEndian.PutUint32(msg[20:], uint32(seq))
+	if _, err := syscall.Write(fd, msg); err != nil {
+		// ESRCH: no route.
+		return 0, err
+	}
+
+	pid := int32(os.Getpid())
+	buf := make([]byte, 2048)
+	for {
+		n, err := syscall.Read(fd, buf)
+		if err != nil {
+			return 0, err
+		}
+		// Every routing socket sees every process's messages: take only our answer.
+		if n < syscall.SizeofRtMsghdr || buf[3] != syscall.RTM_GET ||
+			int32(binary.LittleEndian.Uint32(buf[16:])) != pid || int32(binary.LittleEndian.Uint32(buf[20:])) != seq {
+			continue
+		}
+		if e := binary.LittleEndian.Uint32(buf[24:]); e != 0 {
+			return 0, syscall.Errno(e)
+		}
+		return replyInterface(buf[:n])
+	}
+}
+
+// replyInterface reads the index of the interface sockaddr in an RTM_GET answer.
+func replyInterface(m []byte) (int, error) {
+	got := binary.LittleEndian.Uint32(m[12:])
+	at := syscall.SizeofRtMsghdr
+	for bit := uint32(1); bit <= syscall.RTA_IFP; bit <<= 1 {
+		if got&bit == 0 {
+			continue
+		}
+		if at >= len(m) {
+			return 0, errNoRoute
+		}
+		size := int(m[at])
+		if bit == syscall.RTA_IFP {
+			if size < 4 || at+4 > len(m) || m[at+1] != syscall.AF_LINK {
+				return 0, errNoRoute
+			}
+			if i := int(binary.LittleEndian.Uint16(m[at+2:])); i > 0 {
+				return i, nil
+			}
+			return 0, errNoRoute
+		}
+		// Each sockaddr is padded to four bytes; an empty one takes four.
+		if size == 0 {
+			size = 4
+		}
+		at += (size + 3) &^ 3
+	}
+	return 0, errNoRoute
+}
+
+func sockaddrIn(a netip.Addr) []byte {
+	b := make([]byte, 16)
+	b[0], b[1] = 16, syscall.AF_INET
+	ip := a.As4()
+	copy(b[4:], ip[:])
+	return b
+}
+
+// bindTo pins the socket to one interface: the kernel then sends it out that
+// interface or not at all, whatever the routes say by the time it connects.
+func bindTo(c syscall.RawConn, ifIndex int) error {
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_BOUND_IF, ifIndex)
+	}); err != nil {
+		return err
+	}
+	return errors.Join(serr)
+}

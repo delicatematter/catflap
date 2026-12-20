@@ -5,6 +5,7 @@ package deny
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"syscall"
@@ -16,32 +17,41 @@ var ErrRefused = errors.New("destination refused")
 var refused = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{
-		"0.0.0.0/8",        // "this network"; 0.0.0.0 reaches the Mac's own listeners
-		"10.0.0.0/8",       // private
-		"100.64.0.0/10",    // CGNAT, used by Tailscale
-		"127.0.0.0/8",      // loopback
-		"169.254.0.0/16",   // link-local, cloud metadata
-		"172.16.0.0/12",    // private
-		"192.0.0.0/24",     // IETF protocol assignments
-		"192.0.2.0/24",     // documentation
-		"192.168.0.0/16",   // private
-		"198.18.0.0/15",    // benchmarking
-		"198.51.100.0/24",  // documentation
-		"203.0.113.0/24",   // documentation
-		"224.0.0.0/4",      // multicast, mDNS
-		"240.0.0.0/4",      // reserved, broadcast
-		"168.63.129.16/32", // Azure host services
-		"192.88.99.0/24",   // 6to4 relay anycast
-		"::/128",           // unspecified; like 0.0.0.0 it reaches local listeners
-		"::1/128",          // loopback
-		"::ffff:0:0/96",    // IPv4-mapped: a way to dial an IPv4 address past an IPv4 check
-		"64:ff9b::/96",     // NAT64, which may map to a private IPv4 address
-		"64:ff9b:1::/48",   // local-use NAT64, same reason
-		"2001::/32",        // Teredo, which embeds an IPv4 address
-		"2002::/16",        // 6to4, which embeds an IPv4 address
-		"fc00::/7",         // unique local
-		"fe80::/10",        // link-local
-		"ff00::/8",         // multicast
+		"0.0.0.0/8",         // "this network"; 0.0.0.0 reaches the Mac's own listeners
+		"10.0.0.0/8",        // private
+		"100.64.0.0/10",     // CGNAT, used by Tailscale
+		"127.0.0.0/8",       // loopback
+		"169.254.0.0/16",    // link-local, cloud metadata
+		"172.16.0.0/12",     // private
+		"192.0.0.0/24",      // IETF protocol assignments
+		"192.0.2.0/24",      // documentation
+		"192.31.196.0/24",   // AS112
+		"192.52.193.0/24",   // AMT
+		"192.175.48.0/24",   // AS112 direct delegation
+		"192.168.0.0/16",    // private
+		"198.18.0.0/15",     // benchmarking
+		"198.51.100.0/24",   // documentation
+		"203.0.113.0/24",    // documentation
+		"224.0.0.0/4",       // multicast, mDNS
+		"240.0.0.0/4",       // reserved, broadcast
+		"168.63.129.16/32",  // Azure host services
+		"192.88.99.0/24",    // 6to4 relay anycast
+		"::/128",            // unspecified; like 0.0.0.0 it reaches local listeners
+		"::1/128",           // loopback
+		"::ffff:0:0/96",     // IPv4-mapped: a way to dial an IPv4 address past an IPv4 check
+		"64:ff9b::/96",      // NAT64, which may map to a private IPv4 address
+		"64:ff9b:1::/48",    // local-use NAT64, same reason
+		"100::/64",          // discard-only
+		"100:0:0:1::/64",    // dummy prefix
+		"2001::/23",         // IETF protocol assignments, Teredo among them, which embeds an IPv4 address
+		"2001:db8::/32",     // documentation
+		"2002::/16",         // 6to4, which embeds an IPv4 address
+		"2620:4f:8000::/48", // AS112 direct delegation
+		"3fff::/20",         // documentation
+		"5f00::/16",         // SRv6 segment IDs
+		"fc00::/7",          // unique local
+		"fe80::/10",         // link-local
+		"ff00::/8",          // multicast
 	} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
@@ -61,24 +71,81 @@ func Refused(addr netip.Addr) bool {
 	return false
 }
 
-// The Mac's own addresses, read at every dial since they change. A variable
-// so tests can stand in an interface list.
+// The Mac's interfaces, read at every dial since they change. A variable so
+// tests can stand in a list.
 var macAddrs = func() ([]net.Addr, error) { return net.InterfaceAddrs() }
 
-// mac reports whether addr is assigned to one of the Mac's interfaces, which
-// covers a public IPv4 or a global IPv6 address the ranges above miss. If the
-// list cannot be read, every address counts as the Mac's.
-func mac(addr netip.Addr) bool {
+// onLink reports whether addr is on one of the Mac's own networks: the whole
+// prefix of each interface, so the Mac's address and every device beside it,
+// public or not. If the list cannot be read, every address is on-link.
+func onLink(addr netip.Addr) bool {
 	addrs, err := macAddrs()
 	if err != nil {
 		return true
 	}
 	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Unmap() == addr.Unmap() {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			return true
+		}
+		ip, ok := netip.AddrFromSlice(n.IP)
+		ones, bits := n.Mask.Size()
+		if !ok || bits == 0 {
+			return true
+		}
+		if ip.Is4In6() && bits == 128 {
+			ones -= 96
+		}
+		if p, err := ip.Unmap().Prefix(ones); err != nil || p.Contains(addr) {
 			return true
 		}
 	}
 	return false
+}
+
+var errNoRoute = errors.New("no route")
+
+// The kernel's routing table: the index of the interface its route for dst
+// leaves through. A /32 asks for the route the kernel would use for that
+// address, a shorter prefix for exactly that route. A variable so tests can
+// stand in a table.
+var route = kernelRoute
+
+var (
+	defaultRoute = netip.MustParsePrefix("0.0.0.0/0")
+	lowerHalf    = netip.MustParsePrefix("0.0.0.0/1")
+	upperHalf    = netip.MustParsePrefix("128.0.0.0/1")
+)
+
+// wayOut is the interface of the Mac's default route. A tunnel that takes the
+// whole internet with two half routes, as many VPNs do, is the way out instead.
+func wayOut() (int, error) {
+	lo, errLo := route(lowerHalf)
+	hi, errHi := route(upperHalf)
+	if errLo == nil && errHi == nil && lo == hi {
+		return lo, nil
+	}
+	return route(defaultRoute)
+}
+
+// leaves returns the interface a dial to addr must leave through, or false if
+// it is refused. The guest network has no IPv6, so every IPv6 address is
+// refused; the IPv6 ranges above wait for the day it does.
+func leaves(addr netip.Addr) (int, bool) {
+	addr = addr.Unmap()
+	if !addr.Is4() || Refused(addr) || onLink(addr) {
+		return 0, false
+	}
+	out, err := wayOut()
+	if err != nil {
+		return 0, false
+	}
+	// A route through any other interface, like a VPN or a bridge, reaches
+	// what only that network reaches.
+	if via, err := route(netip.PrefixFrom(addr, 32)); err != nil || via != out {
+		return 0, false
+	}
+	return out, true
 }
 
 var dialer = net.Dialer{Control: control}
@@ -90,13 +157,25 @@ func Dial(ctx context.Context, network, address string) (net.Conn, error) {
 	return dialer.DialContext(ctx, network, address)
 }
 
-// Allowed is the whole check: not in a refused range and not the Mac's own.
-func Allowed(addr netip.Addr) bool { return !Refused(addr) && !mac(addr) }
+// Allowed is the whole check: a public IPv4 address, not on any of the Mac's
+// networks, that the Mac routes out its one way out.
+func Allowed(addr netip.Addr) bool {
+	_, ok := leaves(addr)
+	return ok
+}
 
-func control(_, address string, _ syscall.RawConn) error {
+func control(_, address string, c syscall.RawConn) error {
 	ap, err := netip.ParseAddrPort(address)
-	if err != nil || !Allowed(ap.Addr()) {
+	if err != nil {
 		return ErrRefused
+	}
+	out, ok := leaves(ap.Addr())
+	if !ok {
+		return ErrRefused
+	}
+	// The route can change between the lookup and the connect; the binding holds.
+	if err := bindTo(c, out); err != nil {
+		return fmt.Errorf("%w: %v", ErrRefused, err)
 	}
 	return nil
 }
