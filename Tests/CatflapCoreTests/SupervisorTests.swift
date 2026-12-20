@@ -44,6 +44,8 @@ final class FakeEngine: Engine, @unchecked Sendable {
     let jobStopHangs: Bool
     /// Job VMs boot only once this opens.
     let jobBootGate: Latch?
+    /// Prep VMs end only once this opens.
+    let prepGate: Latch?
     /// What this engine's prep VMs write, so two engines' bases differ.
     let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
@@ -56,9 +58,10 @@ final class FakeEngine: Engine, @unchecked Sendable {
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
         prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false,
-        jobStopHangs: Bool = false, jobBootGate: Latch? = nil
+        jobStopHangs: Bool = false, jobBootGate: Latch? = nil, prepGate: Latch? = nil
     ) {
         self.jobBootGate = jobBootGate
+        self.prepGate = prepGate
         self.jobStopHangs = jobStopHangs
         self.stopHangs = stopHangs
         self.prepFailures = prepFailures
@@ -88,10 +91,11 @@ final class FakeEngine: Engine, @unchecked Sendable {
         if mode == "prep" {
             try handles[0].write(contentsOf: baseBytes)
             let preps = lock.withLock { _boots.filter { $0.mode == "prep" }.count }
-            let console = spec.console, delay = prepDelay
+            let console = spec.console, delay = prepDelay, gate = prepGate
             let prep = preps <= prepFailures ? "catflap-exit 1\n" : prep
             Task {
                 try? await Task.sleep(for: delay)
+                await gate?.wait()
                 console.write(Data(prep.utf8))
                 machine.stopped.open()
             }
@@ -430,10 +434,15 @@ extension VMSuites {
         @Test func twoRunsOfOneImageBuildItsBaseOnce() async throws {
             let f = try Fixture()
             defer { f.remove() }
-            let engine = FakeEngine(console: "catflap-exit 0\n", prepDelay: .milliseconds(300))
+            let gate = Latch()
+            let engine = FakeEngine(console: "catflap-exit 0\n", prepGate: gate)
             let s = f.supervisor(engine)
             async let a = s.run(job()) { _ in }
+            try await waitFor { engine.modes.contains("prep") }
             async let b = s.run(job()) { _ in }
+            // b asks while the base is built; a slow Mac only delays its ask, and the count still holds.
+            try await Task.sleep(for: .milliseconds(300))
+            gate.open()
             _ = try await (a, b)
             #expect(engine.modes.filter { $0 == "prep" }.count == 1)
             #expect(engine.modes.count == 3)

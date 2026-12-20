@@ -1472,9 +1472,12 @@ extension VMSuites {
         let book = LogBook()
         let id = UUID()
         let data = Data(String(repeating: "0123456789abcde\n", count: 256_000).utf8)
-        let start = ContinuousClock.now
+        // This thread's CPU time, not the wall clock: a busy Mac slows the
+        // clock, not the work. Copying the rest of the chunk at each line takes seconds.
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         book.feed(id, data)
-        #expect(ContinuousClock.now - start < .seconds(5), "4 MB of short lines")
+        let cpu = Duration.nanoseconds(Int64(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start))
+        #expect(cpu < .seconds(2), "4 MB of short lines")
         #expect(book.entries.first?.lines.count == 500)
     }
 }

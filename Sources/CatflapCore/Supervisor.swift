@@ -526,8 +526,11 @@ private final class ConsoleReader: @unchecked Sendable {
         let thread = Thread { [self] in
             var buf = [UInt8](repeating: 0, count: 65536)
             while true {
+                // Read before the poll: what the VM wrote before `stop` is then
+                // in the pipe, and a poll that finds it empty ends the drain.
+                let draining = lock.withLock { stopping }
                 var pfd = pollfd(fd: readFD, events: Int16(POLLIN), revents: 0)
-                let ready = poll(&pfd, 1, 100)
+                let ready = poll(&pfd, 1, draining ? 0 : 100)
                 let n = ready > 0 ? read(readFD, &buf, buf.count) : 0
                 if n > 0 {
                     let shown = lock.withLock { parser.feed(Data(buf[0..<n])) }
@@ -536,7 +539,7 @@ private final class ConsoleReader: @unchecked Sendable {
                 }
                 // Drained: stop once asked to, or at end of file.
                 if n < 0 && errno == EINTR { continue }
-                if lock.withLock({ stopping }) || ready > 0 { break }
+                if draining || ready > 0 { break }
             }
             let rest = lock.withLock { parser.finish() }
             if !rest.isEmpty { output(rest) }
