@@ -524,6 +524,56 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// GitHub sends `runnerRequestId` 0 in every message, with or without a `jobId`.
+        @Test(arguments: [true, false])
+        func aJobAssignedWhileAnotherRunsGetsItsNamedVMAndNoneWaitingForAJob(sendsJobIds: Bool) async throws {
+            let g = try GitHubServed(maxVMs: 3)
+            g.github.sendsJobIds = sendsJobIds
+            try await g.waitForPolls()
+            g.github.push([
+                g.github.job("JobAssigned", 0, name: "one", jobId: "j1"),
+                g.github.job("JobAssigned", 0, name: "two", jobId: "j2"),
+            ])
+            try await waitFor { g.github.runnerNames.count == 2 }
+            let runners = g.github.runnerNames
+            g.github.push([
+                g.github.job("JobStarted", 0, runner: runners[0], name: "one", jobId: "j1"),
+                g.github.job("JobStarted", 0, runner: runners[1], name: "two", jobId: "j2"),
+            ])
+            g.github.push([
+                g.github.job("JobCompleted", 0, runner: runners[0], name: "one", jobId: "j1"),
+                g.github.job("JobAssigned", 0, name: "lint", jobId: "j3"),
+            ])
+            try await waitFor { g.github.count("DELETE", "/queue/3") == 1 }
+            try await waitFor { g.jobBoots.count == 3 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 3)
+            let labels = await g.state().vms.map(\.label)
+            #expect(!labels.contains(JobLabel.unnamed.text))
+            #expect(Set(labels) == ["app: one", "app: two", "app: lint"], "\(labels)")
+            #expect(!g.logged.lines.contains { $0.contains("assigned, starting") }, "\(g.logged.lines)")
+            await g.shutDown()
+        }
+
+        @Test func aJobTakenBackBeforeItStartsStopsOnlyItsOwnVM() async throws {
+            let g = try GitHubServed(maxVMs: 2)
+            try await g.waitForPolls()
+            g.github.push([
+                g.github.job("JobAssigned", 0, name: "one", jobId: "j1"),
+                g.github.job("JobAssigned", 0, name: "two", jobId: "j2"),
+            ])
+            try await waitFor { g.jobBoots.count == 2 }
+            var cancelled = g.github.job("JobCompleted", 0, name: "one", jobId: "j1")
+            cancelled["result"] = "canceled"
+            g.github.push([cancelled])
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.label == "app: one")
+            #expect(await g.state().vms.map(\.label) == ["app: two"])
+            await g.shutDown()
+        }
+
         @Test func jobsAssignedBeforeTheSessionOpenedStartVMs() async throws {
             let g = try GitHubServed(maxVMs: 4)
             g.github.assignWithoutMessage([101, 102, 103, 104])

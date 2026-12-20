@@ -39,6 +39,8 @@ final class StandInGitHub: @unchecked Sendable {
     private var jobs: [Int64: (repo: String, name: String, ref: String)] = [:]
     /// Jobs assigned to the scale set and not completed: the statistics' demand.
     private var assignedIDs: Set<Int64> = []
+    /// Assigned jobs named by `jobId`.
+    private var assignedJobIDs: Set<String> = []
     private var nextRunnerID: Int64 = 1
 
     // Set by a test before or while the scheduler runs.
@@ -68,6 +70,8 @@ final class StandInGitHub: @unchecked Sendable {
     var assignedMessages = true
     /// The statistics a new session reports, if not the stand-in's own count.
     var sessionStatistics: [String: Int]?
+    /// False: `jobId` still counts in the statistics but is left out of the messages.
+    var sendsJobIds = true
 
     /// Jobs GitHub assigned to the scale set with no message, as before a session opens.
     func assignWithoutMessage(_ ids: [Int64]) { lock.withLock { assignedIDs.formUnion(ids) } }
@@ -115,15 +119,22 @@ final class StandInGitHub: @unchecked Sendable {
     func push(_ jobs: [[String: Any]]) {
         lock.withLock {
             for m in jobs {
+                let type = m["messageType"] as? String
+                if let job = m["jobId"] as? String {
+                    if type == "JobAssigned" { assignedJobIDs.insert(job) }
+                    if type == "JobCompleted" { assignedJobIDs.remove(job) }
+                    continue
+                }
                 guard let id = m["runnerRequestId"] as? Int64 else { continue }
-                switch m["messageType"] as? String {
+                switch type {
                 case "JobAssigned": assignedIDs.insert(id)
                 case "JobCompleted": assignedIDs.remove(id)
                 default: break
                 }
             }
         }
-        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: jobs)) ?? Data(), as: UTF8.self)
+        let sent = sendsJobIds ? jobs : jobs.map { $0.filter { $0.key != "jobId" } }
+        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: sent)) ?? Data(), as: UTF8.self)
         pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": text])
     }
 
@@ -148,7 +159,7 @@ final class StandInGitHub: @unchecked Sendable {
     /// what the workflow ref ends in. A pull request's is `refs/pull/<n>/merge`.
     func job(
         _ type: String, _ id: Int64, runner: String? = nil, repo: String = "acme/app", name: String = "build",
-        ref: String = "refs/heads/main"
+        ref: String = "refs/heads/main", jobId: String? = nil
     ) -> [String: Any] {
         var m: [String: Any] = [
             "messageType": type, "runnerRequestId": id, "repositoryName": repo, "jobDisplayName": name,
@@ -157,6 +168,7 @@ final class StandInGitHub: @unchecked Sendable {
             "eventName": ref.hasPrefix("refs/pull/") ? "pull_request" : "push",
         ]
         if let runner { m["runnerName"] = runner }
+        if let jobId { m["jobId"] = jobId }
         if type == "JobAvailable" {
             lock.withLock {
                 available.insert(id)
@@ -183,7 +195,7 @@ final class StandInGitHub: @unchecked Sendable {
 
     /// Called with the lock held.
     private var statistics: [String: Int] {
-        ["totalAssignedJobs": assignedIDs.count, "totalAvailableJobs": available.count]
+        ["totalAssignedJobs": assignedIDs.count + assignedJobIDs.count, "totalAvailableJobs": available.count]
     }
 
     // MARK: HTTP

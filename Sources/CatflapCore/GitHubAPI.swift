@@ -296,6 +296,8 @@ struct MessageEnvelope: Decodable {
 struct JobMessage: Decodable {
     var messageType: String
     var runnerRequestId: Int64?
+    /// The job's identity, as GitHub's client names it. A wrong type drops the field.
+    var jobId: Lenient<String>?
     var repositoryName: String?
     var jobDisplayName: String?
     /// Display only, so a wrong type drops the field, not the message.

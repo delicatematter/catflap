@@ -60,7 +60,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private var acquiring: Int64?
     private var pumping = false
     /// Waiting jobs already named in the log.
-    private var loggedWaiting: Set<Int64> = []
+    private var loggedWaiting: Set<String> = []
     private var ready: [Offer] = []
     private var waiter: (id: UUID, c: CheckedContinuation<Offer, Error>)?
     private var runners: [String: Runner] = [:]
@@ -69,14 +69,16 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private var connection: Connection?
 
     private struct Waiting {
-        var job: Int64
+        var job: String
+        /// For the acquire and the log.
+        var request: Int64
         var label: JobLabel
     }
 
     private struct Runner {
         /// Nil until a message names its job. GitHub gives any idle runner any
         /// assigned job, so until it starts this is only a guess.
-        var job: Int64?
+        var job: String?
         /// Removed if the runner never takes a job.
         var registration: Int64?
         /// The job's label, learned when it started.
@@ -336,21 +338,21 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             }
             guard let job = available.first else { return }
             let got: Bool
-            acquiring = job.job
+            acquiring = job.request
             defer { acquiring = nil }
             do {
-                got = try await acquire(job.job)
+                got = try await acquire(job.request)
             } catch {
                 if !(error is CancellationError) { log("\(error)") }
                 return
             }
             available.removeAll { $0.job == job.job }
-            log("job \(job.job) \(got ? "acquired" : "not acquired")")
+            log("job \(job.request) \(got ? "acquired" : "not acquired")")
             if got { assign(job, counted: false) }
         }
     }
 
-    private func hasRunner(_ job: Int64) -> Bool { runners.values.contains { $0.job == job && !$0.done } }
+    private func hasRunner(_ job: String) -> Bool { runners.values.contains { $0.job == job && !$0.done } }
 
     /// `counted`: the job may already be in the statistics, so a runner they
     /// started may be the one for it.
@@ -386,22 +388,22 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     private func handle(_ m: JobMessage) async {
         let label = Self.label(m)
+        let id = Self.key(m)
         switch m.messageType {
         case "JobAvailable":
-            guard let id = m.runnerRequestId, !hasRunner(id), !available.contains(where: { $0.job == id }),
-                !assigned.contains(where: { $0.job == id })
+            guard let request = m.runnerRequestId, request > 0, !hasRunner(id),
+                !available.contains(where: { $0.job == id }), !assigned.contains(where: { $0.job == id })
             else { return }
-            available.append(Waiting(job: id, label: label))
+            available.append(Waiting(job: id, request: request, label: label))
             if available.count > Self.maxAvailable { available.removeFirst() }
         case "JobAssigned":
             // Assigned to the scale set, whoever acquired it: also a job GitHub
             // assigned by itself, or requeued after a runner did not take it.
-            guard let id = m.runnerRequestId else { return }
             available.removeAll { $0.job == id }
-            assign(Waiting(job: id, label: label), counted: true)
+            assign(Waiting(job: id, request: m.runnerRequestId ?? 0, label: label), counted: true)
         case "JobStarted":
-            if let id = m.runnerRequestId { forget(id) }
-            guard let name = m.runnerName, let id = m.runnerRequestId, runners[name] != nil else { return }
+            forget(id)
+            guard let name = m.runnerName, runners[name] != nil else { return }
             // Another runner kept for this job is free for any other.
             for (other, r) in runners where other != name && r.job == id && !r.started { runners[other]?.job = nil }
             runners[name]?.job = id
@@ -409,7 +411,6 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             runners[name]?.started = true
             fire(Signal(runner: name, done: false))
         case "JobCompleted":
-            guard let id = m.runnerRequestId else { return }
             forget(id)
             // With no runner name, GitHub took the assignment back before a runner of ours took it.
             let names =
@@ -450,7 +451,15 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             run: m.workflowRunId?.value.flatMap { $0 > 0 ? "Run \($0)" : nil })
     }
 
-    private func forget(_ job: Int64) {
+    /// GitHub sends `runnerRequestId` 0 in every message, so it cannot tell jobs
+    /// apart. A job with neither id gets a key of its own and matches no other.
+    static func key(_ m: JobMessage) -> String {
+        if let job = m.jobId?.value, !job.isEmpty, job.utf8.count <= 100 { return "job " + job }
+        if let request = m.runnerRequestId, request > 0 { return "request \(request)" }
+        return UUID().uuidString
+    }
+
+    private func forget(_ job: String) {
         available.removeAll { $0.job == job }
         assigned.removeAll { $0.job == job }
     }
@@ -587,7 +596,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         let why = waiter == nil ? "no VM slot" : "one job at a time"
         for job in assigned + available where !loggedWaiting.contains(job.job) {
             loggedWaiting.insert(job.job)
-            log("job \(job.job) waits: \(why)")
+            log("job \(job.request) waits: \(why)")
         }
         let waiting = Set((assigned + available).map(\.job))
         loggedWaiting.formIntersection(waiting)

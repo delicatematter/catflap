@@ -71,6 +71,12 @@ A runner that sat idle until its start limit is not counted again. See the next 
 **Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. The capacity header sends the settings' cap, as advice to GitHub.
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
 
+### A job is known by its `jobId`
+**Chose:** a message's job is its `jobId` (`JobMessageBase` in the client's `types.go` at f7a32d45), else its `runnerRequestId` if not 0. A message with neither is a job of its own: it matches no other job, so its `JobCompleted` with no runner name stops nothing.
+**Over:** the `runnerRequestId` alone.
+**Because:** GitHub sends `runnerRequestId` 0 in every message (measured 2026-12-20). All jobs were one job: a `JobAssigned` while another job ran was dropped as a repeat, and the count started a VM for it that read `Waiting for a job` until its runner started. A `JobCompleted` with no runner name stopped every runner not yet started.
+**Not confirmed without a live call:** that GitHub sends `jobId`.
+
 ### A job's ref and run come from its messages
 **Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner the statistics started gets its facts with `JobStarted`.
 **Over:** a REST call per job for the run or its pull request.
