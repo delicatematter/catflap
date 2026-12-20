@@ -43,33 +43,19 @@ final class RowView: NSView {
     static let textX: CGFloat = 30
     /// In line with the key equivalents.
     static let right: CGFloat = width - 17
+    /// A job row's values end here; the submenu arrow takes the key equivalents' place.
+    static let valuesRight: CGFloat = right - 16
 
     var row: Row { didSet { if row != oldValue { needsDisplay = true } } }
     /// The pointer is on this row.
-    var hot = false {
-        didSet {
-            guard hot != oldValue else { return }
-            stopButton?.isHidden = !hot
-            needsDisplay = true
-        }
-    }
-    private var stopButton: NSButton?
+    var hot = false { didSet { if hot != oldValue { needsDisplay = true } } }
     private let press: ((Row) -> Void)?
 
-    init(_ row: Row, stop: ((UUID) -> Void)? = nil, press: ((Row) -> Void)? = nil) {
+    init(_ row: Row, press: ((Row) -> Void)? = nil) {
         self.row = row
         self.press = press
         let height: CGFloat = if case .section = row { 20 } else { 22 }
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: height))
-        if case .vm(let r) = row, r.stoppable, let stop {
-            let button = StopButton { [weak self] in
-                if case .vm(let r) = self?.row { stop(r.id) }
-            }
-            button.frame = NSRect(x: Self.right - 40, y: 3, width: 40, height: 16)
-            button.isHidden = true
-            addSubview(button)
-            stopButton = button
-        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -113,18 +99,20 @@ final class RowView: NSView {
         case .problem(let line):
             text(line, .systemFont(ofSize: 11), secondary, right: Self.right, maxWidth: Self.right - Self.textX)
         case .vm(let r) where r.word != nil:
-            text(r.label, body, primary, x: Self.textX, maxWidth: Self.right - 90 - Self.textX)
-            // Under the pointer the Stop button takes its place.
-            if let word = r.word, !(hot && r.stoppable) { text(word.rawValue, body, secondary, right: Self.right) }
+            if r.stoppable { submenuArrow(primary) }
+            let right = r.stoppable ? Self.valuesRight : Self.right
+            text(r.label, body, primary, x: Self.textX, maxWidth: right - 90 - Self.textX)
+            if let word = r.word { text(word.rawValue, body, secondary, right: right) }
         case .vm(let r):
-            // Room for `12.5/16 GB` and the meter with `15.9/16`, and the label as wide as with given amounts.
-            let memLeft = Self.right - 68
+            submenuArrow(primary)
+            // Room for `12.5/16 GB` and the meter with `15.9/16`.
+            let memLeft = Self.valuesRight - 68
             let cpuRight = memLeft - 10
             let timeRight = cpuRight - 76
             text(r.label, body, primary, x: Self.textX, maxWidth: timeRight - 44 - Self.textX)
             text(r.time, digits, primary, right: timeRight)
             amount(r.cpu, digits, primary, right: cpuRight, meterWidth: 22)
-            if !hot { amount(r.memory, digits, primary, right: Self.right, meterWidth: nil) }
+            amount(r.memory, digits, primary, right: Self.valuesRight, meterWidth: nil)
         case .totals(let t):
             let half = (Self.right - Self.textX) / 2
             amount(t.cpu, digits, secondary, left: Self.textX)
@@ -159,6 +147,17 @@ final class RowView: NSView {
             let mono = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
             text(line, mono, secondary, x: Self.textX, maxWidth: Self.right - Self.textX)
         }
+    }
+
+    /// AppKit draws no submenu arrow for an item with a view, so the row draws the system's chevron.
+    private func submenuArrow(_ color: NSColor) {
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        else { return }
+        let s = image.size
+        image.draw(in: NSRect(x: Self.right - s.width, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
     }
 
     private func checkMark(_ color: NSColor) {
@@ -229,32 +228,5 @@ final class RowView: NSView {
         else { return }
         let s = image.size
         image.draw(in: NSRect(x: 16 - s.width / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
-    }
-}
-
-/// The Stop pill a VM row shows under the pointer.
-private final class StopButton: NSButton {
-    private let onPress: () -> Void
-
-    init(_ onPress: @escaping () -> Void) {
-        self.onPress = onPress
-        super.init(frame: .zero)
-        isBordered = false
-        title = ""
-        target = self
-        action = #selector(press)
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func press() { onPress() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.25).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
-        let a = NSAttributedString(
-            string: "Stop", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
-        let s = a.size()
-        a.draw(at: NSPoint(x: (bounds.width - s.width) / 2, y: (bounds.height - s.height) / 2))
     }
 }

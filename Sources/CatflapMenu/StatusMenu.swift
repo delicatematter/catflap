@@ -114,66 +114,106 @@ import CatflapCore
         return out + actions(m.actions)
     }
 
-    /// Updates the items in place when the rows are the same ones, so an open
-    /// menu keeps its highlight; otherwise builds them again.
-    private func fill(_ m: MenuModel) {
-        let list = Self.entries(m)
-        if list.map(\.key) == keys {
-            for (entry, item) in zip(list, menu.items) {
-                switch entry {
-                case .row(let r): (item.view as? RowView)?.row = r
-                case .action(let a): configure(item, a, m)
-                case .separator: break
-                }
-            }
-            return
+    /// The entries' keys, repeats numbered so each names one item.
+    static func keys(_ list: [Entry]) -> [String] {
+        var seen: [String: Int] = [:]
+        return list.map {
+            let n = seen[$0.key, default: 0]
+            seen[$0.key] = n + 1
+            return n == 0 ? $0.key : "\($0.key) #\(n)"
         }
-        menu.removeAllItems()
-        for entry in list {
-            switch entry {
-            case .separator:
-                menu.addItem(.separator())
-            case .row(let r):
-                let item = NSMenuItem()
-                item.view = RowView(
-                    r, stop: { [weak self] id in self?.act(.stop(id)) },
-                    press: { [weak self] row in
-                        switch row {
-                        case .check: self?.act(.checkIsolation)
-                        case .login(let on, _): self?.act(.startAtLogin(!on))
-                        case .notifications(let on): self?.act(.notifications(!on))
-                        default: break
-                        }
-                    })
-                // A VM row highlights for its Stop button; Check Isolation and Start at Login are actions.
-                switch r {
-                case .vm(let v): item.isEnabled = v.stoppable
-                case .check, .login, .notifications: item.isEnabled = true
-                default: item.isEnabled = false
-                }
-                menu.addItem(item)
-            case .action(let a):
-                let item = NSMenuItem(title: a.rawValue, action: #selector(choose(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = a.rawValue
-                // Keeps the state column, so titles line up with the drawn rows' text.
-                item.offStateImage = NSImage(size: NSSize(width: 13, height: 11))
-                switch a {
-                case .settings: item.keyEquivalent = ","
-                case .quit: item.keyEquivalent = "q"
-                default: break
-                }
-                configure(item, a, m)
-                menu.addItem(item)
-            }
-        }
-        keys = list.map(\.key)
     }
 
-    private func configure(_ item: NSMenuItem, _ a: MenuModel.Action, _ m: MenuModel) {
+    /// Makes `menu`'s items match `list`: an item whose key stays keeps its
+    /// identity, so a submenu open on it stays open; the others come and go.
+    static func reconcile(_ menu: NSMenu, from old: [String], to list: [Entry], make: (Entry) -> NSMenuItem) {
+        let new = keys(list)
+        var kept: [String: NSMenuItem] = [:]
+        for (key, item) in zip(old, menu.items) {
+            if new.contains(key) {
+                kept[key] = item
+            } else {
+                // A submenu left open on a row that goes must not act on it.
+                (item.submenu as? JobMenu)?.end()
+                menu.removeItem(item)
+            }
+        }
+        for (i, (key, entry)) in zip(new, list).enumerated() {
+            let item = kept[key] ?? make(entry)
+            if i < menu.items.count, menu.items[i] === item { continue }
+            if item.menu != nil { menu.removeItem(item) }
+            menu.insertItem(item, at: i)
+        }
+    }
+
+    /// Updates the items in place, so an open menu keeps its highlight; rows
+    /// that come or go are added or removed alone.
+    private func fill(_ m: MenuModel) {
+        let list = Self.entries(m)
+        let entries = logs()
+        let logged = Set(entries.map(\.id))
+        let new = Self.keys(list)
+        if new != keys {
+            Self.reconcile(menu, from: keys, to: list) { entry in
+                switch entry {
+                case .separator:
+                    return .separator()
+                case .row(let r):
+                    return Self.item(r, logged: logged) { [weak self] in self?.act($0) }
+                case .action(let a):
+                    let item = NSMenuItem(title: a.rawValue, action: #selector(choose(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = a.rawValue
+                    // Keeps the state column, so titles line up with the drawn rows' text.
+                    item.offStateImage = NSImage(size: NSSize(width: 13, height: 11))
+                    switch a {
+                    case .settings: item.keyEquivalent = ","
+                    case .quit: item.keyEquivalent = "q"
+                    default: break
+                    }
+                    return item
+                }
+            }
+            keys = new
+        }
+        for (entry, item) in zip(list, menu.items) {
+            switch entry {
+            case .row(let r):
+                (item.view as? RowView)?.row = r
+                if case .vm(let v) = r { (item.submenu as? JobMenu)?.update(v, hasLog: logged.contains(v.id)) }
+            case .action(let a): configure(item, a, entries)
+            case .separator: break
+            }
+        }
+    }
+
+    /// A drawn row's item. A click on a VM row only opens its job's submenu;
+    /// Check Isolation, Start at Login and Notifications are actions.
+    static func item(_ r: RowView.Row, logged: Set<UUID>, act: @escaping (Command) -> Void) -> NSMenuItem {
+        let item = NSMenuItem()
+        item.view = RowView(
+            r,
+            press: { row in
+                switch row {
+                case .check: act(.checkIsolation)
+                case .login(let on, _): act(.startAtLogin(!on))
+                case .notifications(let on): act(.notifications(!on))
+                default: break
+                }
+            })
+        switch r {
+        case .vm(let v):
+            item.isEnabled = v.stoppable
+            if v.stoppable { item.submenu = JobMenu(v, hasLog: logged.contains(v.id), act: act) }
+        case .check, .login, .notifications: item.isEnabled = true
+        default: item.isEnabled = false
+        }
+        return item
+    }
+
+    private func configure(_ item: NSMenuItem, _ a: MenuModel.Action, _ entries: [LogBook.Entry]) {
         switch a {
         case .logs:
-            let entries = logs()
             let sub = NSMenu()
             for e in entries {
                 let i = NSMenuItem(title: e.label.isEmpty ? "VM" : e.label, action: #selector(openLogs(_:)), keyEquivalent: "")

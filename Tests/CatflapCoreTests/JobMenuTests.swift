@@ -1,0 +1,255 @@
+import AppKit
+import Foundation
+import Testing
+
+@testable import CatflapCore
+@testable import CatflapMenu
+
+@MainActor final class Commands {
+    var stopped: [UUID] = []
+    var logs: [UUID] = []
+    var other = 0
+
+    func act(_ c: StatusMenu.Command) {
+        switch c {
+        case .stop(let id): stopped.append(id)
+        case .logs(let id): logs.append(id)
+        default: other += 1
+        }
+    }
+}
+
+/// What choosing an item sends. `performActionForItem` needs a running app.
+@MainActor func select(_ menu: NSMenu, _ title: String) {
+    let item = menu.items[menu.indexOfItem(withTitle: title)]
+    guard item.isEnabled, let action = item.action else { return }
+    _ = (item.target as? NSObject)?.perform(action, with: item)
+}
+
+@MainActor func click(_ item: NSMenuItem) throws {
+    let view = try #require(item.view)
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let event = try #require(
+            NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 100, y: 10), modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+    }
+}
+
+/// A click on a job row only opens its submenu; Stop Job is the one way to stop a job (issue 48).
+@MainActor @Suite struct JobMenuTests {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+
+    func row(
+        label: String = "repo · build", startedAt: Date? = nil, jobLimit: Duration = .seconds(30 * 60),
+        used: MenuModel.Used? = nil
+    ) -> MenuModel.VMRow {
+        let vm = Dispatcher<ContinuousClock>.VM(
+            id: UUID(), label: label, startedAt: startedAt, cpus: 4, memoryGiB: 8, jobLimit: jobLimit)
+        let m = MenuModel(
+            state: Dispatcher<ContinuousClock>.State(vms: [vm]), running: true, check: .passed, checkLines: [],
+            settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, used: used.map { [vm.id: $0] } ?? [:],
+            now: now)
+        return m.vms[0]
+    }
+
+    @Test func aRunningJobsSubmenuShowsItsNameStateTimeLimitAndUse() {
+        let r = row(
+            startedAt: now.addingTimeInterval(-192), jobLimit: .seconds(30 * 60),
+            used: .init(cores: 1.5, memoryBytes: 1 << 29))
+        #expect(
+            r.details == [
+                "repo · build", "Running 3m 12s", "Time limit in 26m 48s", "CPU 1.5 of 4 cores", "Memory 0.5 of 8 GB",
+            ])
+        let menu = JobMenu(r, hasLog: true) { _ in }
+        #expect(menu.items.map(\.title) == r.details + ["", "Show Log", "Stop Job"])
+        #expect(menu.items.map(\.isEnabled) == [false, false, false, false, false, false, true, true])
+        #expect(menu.items[5].isSeparatorItem)
+    }
+
+    @Test func aStartingJobHasNoRunTimeOrTimeLimitAndShowsWhatItWasGiven() {
+        #expect(row().details == ["repo · build", "Starting", "CPU 4 cores", "Memory 8 GB"])
+    }
+
+    @Test func aTimeLimitThatPassedReadsZero() {
+        #expect(row(startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(60)).details[2] == "Time limit in 0s")
+    }
+
+    @Test func clickingAJobRowStopsNothingAndOnlyHasASubmenu() throws {
+        let commands = Commands()
+        let r = row(startedAt: now)
+        let item = StatusMenu.item(.vm(r), logged: [], act: commands.act)
+        // Choosing the row sends AppKit's own action to its submenu, which opens it.
+        #expect(item.target === item.submenu)
+        #expect(item.action.map(NSStringFromSelector) == "submenuAction:")
+        #expect(item.isEnabled)
+        #expect(item.view?.subviews.isEmpty == true, "no button inside the row")
+        #expect((item.submenu as? JobMenu)?.id == r.id)
+        try click(item)
+        #expect(commands.stopped.isEmpty && commands.logs.isEmpty && commands.other == 0)
+    }
+
+    @Test func aQueuedJobHasNoSubmenu() throws {
+        let queued = MenuModel(
+            state: Dispatcher<ContinuousClock>.State(queued: [.init(id: UUID(), label: "q")]), running: true, check: .passed, checkLines: [],
+            settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: now
+        ).vms[0]
+        #expect(queued.details.isEmpty)
+        let item = StatusMenu.item(.vm(queued), logged: [], act: { _ in })
+        #expect(item.submenu == nil && !item.isEnabled)
+    }
+
+    @Test func showLogOpensThisJobsLogAndIsOffUntilItHasOne() {
+        let commands = Commands()
+        let r = row(startedAt: now)
+        let menu = JobMenu(r, hasLog: false, act: commands.act)
+        #expect(!menu.items[menu.indexOfItem(withTitle: "Show Log")].isEnabled)
+        menu.update(r, hasLog: true)
+        select(menu, "Show Log")
+        #expect(commands.logs == [r.id] && commands.stopped.isEmpty)
+    }
+
+    @Test func stopJobStopsItsJobOnce() {
+        let commands = Commands()
+        let r = row(startedAt: now)
+        let menu = JobMenu(r, hasLog: true, act: commands.act)
+        select(menu, "Stop Job")
+        #expect(commands.stopped == [r.id])
+        #expect(!menu.items[menu.indexOfItem(withTitle: "Stop Job")].isEnabled)
+        select(menu, "Stop Job")
+        menu.update(r, hasLog: true)
+        select(menu, "Stop Job")
+        #expect(commands.stopped == [r.id], "a job is stopped once")
+    }
+
+    @Test func aJobWhoseRowWentStopsNothing() {
+        let commands = Commands()
+        let menu = JobMenu(row(startedAt: now), hasLog: true, act: commands.act)
+        menu.end()
+        #expect(menu.items.allSatisfy { !$0.isEnabled })
+        select(menu, "Stop Job")
+        select(menu, "Show Log")
+        #expect(commands.stopped.isEmpty && commands.logs.isEmpty)
+    }
+
+    @Test func linesTickAsTheModelChangesWithoutRebuildingTheSubmenu() {
+        let menu = JobMenu(row(startedAt: now.addingTimeInterval(-10)), hasLog: true) { _ in }
+        let first = menu.items[1]
+        let later = row(startedAt: now.addingTimeInterval(-70))
+        menu.update(later, hasLog: true)
+        #expect(menu.items[1] === first && first.title == "Running 1m 10s")
+    }
+}
+
+/// The rows a menu reconciles, built as `StatusMenu` builds them.
+@MainActor extension JobMenuTests {
+    func entries(_ rows: [MenuModel.VMRow]) -> [StatusMenu.Entry] {
+        [.separator] + rows.map { .row(.vm($0)) } + [.separator]
+    }
+
+    func reconcile(_ menu: NSMenu, from old: [StatusMenu.Entry], to new: [StatusMenu.Entry], _ commands: Commands) {
+        StatusMenu.reconcile(menu, from: StatusMenu.keys(old), to: new) { entry in
+            switch entry {
+            case .row(let r): StatusMenu.item(r, logged: [], act: commands.act)
+            default: .separator()
+            }
+        }
+    }
+
+    @Test func aJobStaysOpenWhileAnotherJobStartsOrEnds() {
+        let commands = Commands()
+        let a = row(label: "a", startedAt: now)
+        let b = row(label: "b", startedAt: now)
+        let menu = NSMenu()
+        var shown = entries([a])
+        reconcile(menu, from: [], to: shown, commands)
+        let item = menu.items[1]
+        let sub = item.submenu
+        let stop = sub?.items.last
+
+        var next = entries([a, b])
+        reconcile(menu, from: shown, to: next, commands)
+        shown = next
+        #expect(menu.items.count == 4 && menu.items[1] === item && item.submenu === sub && sub?.items.last === stop)
+        #expect((menu.items[2].submenu as? JobMenu)?.id == b.id)
+
+        next = entries([a])
+        reconcile(menu, from: shown, to: next, commands)
+        #expect(menu.items.count == 3 && menu.items[1] === item && item.submenu === sub && sub?.items.last === stop)
+        select(sub!, "Stop Job")
+        #expect(commands.stopped == [a.id])
+    }
+
+    @Test func aJobThatLeavesIsEndedAndItsItemRemoved() {
+        let commands = Commands()
+        let a = row(label: "a", startedAt: now)
+        let b = row(label: "b", startedAt: now)
+        let menu = NSMenu()
+        let both = entries([a, b])
+        reconcile(menu, from: [], to: both, commands)
+        let sub = menu.items[1].submenu
+        reconcile(menu, from: both, to: entries([b]), commands)
+        #expect(menu.items.count == 3 && (menu.items[1].submenu as? JobMenu)?.id == b.id)
+        select(sub!, "Stop Job")
+        #expect(commands.stopped.isEmpty)
+    }
+
+    @Test func aJobGoingFromStartingToRunningKeepsItsSubmenuAndStopJob() {
+        let commands = Commands()
+        let starting = row(label: "a")
+        let menu = JobMenu(starting, hasLog: true, act: commands.act)
+        let log = menu.items[menu.indexOfItem(withTitle: "Show Log")]
+        let stop = menu.items[menu.indexOfItem(withTitle: "Stop Job")]
+        var running = starting
+        running.details = ["a", "Running 10s", "Time limit in 29m 50s", "CPU 1 of 4 cores", "Memory 1 of 8 GB"]
+        menu.update(running, hasLog: true)
+        #expect(menu.items.map(\.title) == running.details + ["", "Show Log", "Stop Job"])
+        #expect(menu.items[menu.indexOfItem(withTitle: "Show Log")] === log)
+        #expect(menu.items[menu.indexOfItem(withTitle: "Stop Job")] === stop)
+        menu.update(starting, hasLog: true)
+        #expect(menu.items.map(\.title) == starting.details + ["", "Show Log", "Stop Job"])
+        select(menu, "Stop Job")
+        #expect(commands.stopped == [starting.id])
+        menu.update(running, hasLog: true)
+        #expect(!stop.isEnabled, "a stopped job stays stopped")
+    }
+}
+
+extension VMSuites {
+    @MainActor @Suite struct JobMenuBarTests {
+        @Test func stopJobStopsExactlyItsJobAndAnnouncesItStopped() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "repo · build")
+            b.scheduler.add("2", label: "repo · test")
+            try await until { b.model().vms.count == 2 && b.model().vms.allSatisfy { $0.word == nil } }
+            let test = try #require(b.model().vms.first { $0.label == "repo · test" })
+            let menu = JobMenu(test, hasLog: false) { if case .stop(let id) = $0 { b.bar.stop(id) } }
+            select(menu, "Stop Job")
+            try await until { b.model().vms.count == 1 }
+            #expect(b.model().vms.map(\.label) == ["repo · build"])
+            #expect(b.scheduler.ending("2") == .stopped && b.scheduler.ending("1") == nil)
+            try await until { b.notifier.posted.contains { $0.hasPrefix("repo · test stopped") } }
+            await b.shutDown()
+        }
+
+        @Test func aLabelFromTheSchedulerIsCleanedAndBoundedInTheSubmenu() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            let raw = "repo\u{202E}\u{0007}\n · build" + String(repeating: "x", count: 200)
+            b.scheduler.add("1", label: raw)
+            try await until { b.model().vms.first?.stoppable == true }
+            let r = b.model().vms[0]
+            let title = JobMenu(r, hasLog: false) { _ in }.items[0].title
+            #expect(title.hasPrefix("repo · build"))
+            #expect(title.count == Offer.maxLabel)
+            #expect(!title.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format })
+            await b.shutDown()
+        }
+    }
+}

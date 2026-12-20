@@ -56,13 +56,19 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         public var startedAt: Date?
         public var cpus: Int
         public var memoryGiB: Int
+        /// The time limit it started with; it runs from `startedAt`.
+        public var jobLimit: Duration
 
-        public init(id: UUID, label: String, startedAt: Date?, cpus: Int, memoryGiB: Int) {
+        public init(
+            id: UUID, label: String, startedAt: Date?, cpus: Int, memoryGiB: Int,
+            jobLimit: Duration = Settings.defaultJobLimit
+        ) {
             self.id = id
             self.label = label
             self.startedAt = startedAt
             self.cpus = cpus
             self.memoryGiB = memoryGiB
+            self.jobLimit = jobLimit
         }
     }
 
@@ -541,7 +547,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         let label = Offer.cleanLabel(offer.label)
         let id = UUID()
         live.insert(key)
-        state.vms.append(VM(id: id, label: label, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB))
+        state.vms.append(
+            VM(
+                id: id, label: label, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB,
+                jobLimit: settings.jobLimit))
         publish.yield(state)
         log("starting \(label)")
         // The settings of this moment: a later `apply` does not change a running VM.

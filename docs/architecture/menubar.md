@@ -38,7 +38,14 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 ### Values are drawn, actions are menu items
 **Chose:** the header, VM rows, totals, recent jobs, check lines, Check Isolation and Start at Login and Notifications are custom views. Pause, Logs, Settings and Quit are standard items.
 **Over:** all standard items.
-**Because:** a standard item cannot hold columns, a Stop button that shows on hover, or a word flush with the key equivalents. Decided while building.
+**Because:** a standard item cannot hold columns or a word flush with the key equivalents. Decided while building.
+
+### A job's details and Stop Job are in its submenu
+**Chose:** a starting or running job's row has a native submenu. A click or hover on the row only opens it. The submenu lists the job's name, cleaned and cut to 80 characters like the row's. Then `Starting`, or `Running` with the run time and `Time limit in` the time left. Then CPU and memory used over given. Under a separator come Show Log, off until the job has log lines, and Stop Job. Stop Job is the only way the menu stops a job, with no dialog: opening the submenu is the deliberate step. It goes off once chosen, and every item goes off when the row leaves the menu, so no job is stopped twice. The lines tick with the rows every second and use the readings the open menu already asks for.
+**Over:** a Stop button drawn into the row under the pointer, or a row that grows in place.
+**Because:** a click on the row gave no sign of whether it stops the job. NSMenu has no native inline expansion; a row that grows would be a custom control. AppKit draws no submenu arrow on an item with a view, so the row draws the system's `chevron.right` where key equivalents sit, and its values end 16 points further left.
+**Given up:** the details sit one hover away. `Time limit in` counts the job limit only; the start limit or a scheduler's end can stop a job sooner.
+**Not measured:** the submenu opening on a real menu, since no build was launched.
 
 ### Glyphs are drawn from the SVG shapes
 **Chose:** `Glyph` draws the shapes of `design/glyph-*.svg` with Core Graphics. The closed flap and the cat are template images. Blocked is not a template: its flap takes the menu bar's text color and its dot stays red.
@@ -109,7 +116,7 @@ While Connecting, one line under the state shows the first scheduler's last prob
 **Because:** Idle hid whether a job could reach this Mac, even while connected and fetching. Decided in issue 29.
 
 ### A job has a row from the moment it is handed over
-**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then the run time and use. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. A queued job and the base disk have no Stop.
+**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then the run time and use. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. A queued job and the base disk have no submenu, so they cannot be stopped.
 
 ### Logs are the last lines in memory
 **Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file.

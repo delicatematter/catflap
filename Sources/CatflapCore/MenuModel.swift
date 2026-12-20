@@ -104,6 +104,8 @@ public struct MenuModel: Sendable, Equatable {
         public var memory: Amount
         /// A VM, starting or running, can be stopped; a queued job or a base disk cannot.
         public var stoppable: Bool
+        /// Its submenu's lines above the actions; empty for a row with no submenu.
+        public var details: [String] = []
     }
 
     /// The base disk's row.
@@ -194,20 +196,32 @@ public struct MenuModel: Sendable, Equatable {
         }
         vms = base + state.vms.map { vm in
             let u = used[vm.id]
+            let cores = u?.cores.map { min(max($0, 0), Double(vm.cpus)) }
+            let gib = u.map { min(Double($0.memoryBytes) / Double(1 << 30), Double(vm.memoryGiB)) }
             var cpu = Amount(text: Self.cores(vm.cpus), fraction: nil)
             var memory = Amount(text: "\(vm.memoryGiB) GB", fraction: nil)
-            if let cores = u?.cores.map({ min(max($0, 0), Double(vm.cpus)) }) {
+            if let cores {
                 // The meter says it is CPU; the word would not fit.
                 cpu = Amount(text: "\(Self.tenths(cores))/\(vm.cpus)", fraction: cores / Double(vm.cpus))
             }
-            if let bytes = u?.memoryBytes {
-                let gib = min(Double(bytes) / Double(1 << 30), Double(vm.memoryGiB))
-                memory.text = "\(Self.tenths(gib))/\(memory.text)"
-            }
+            if let gib { memory.text = "\(Self.tenths(gib))/\(memory.text)" }
+            let ran = vm.startedAt.map { now.timeIntervalSince($0) }
+            // The time limit runs from the job's start, so a starting VM has none yet.
+            let phase =
+                ran.map {
+                    [
+                        "Running \(Self.duration($0))",
+                        "Time limit in \(Self.duration(Double(vm.jobLimit.components.seconds) - $0))",
+                    ]
+                } ?? [RowWord.starting.rawValue]
+            let details =
+                [vm.label] + phase + [
+                    "CPU \(cores.map { "\(Self.tenths($0)) of " } ?? "")\(Self.cores(vm.cpus))",
+                    "Memory \(gib.map { "\(Self.tenths($0)) of " } ?? "")\(vm.memoryGiB) GB",
+                ]
             return VMRow(
                 id: vm.id, label: vm.label, word: vm.startedAt == nil ? .starting : nil,
-                time: Self.clock(vm.startedAt.map { now.timeIntervalSince($0) } ?? 0), cpu: cpu, memory: memory,
-                stoppable: true)
+                time: Self.clock(ran ?? 0), cpu: cpu, memory: memory, stoppable: true, details: details)
         } + queued
         let cpuCap = settings.maxVMs * settings.cpus, memoryCap = settings.maxVMs * settings.memoryGiB
         totals =
