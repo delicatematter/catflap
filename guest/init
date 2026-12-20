@@ -7,6 +7,7 @@
 #   run:   vda base (read-only), vdb scratch, vdc config (read-only)
 #   check: vda base (read-only), vdb scratch, vdc config (read-only)
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# shellcheck disable=SC3040 # the guest shell is busybox ash, which has pipefail
 set -o pipefail
 mount -t proc proc /proc
 mount -t sysfs sys /sys
@@ -26,6 +27,7 @@ config() {
 		[ $i -le 100 ] || return 1
 		sleep 0.1
 	done
+	# shellcheck disable=SC2034 # magic line is read and dropped
 	{ read -r magic && read -r n && head -c "$n"; } <"$1"
 }
 # Tools a base carries for job and check VMs, so they download nothing at boot.
@@ -56,6 +58,7 @@ mkdir -p /base /scratch
 case "$mode" in
 prep)
 	config /dev/vdb >/tmp/config || finish 125
+	# shellcheck disable=SC1091,SC2154 # written just above; defines image and paths
 	. /tmp/config
 	find / -xdev \( -type f -o -type l \) | sort >/tmp/before
 	setup apk add -q --no-progress e2fsprogs bash bind-tools
@@ -66,6 +69,7 @@ prep)
 	mkdir -p /base/rootfs /base/tools /base/meta
 	comm -13 /tmp/before /tmp/after | tar -c -T - | tar -x -C /base/tools || finish 125
 	# Flattened by crane, so whiteouts are already applied.
+	# shellcheck disable=SC2154 # image comes from the config disk
 	crane export --platform linux/arm64 "$image" - | tar -x -C /base/rootfs || { echo "catflap: pulling $image failed"; finish 125; }
 	crane config --platform linux/arm64 "$image" |
 		jq -r '((.config.Env // [])[] | @sh "export \(.)"),
@@ -110,6 +114,7 @@ run)
 	[ ! -f $paths ] || while read -r p || [ -n "$p" ]; do
 		case "$p" in /*) ;; *) continue ;; esac
 		i=$((i + 1))
+		# shellcheck disable=SC2015 # finish ends the script, so C only runs on failure
 		mkdir -p /scratch/paths/$i "/mnt$p" && mount --bind /scratch/paths/$i "/mnt$p" ||
 			{ echo "catflap: cannot make the scratch path $p"; finish 125; }
 	done <$paths
@@ -130,6 +135,7 @@ check)
 	setup mount -o ro /dev/vda /base
 	base_tools
 	config /dev/vdc >/tmp/config || finish 125
+	# shellcheck disable=SC1091 # written just above
 	(set -a && . /tmp/config && exec bash /probe.sh)
 	finish $?
 	;;

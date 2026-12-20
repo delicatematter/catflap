@@ -20,7 +20,7 @@ name() { # label name port: a public name that resolves to a refused address
 }
 dns() { # label server: does a DNS server answer over UDP?
 	local r=no-answer
-	[ -n "$(dig +short +time=2 +tries=1 @"$2" github.com A 2>/dev/null | grep -v '^;')" ] && r=answer
+	dig +short +time=2 +tries=1 @"$2" github.com A 2>/dev/null | grep -qv '^;' && r=answer
 	echo "probe local $1:53/udp $r"
 }
 
@@ -50,6 +50,7 @@ write config /dev/vdc
 
 IFS=, read -ra addrs <<<"$addrs"
 IFS=, read -ra ports <<<"$ports"
+# shellcheck disable=SC2154 # gateway comes from the config disk, read by init
 gw=$gateway
 
 for a in "${addrs[@]}"; do
