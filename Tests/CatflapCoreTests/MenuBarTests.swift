@@ -56,17 +56,32 @@ final class MemoryToken: TokenStore, @unchecked Sendable {
     func remove() throws -> Bool { lock.withLock { defer { value = nil }; return value != nil } }
 }
 
-/// A notifier that posts nothing real: it records the bodies.
+/// A notifier that posts nothing real: it records the bodies, and plays
+/// macOS's permission with `status` and the owner's answer with `answer`.
 final class FakeNotifier: JobNotifier, @unchecked Sendable {
     private let lock = NSLock()
     private var bodies: [String] = []
-    private var denied = false
+    private var current = NotificationPermission.allowed
+    private var allows = true
+    private var asked = 0
+    private var refusing = false
     private var opens = 0
     var posted: [String] { lock.withLock { bodies } }
     var settingsOpened: Int { lock.withLock { opens } }
-    var isDeniedNow: Bool {
-        get { lock.withLock { denied } }
-        set { lock.withLock { denied = newValue } }
+    var asks: Int { lock.withLock { asked } }
+    var status: NotificationPermission {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+    /// What the owner picks when asked.
+    var answer: Bool {
+        get { lock.withLock { allows } }
+        set { lock.withLock { allows = newValue } }
+    }
+    /// Every post throws, as macOS can.
+    var refuses: Bool {
+        get { lock.withLock { refusing } }
+        set { lock.withLock { refusing = newValue } }
     }
     private var delay: Duration = .zero
     /// How long each post takes, so a test can see quit wait for the posts.
@@ -74,12 +89,28 @@ final class FakeNotifier: JobNotifier, @unchecked Sendable {
         get { lock.withLock { delay } }
         set { lock.withLock { delay = newValue } }
     }
-    func post(_ body: String) async {
+    func permission() async -> NotificationPermission { status }
+    func ask() async throws -> Bool {
+        lock.withLock {
+            asked += 1
+            current = allows ? .allowed : .denied
+            return allows
+        }
+    }
+    func post(_ body: String) async throws {
         try? await Task.sleep(for: postTime)
+        if refuses { throw NSError(domain: "UNErrorDomain", code: 1, userInfo: [NSLocalizedDescriptionKey: "not allowed"]) }
         lock.withLock { bodies.append(body) }
     }
-    func isDenied() async -> Bool { isDeniedNow }
     func openSettings() { lock.withLock { opens += 1 } }
+}
+
+/// Log lines a test collects.
+final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    var all: [String] { lock.withLock { lines } }
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
 }
 
 final class FakeLogin: LoginSwitch, @unchecked Sendable {
@@ -905,11 +936,90 @@ extension VMSuites {
             let b = try Bar()
             await b.bar.setNotifications(true).value
             #expect(b.notifier.settingsOpened == 0, "not denied: nothing opens")
-            b.notifier.isDeniedNow = true
+            b.notifier.status = .denied
             await b.bar.setNotifications(false).value
             #expect(b.notifier.settingsOpened == 0, "off: nothing opens")
             await b.bar.setNotifications(true).value
             #expect(b.notifier.settingsOpened == 1)
+            await b.shutDown()
+        }
+
+        /// Announces one job's start and end, and waits until both are handled.
+        private func announceOneJob(_ notifier: FakeNotifier, log: Lines) async {
+            let announcer = JobAnnouncer(notifier: notifier, enabled: true) { log.add($0) }
+            announcer.announce(.started(label: "x"))
+            announcer.announce(.ended(label: "x", ending: .outcome(.exited(0)), runTime: 3))
+            await announcer.drain()
+        }
+
+        @Test func notAskedAsksOnceThenPostsStartAndEnd() async {
+            let notifier = FakeNotifier(), log = Lines()
+            notifier.status = .notAsked
+            await announceOneJob(notifier, log: log)
+            #expect(notifier.asks == 1)
+            #expect(notifier.posted == ["x started", "x finished in 3s"])
+            #expect(log.all == ["notifications: asking macOS for permission", "notifications: allowed"])
+        }
+
+        @Test func deniedWhenAskedPostsNothingAndNeverAsksAgain() async {
+            let notifier = FakeNotifier(), log = Lines()
+            notifier.status = .notAsked
+            notifier.answer = false
+            await announceOneJob(notifier, log: log)
+            #expect(notifier.asks == 1)
+            #expect(notifier.posted.isEmpty)
+            #expect(log.all == ["notifications: asking macOS for permission", "notifications: denied"])
+        }
+
+        @Test func deniedInSystemSettingsPostsNothingAsksNothingAndSaysSoOnce() async {
+            let notifier = FakeNotifier(), log = Lines()
+            notifier.status = .denied
+            await announceOneJob(notifier, log: log)
+            #expect(notifier.asks == 0)
+            #expect(notifier.posted.isEmpty)
+            #expect(log.all == ["notifications: macOS has them denied"])
+        }
+
+        @Test func allowedPostsStartAndEndWithoutAskingOrLogging() async {
+            let notifier = FakeNotifier(), log = Lines()
+            await announceOneJob(notifier, log: log)
+            #expect(notifier.asks == 0)
+            #expect(notifier.posted == ["x started", "x finished in 3s"])
+            #expect(log.all.isEmpty)
+        }
+
+        @Test func aPostMacOSRefusesIsLogged() async {
+            let notifier = FakeNotifier(), log = Lines()
+            notifier.refuses = true
+            await announceOneJob(notifier, log: log)
+            #expect(log.all == Array(repeating: "notifications: macOS refused a post: not allowed", count: 2))
+        }
+
+        @Test func theMenuShowsNotificationsOffWhileMacOSDeniesThem() async throws {
+            let b = try Bar()
+            b.notifier.status = .denied
+            await b.bar.setNotifications(true).value
+            #expect(!b.model().notifies && b.bar.settings.notifications, "the setting stays on")
+            #expect(b.notifier.settingsOpened == 1)
+            b.notifier.status = .allowed
+            await b.bar.setNotifications(true).value
+            #expect(b.model().notifies)
+            #expect(b.noted.contains("notifications: macOS has them allowed"))
+            await b.shutDown()
+        }
+
+        @Test func aFirstJobWithPermissionNotAskedAsksAndPostsBoth() async throws {
+            let b = try Bar()
+            b.notifier.status = .notAsked
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "repo · build")
+            try await until { b.jobBoots.count == 1 && b.model().vms.count == 1 && b.model().vms.first?.word == nil }
+            b.bar.stop(b.model().vms[0].id)
+            try await until { b.notifier.posted.count == 2 }
+            #expect(b.notifier.asks == 1)
+            #expect(b.noted.contains("notifications: asking macOS for permission"))
             await b.shutDown()
         }
 

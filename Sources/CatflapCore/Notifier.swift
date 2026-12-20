@@ -29,18 +29,29 @@ public enum JobEvent: Sendable, Equatable {
     }
 }
 
+/// What macOS lets Catflap do with notifications.
+public enum NotificationPermission: Sendable, Equatable {
+    /// macOS has not asked the owner yet.
+    case notAsked
+    case allowed
+    case denied
+}
+
 /// Where a notification goes. The app's is the macOS notification center.
+/// It only passes calls on; `JobAnnouncer` decides when to ask and post.
 public protocol JobNotifier: Sendable {
-    /// Posts one notification titled Catflap. Asks macOS for permission the
-    /// first time; posts nothing if it is denied.
-    func post(_ body: String) async
-    /// macOS has notifications denied for Catflap.
-    func isDenied() async -> Bool
+    func permission() async -> NotificationPermission
+    /// Shows macOS's one-time prompt. True when the owner allows.
+    func ask() async throws -> Bool
+    /// Posts one notification titled Catflap.
+    func post(_ body: String) async throws
     /// Opens the Notifications pane of System Settings.
     func openSettings()
 }
 
 /// Turns job events into notifications, in order, unless switched off.
+/// The first post with permission not asked asks macOS; once denied it never
+/// asks again. Each change of permission and each refused post is logged.
 public final class JobAnnouncer: Sendable {
     private enum Item {
         case post(String)
@@ -48,16 +59,23 @@ public final class JobAnnouncer: Sendable {
     }
 
     private let on: OSAllocatedUnfairLock<Bool>
+    /// Nil until first read.
+    private let known = OSAllocatedUnfairLock<NotificationPermission?>(initialState: nil)
+    private let notifier: any JobNotifier
+    private let log: @Sendable (String) -> Void
     private let queue: AsyncStream<Item>.Continuation
 
-    public init(notifier: any JobNotifier, enabled: Bool) {
+    public init(notifier: any JobNotifier, enabled: Bool, log: @escaping @Sendable (String) -> Void = { _ in }) {
         on = OSAllocatedUnfairLock(initialState: enabled)
+        self.notifier = notifier
+        self.log = log
         let (stream, queue) = AsyncStream.makeStream(of: Item.self)
         self.queue = queue
-        Task {
+        Task { [known] in
             for await item in stream {
                 switch item {
-                case .post(let body): await notifier.post(body)
+                case .post(let body):
+                    await Self.post(body, notifier: notifier, known: known, log: log)
                 case .drained(let done): done.resume()
                 }
             }
@@ -71,8 +89,16 @@ public final class JobAnnouncer: Sendable {
         set { on.withLock { $0 = newValue } }
     }
 
+    /// macOS denies notifications, as last read.
+    public var denied: Bool { known.withLock { $0 } == .denied }
+
     public func announce(_ event: JobEvent) {
         if enabled { queue.yield(.post(event.body)) }
+    }
+
+    /// Reads the permission again, without asking.
+    @discardableResult public func refresh() async -> NotificationPermission {
+        await Self.read(notifier, known: known, log: log)
     }
 
     /// Returns once everything announced so far is posted. Quit waits for it,
@@ -82,6 +108,46 @@ public final class JobAnnouncer: Sendable {
             if case .terminated = queue.yield(.drained(done)) { done.resume() }
         }
     }
+
+    private static func post(
+        _ body: String, notifier: any JobNotifier, known: OSAllocatedUnfairLock<NotificationPermission?>,
+        log: @Sendable (String) -> Void
+    ) async {
+        var permission = await read(notifier, known: known, log: log)
+        if permission == .notAsked {
+            log("notifications: asking macOS for permission")
+            let allowed: Bool
+            do { allowed = try await notifier.ask() } catch {
+                log("notifications: the ask failed: \(error.localizedDescription)")
+                allowed = false
+            }
+            let answered: NotificationPermission = allowed ? .allowed : .denied
+            known.withLock { $0 = answered }
+            permission = answered
+            log("notifications: \(allowed ? "allowed" : "denied")")
+        }
+        guard permission == .allowed else { return }
+        do { try await notifier.post(body) } catch {
+            log("notifications: macOS refused a post: \(error.localizedDescription)")
+        }
+    }
+
+    /// Logs a change made outside Catflap, like in System Settings.
+    private static func read(
+        _ notifier: any JobNotifier, known: OSAllocatedUnfairLock<NotificationPermission?>,
+        log: (String) -> Void
+    ) async -> NotificationPermission {
+        let now = await notifier.permission()
+        let before = known.withLock { old in
+            defer { old = now }
+            return old
+        }
+        // The first read logs only a denial: that is what explains silence.
+        if now != before, now != .notAsked, before != nil || now == .denied {
+            log("notifications: macOS has them \(now == .allowed ? "allowed" : "denied")")
+        }
+        return now
+    }
 }
 
 /// `UNUserNotificationCenter`. No sound, nothing but the title and body.
@@ -90,20 +156,23 @@ public struct SystemNotifier: JobNotifier {
 
     private var center: UNUserNotificationCenter { .current() }
 
-    public func post(_ body: String) async {
-        let settings = await center.notificationSettings()
-        if settings.authorizationStatus == .notDetermined {
-            guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
-        } else if settings.authorizationStatus == .denied {
-            return
+    public func permission() async -> NotificationPermission {
+        switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: .notAsked
+        case .denied: .denied
+        // Provisional and ephemeral post too.
+        default: .allowed
         }
+    }
+
+    public func ask() async throws -> Bool { try await center.requestAuthorization(options: [.alert]) }
+
+    public func post(_ body: String) async throws {
         let content = UNMutableNotificationContent()
         content.title = "Catflap"
         content.body = body
-        try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
-
-    public func isDenied() async -> Bool { await center.notificationSettings().authorizationStatus == .denied }
 
     public func openSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {

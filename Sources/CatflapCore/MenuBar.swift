@@ -63,7 +63,7 @@ public enum LoginState: Sendable {
     }
 
     /// VM consoles and Catflap's own lines, in memory only.
-    public let logs = LogBook(system: OSLogSink())
+    public let logs: LogBook
     public private(set) var settings: Settings
     /// Why the settings file could not be read; the standard settings run meanwhile.
     public private(set) var settingsProblem: String?
@@ -121,13 +121,17 @@ public enum LoginState: Sendable {
 
     public init(_ parts: Parts) {
         self.parts = parts
+        let logs = LogBook(system: OSLogSink())
+        self.logs = logs
         do {
             settings = try parts.settingsFile.load()
         } catch {
             settings = .standard
             settingsProblem = Offer.cleanLabel("\(error)")
         }
-        announcer = JobAnnouncer(notifier: parts.notifier, enabled: settings.notifications)
+        announcer = JobAnnouncer(notifier: parts.notifier, enabled: settings.notifications) { logs.note($0) }
+        // So the menu shows a denial before the first job.
+        Task { [announcer] in await announcer.refresh() }
     }
 
     public func model(now: Date = Date()) -> MenuModel {
@@ -135,8 +139,8 @@ public enum LoginState: Sendable {
         return MenuModel(
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
             configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off,
-            loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil, notifies: settings.notifications,
-            used: usage.used, now: now)
+            loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
+            notifies: settings.notifications && !announcer.denied, used: usage.used, now: now)
     }
 
     /// While the menu is open, asks the VM host for the VMs' usage. A closed
@@ -233,8 +237,8 @@ public enum LoginState: Sendable {
         }
     }
 
-    /// Kept in the settings file. Turned on while macOS has notifications
-    /// denied, it opens their pane of System Settings.
+    /// Kept in the settings file. The menu shows it off while macOS denies
+    /// notifications; turned on then, it opens their pane of System Settings.
     /// Returns the check for a denial, which a test may wait for.
     @discardableResult public func setNotifications(_ on: Bool) -> Task<Void, Never> {
         defer { changed() }
@@ -245,8 +249,11 @@ public enum LoginState: Sendable {
             do { try parts.settingsFile.save(settings) } catch { log("Notifications: \(error)") }
         }
         guard on else { return Task {} }
-        let notifier = parts.notifier
-        return Task { if await notifier.isDenied() { notifier.openSettings() } }
+        let notifier = parts.notifier, announcer = announcer
+        return Task {
+            if await announcer.refresh() == .denied { notifier.openSettings() }
+            changed()
+        }
     }
 
     public var tokenIsSet: Bool {
