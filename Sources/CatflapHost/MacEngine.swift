@@ -6,10 +6,12 @@ import Virtualization
 public struct MacBootSpec: Sendable {
     public var files: MacFiles
     /// A clone's config disk, read-only.
-    public var config: Disk?
+    public var config: Disk? = nil
     /// The base's first start: Apple's guest setup makes this user. It runs
     /// only with a graphics device, so this boot gets one, with no window.
-    public var setup: (user: String, password: String)?
+    public var setup: (user: String, password: String)? = nil
+    /// A graphics device with no window: the first start's, or a GPU runner's.
+    public var graphics = false
     public var cpus: Int
     public var memoryBytes: UInt64
     public var network: FileHandle
@@ -25,7 +27,7 @@ public protocol MacEngine: Sendable {
 }
 
 /// macOS guests from Virtualization.framework. Each has the devices of a
-/// Linux VM, and a graphics device only for its first start.
+/// Linux VM, and a graphics device only for its first start and a GPU runner.
 public struct VZMacEngine: MacEngine {
     public init() {}
 
@@ -42,7 +44,9 @@ public struct VZMacEngine: MacEngine {
         defer { close(fd) }
         guard ftruncate(fd, off_t(MacStore.diskBytes)) == 0 else { throw CatflapError.errno("sizing the macOS disk") }
 
-        let config = try Self.configuration(files, cpus: 4, memoryBytes: 8 << 30, disks: [Disk(url: files.disk, readOnly: false)])
+        let config = try Self.configuration(files, cpus: 4, memoryBytes: 8 << 30)
+        try Self.attach([Disk(url: files.disk, readOnly: false)], to: config)
+        config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         try config.validate()
         let queue = DispatchQueue(label: "catflap.macinstall")
         let installer = queue.sync {
@@ -61,30 +65,18 @@ public struct VZMacEngine: MacEngine {
     }
 
     public func boot(_ spec: MacBootSpec) async throws -> any Machine {
-        var disks = [Disk(url: spec.files.disk, readOnly: false)]
-        if let config = spec.config { disks.append(config) }
-        let config = try Self.configuration(spec.files, cpus: spec.cpus, memoryBytes: spec.memoryBytes, disks: disks)
-
-        let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
-        serial.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil, fileHandleForWriting: spec.console)
-        config.serialPorts = [serial]
-        let nic = VZVirtioNetworkDeviceConfiguration()
-        nic.macAddress = .randomLocallyAdministered()
-        nic.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: spec.network)
-        config.networkDevices = [nic]
-
+        let config = try Self.configuration(spec.files, cpus: spec.cpus, memoryBytes: spec.memoryBytes)
+        try Self.devices(spec, into: config)
         let options = VZMacOSVirtualMachineStartOptions()
         if let setup = spec.setup {
-            let display = VZMacGraphicsDeviceConfiguration()
-            display.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: 1280, heightInPixels: 800, pixelsPerInch: 80)]
-            config.graphicsDevices = [display]
             // Apple's guest setup needs macOS 27 on the Mac and in the guest.
             guard #available(macOS 27, *) else { throw CatflapError("macOS guests need macOS 27 on this Mac") }
             let provisioning = VZMacGuestProvisioningOptions()
             provisioning.fullName = setup.user
             provisioning.username = setup.user
             provisioning.password = setup.password
-            provisioning.logsInAutomatically = false
+            // Stores the password for automatic login, which only a GPU runner's clone turns on.
+            provisioning.logsInAutomatically = true
             provisioning.enablesRemoteLogin = true
             try options.setGuestProvisioning(provisioning)
         }
@@ -96,9 +88,37 @@ public struct VZMacEngine: MacEngine {
         return machine
     }
 
-    /// The platform from `files`, a fresh machine identifier if it has none,
-    /// the disks and entropy.
-    static func configuration(_ files: MacFiles, cpus: Int, memoryBytes: UInt64, disks: [Disk]) throws -> VZVirtualMachineConfiguration {
+    /// Every device a booted guest gets: its disk, the config disk, the
+    /// console, the network card, entropy, and a graphics device only with
+    /// `graphics`. Nothing else: no shared folder, clipboard, USB, audio,
+    /// camera, keyboard, pointer or socket device.
+    static func devices(_ spec: MacBootSpec, into config: VZVirtualMachineConfiguration) throws {
+        try attach([Disk(url: spec.files.disk, readOnly: false)] + (spec.config.map { [$0] } ?? []), to: config)
+        config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+        let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
+        serial.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil, fileHandleForWriting: spec.console)
+        config.serialPorts = [serial]
+        let nic = VZVirtioNetworkDeviceConfiguration()
+        nic.macAddress = .randomLocallyAdministered()
+        nic.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: spec.network)
+        config.networkDevices = [nic]
+        if spec.graphics || spec.setup != nil {
+            let display = VZMacGraphicsDeviceConfiguration()
+            display.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: 1280, heightInPixels: 800, pixelsPerInch: 80)]
+            config.graphicsDevices = [display]
+        }
+    }
+
+    static func attach(_ disks: [Disk], to config: VZVirtualMachineConfiguration) throws {
+        config.storageDevices = try disks.map { disk in
+            let attachment = try VZDiskImageStorageDeviceAttachment(
+                url: disk.url, readOnly: disk.readOnly, cachingMode: .automatic, synchronizationMode: .full)
+            return VZVirtioBlockDeviceConfiguration(attachment: attachment)
+        }
+    }
+
+    /// The platform from `files`, with a fresh machine identifier if it has none.
+    static func configuration(_ files: MacFiles, cpus: Int, memoryBytes: UInt64) throws -> VZVirtualMachineConfiguration {
         guard let model = VZMacHardwareModel(dataRepresentation: try Data(contentsOf: files.hardwareModel)) else {
             throw CatflapError("bad macOS hardware model")
         }
@@ -114,12 +134,6 @@ public struct VZMacEngine: MacEngine {
         config.bootLoader = VZMacOSBootLoader()
         config.cpuCount = cpus
         config.memorySize = memoryBytes
-        config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
-        config.storageDevices = try disks.map { disk in
-            let attachment = try VZDiskImageStorageDeviceAttachment(
-                url: disk.url, readOnly: disk.readOnly, cachingMode: .automatic, synchronizationMode: .full)
-            return VZVirtioBlockDeviceConfiguration(attachment: attachment)
-        }
         return config
     }
 }

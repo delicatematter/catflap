@@ -75,7 +75,14 @@ struct SettingsView: View {
                     }
                 }
                 Section("macOS") {
-                    Toggle("macOS guests", isOn: $form.macOS).toggleStyle(.checkbox)
+                    HStack {
+                        Toggle("macOS guests", isOn: $form.macOS).toggleStyle(.checkbox)
+                        Text(form.runnerName(.macOS))
+                    }
+                    HStack {
+                        Toggle("GPU runner", isOn: $form.macOSGPU).toggleStyle(.checkbox).disabled(!form.macOS)
+                        Text(form.runnerName(.macOSGPU))
+                    }
                 }
                 Section {
                     if shownIsolation.rows.isEmpty {

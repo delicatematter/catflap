@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 630" width="1010" height="630" role="img" aria-label="Catflap architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1150 700" width="1150" height="700" role="img" aria-label="Architecture. Outside the Mac: Apple, GitHub, the Internet. In the Mac, Catflap.app in the App Sandbox holds catflap, catflap-vmhost with no network, the base store and one catflap-relay per VM. A Linux VM and a macOS VM each run a job with a console, a config disk, entropy and a net card; the Linux VM has a read-only base and a scratch disk, the macOS VM a clone disk and a graphics device on the GPU runner only. The relay reaches the Internet. Blocked: from each guest, Mac files, Keychain, Clipboard, USB, Audio, Camera; from the relay, Mac services, Local network, VPN routes, Other guests, IPv6; from the VM host, Network.">
 <style>
 .b{fill:none;stroke:#e6edf3;stroke-width:1}
 .z{fill:none;stroke:#8b949e;stroke-width:1}
 .l{fill:none;stroke:#e6edf3;stroke-width:1}
-.g{stroke:#3fb950}
-.r{stroke:#f85149;stroke-dasharray:5 3}
-.rs{stroke:#f85149;stroke-width:1.5}
+.l.g{stroke:#3fb950;stroke-width:1.5}
+.l.r{stroke:#f85149;stroke-width:1.5;stroke-dasharray:5 3}
+.l.rs{stroke:#f85149;stroke-width:1.5}
 text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .n{font-size:13px;fill:#e6edf3}
 .t{font-size:11px;fill:#8b949e}
@@ -14,63 +14,173 @@ text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1L9,5L0,9z" fill="#e6edf3"/></marker>
 <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1L9,5L0,9z" fill="#3fb950"/></marker>
 </defs>
-<rect x="20" y="96" width="970" height="514" rx="2" class="z"/>
-<text x="32" y="114" class="t">Mac</text>
-<rect x="240" y="134" width="520" height="176" rx="2" class="z"/>
-<text x="312" y="152" class="t">Catflap.app · App Sandbox</text>
-<rect x="240" y="380" width="520" height="210" rx="2" class="z"/>
-<text x="312" y="398" class="t">Linux VM · per job</text>
-<rect x="220" y="24" width="160" height="44" rx="2" class="b"/>
-<text x="300.0" y="50.5" class="n" text-anchor="middle">GitHub</text>
-<rect x="620" y="24" width="160" height="44" rx="2" class="b"/>
-<text x="700.0" y="50.5" class="n" text-anchor="middle">Internet</text>
-<rect x="40" y="194" width="140" height="50" rx="2" class="b"/>
-<text x="110.0" y="223.5" class="n" text-anchor="middle">login keychain</text>
-<rect x="270" y="194" width="130" height="50" rx="2" class="b"/>
-<text x="335.0" y="223.5" class="n" text-anchor="middle">catflap</text>
-<rect x="435" y="194" width="130" height="50" rx="2" class="b"/>
-<text x="500.0" y="216.0" class="n" text-anchor="middle">catflap-vmhost</text>
-<text x="500.0" y="232.0" class="t" text-anchor="middle">no network</text>
-<rect x="600" y="194" width="130" height="50" rx="2" class="b"/>
-<text x="665.0" y="216.0" class="n" text-anchor="middle">catflap-relay</text>
-<text x="665.0" y="232.0" class="t" text-anchor="middle">per VM</text>
-<rect x="850" y="185" width="126" height="40" rx="2" class="b"/>
-<text x="913.0" y="209.5" class="n" text-anchor="middle">Mac, LAN</text>
-<rect x="850" y="430" width="126" height="50" rx="2" class="b"/>
-<text x="913.0" y="459.5" class="n" text-anchor="middle">files, devices</text>
-<rect x="270" y="420" width="460" height="50" rx="2" class="b"/>
-<text x="500.0" y="449.5" class="n" text-anchor="middle">job</text>
-<rect x="270" y="520" width="130" height="50" rx="2" class="b"/>
-<text x="335.0" y="542.0" class="n" text-anchor="middle">base</text>
-<text x="335.0" y="558.0" class="t" text-anchor="middle">read-only</text>
-<rect x="435" y="520" width="130" height="50" rx="2" class="b"/>
-<text x="500.0" y="549.5" class="n" text-anchor="middle">scratch</text>
-<rect x="600" y="520" width="130" height="50" rx="2" class="b"/>
-<text x="665.0" y="542.0" class="n" text-anchor="middle">config</text>
-<text x="665.0" y="558.0" class="t" text-anchor="middle">read-only</text>
-<path d="M335,520V470" class="l" />
-<path d="M500,520V470" class="l" />
-<path d="M665,520V470" class="l" />
-<path d="M180,219H268" class="l" marker-end="url(#a)"/>
-<text x="186" y="211" class="t" text-anchor="start">token</text>
-<path d="M300,192V70" class="l" marker-end="url(#a)" marker-start="url(#a)"/>
-<text x="308" y="118" class="t" text-anchor="start">HTTPS</text>
-<path d="M402,219H433" class="l" marker-end="url(#a)"/>
-<text x="417" y="211" class="t" text-anchor="middle">XPC</text>
-<path d="M370,192V170H630V192" class="l" marker-end="url(#a)"/>
-<text x="570" y="164" class="t" text-anchor="middle">spawns</text>
-<path d="M700,192V70" class="l g" marker-end="url(#g)"/>
-<text x="708" y="118" class="t" text-anchor="start">allowed</text>
-<path d="M500,246V418" class="l" marker-end="url(#a)"/>
-<text x="508" y="354" class="t" text-anchor="start">boots</text>
-<path d="M665,418V246" class="l" marker-end="url(#a)"/>
-<text x="673" y="354" class="t" text-anchor="start">Ethernet frames</text>
-<path d="M300,418V246" class="l" marker-end="url(#a)"/>
-<text x="308" y="354" class="t" text-anchor="start">console</text>
-<path d="M730,205H838" class="l r" />
-<path d="M838,198V212" class="l rs" />
-<text x="768" y="198" class="t" text-anchor="start">blocked</text>
-<path d="M730,455H838" class="l r" />
-<path d="M838,448V462" class="l rs" />
-<text x="770" y="449" class="t" text-anchor="start">no access</text>
+<rect x="450" y="20" width="120" height="42" rx="2" class="b"/>
+<text x="510" y="45.5" class="n" text-anchor="middle">Apple</text>
+<rect x="590" y="20" width="120" height="42" rx="2" class="b"/>
+<text x="650" y="45.5" class="n" text-anchor="middle">GitHub</text>
+<rect x="495" y="638" width="160" height="42" rx="2" class="b"/>
+<text x="575" y="663.5" class="n" text-anchor="middle">Internet</text>
+<rect x="20" y="90" width="1110" height="528" rx="2" class="z"/>
+<text x="32" y="108" class="t">Mac</text>
+<rect x="490" y="112" width="170" height="364" rx="2" class="z"/>
+<text x="575" y="388" class="t" text-anchor="middle">Catflap.app</text>
+<text x="575" y="402" class="t" text-anchor="middle">App Sandbox</text>
+<rect x="500" y="140" width="150" height="40" rx="2" class="b"/>
+<text x="575" y="164.5" class="n" text-anchor="middle">catflap</text>
+<rect x="500" y="224" width="150" height="40" rx="2" class="b"/>
+<text x="575" y="241" class="n" text-anchor="middle">catflap-vmhost</text>
+<text x="575" y="256" class="t" text-anchor="middle">no network</text>
+<rect x="500" y="308" width="150" height="40" rx="2" class="b"/>
+<text x="575" y="325" class="n" text-anchor="middle">base store</text>
+<text x="575" y="340" class="t" text-anchor="middle">bases, image</text>
+<rect x="500" y="420" width="150" height="40" rx="2" class="b"/>
+<text x="575" y="437" class="n" text-anchor="middle">catflap-relay</text>
+<text x="575" y="452" class="t" text-anchor="middle">per VM</text>
+<path d="M575,182V222" class="l" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="583" y="207" class="t" text-anchor="start">XPC</text>
+<path d="M575,266V306" class="l" marker-end="url(#a)"/>
+<text x="583" y="291" class="t" text-anchor="start">writes</text>
+<path d="M530,64V138" class="l" marker-end="url(#a)"/>
+<text x="522" y="104" class="t" text-anchor="end">restore image</text>
+<path d="M620,138V64" class="l" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="628" y="104" class="t" text-anchor="start">HTTPS</text>
+<rect x="668" y="308" width="80" height="40" rx="2" class="b"/>
+<text x="708" y="332.5" class="n" text-anchor="middle">Network</text>
+<path d="M650,252H708V306" class="l r"/>
+<path d="M700,306H716" class="l rs"/>
+<rect x="164" y="112" width="230" height="364" rx="2" class="z"/>
+<text x="176" y="130" class="t">Linux VM · per job</text>
+<rect x="178" y="140" width="70" height="320" rx="2" class="b"/>
+<text x="213" y="304.5" class="n" text-anchor="middle">job</text>
+<rect x="262" y="140" width="120" height="40" rx="2" class="b"/>
+<text x="322" y="164.5" class="n" text-anchor="middle">console</text>
+<path d="M248,160H262" class="l"/>
+<rect x="262" y="196" width="120" height="40" rx="2" class="b"/>
+<text x="322" y="213" class="n" text-anchor="middle">base</text>
+<text x="322" y="228" class="t" text-anchor="middle">read-only</text>
+<path d="M248,216H262" class="l"/>
+<rect x="262" y="252" width="120" height="40" rx="2" class="b"/>
+<text x="322" y="276.5" class="n" text-anchor="middle">scratch</text>
+<path d="M248,272H262" class="l"/>
+<rect x="262" y="308" width="120" height="40" rx="2" class="b"/>
+<text x="322" y="325" class="n" text-anchor="middle">config</text>
+<text x="322" y="340" class="t" text-anchor="middle">read-only</text>
+<path d="M248,328H262" class="l"/>
+<rect x="262" y="364" width="120" height="40" rx="2" class="b"/>
+<text x="322" y="388.5" class="n" text-anchor="middle">entropy</text>
+<path d="M248,384H262" class="l"/>
+<rect x="262" y="420" width="120" height="40" rx="2" class="b"/>
+<text x="322" y="444.5" class="n" text-anchor="middle">net card</text>
+<path d="M248,440H262" class="l"/>
+<rect x="756" y="112" width="230" height="364" rx="2" class="z"/>
+<text x="768" y="130" class="t">macOS VM · per job</text>
+<rect x="902" y="140" width="70" height="320" rx="2" class="b"/>
+<text x="937" y="304.5" class="n" text-anchor="middle">job</text>
+<rect x="768" y="140" width="120" height="40" rx="2" class="b"/>
+<text x="828" y="164.5" class="n" text-anchor="middle">console</text>
+<path d="M888,160H902" class="l"/>
+<rect x="768" y="196" width="120" height="40" rx="2" class="b"/>
+<text x="828" y="213" class="n" text-anchor="middle">disk</text>
+<text x="828" y="228" class="t" text-anchor="middle">clone</text>
+<path d="M888,216H902" class="l"/>
+<rect x="768" y="252" width="120" height="40" rx="2" class="b"/>
+<text x="828" y="269" class="n" text-anchor="middle">config</text>
+<text x="828" y="284" class="t" text-anchor="middle">read-only</text>
+<path d="M888,272H902" class="l"/>
+<rect x="768" y="308" width="120" height="40" rx="2" class="b"/>
+<text x="828" y="332.5" class="n" text-anchor="middle">entropy</text>
+<path d="M888,328H902" class="l"/>
+<rect x="768" y="364" width="120" height="40" rx="2" class="b"/>
+<text x="828" y="381" class="n" text-anchor="middle">graphics</text>
+<text x="828" y="396" class="t" text-anchor="middle">GPU runner</text>
+<path d="M888,384H902" class="l"/>
+<rect x="768" y="420" width="120" height="40" rx="2" class="b"/>
+<text x="828" y="444.5" class="n" text-anchor="middle">net card</text>
+<path d="M888,440H902" class="l"/>
+<path d="M384,160H498" class="l" marker-end="url(#a)"/>
+<text x="441" y="153" class="t" text-anchor="middle">console</text>
+<path d="M498,244H396" class="l" marker-end="url(#a)"/>
+<text x="441" y="237" class="t" text-anchor="middle">boots</text>
+<path d="M384,440H498" class="l" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="441" y="433" class="t" text-anchor="middle">frames</text>
+<path d="M766,160H652" class="l" marker-end="url(#a)"/>
+<text x="709" y="153" class="t" text-anchor="middle">console</text>
+<path d="M652,244H754" class="l" marker-end="url(#a)"/>
+<text x="709" y="237" class="t" text-anchor="middle">boots</text>
+<path d="M766,440H652" class="l" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="709" y="433" class="t" text-anchor="middle">frames</text>
+<rect x="36" y="140" width="96" height="40" rx="2" class="b"/>
+<text x="84" y="164.5" class="n" text-anchor="middle">Mac files</text>
+<path d="M178,160H134" class="l r"/>
+<path d="M134,152V168" class="l rs"/>
+<rect x="1018" y="140" width="96" height="40" rx="2" class="b"/>
+<text x="1066" y="164.5" class="n" text-anchor="middle">Mac files</text>
+<path d="M972,160H1016" class="l r"/>
+<path d="M1016,152V168" class="l rs"/>
+<rect x="36" y="196" width="96" height="40" rx="2" class="b"/>
+<text x="84" y="220.5" class="n" text-anchor="middle">Keychain</text>
+<path d="M178,216H134" class="l r"/>
+<path d="M134,208V224" class="l rs"/>
+<rect x="1018" y="196" width="96" height="40" rx="2" class="b"/>
+<text x="1066" y="220.5" class="n" text-anchor="middle">Keychain</text>
+<path d="M972,216H1016" class="l r"/>
+<path d="M1016,208V224" class="l rs"/>
+<rect x="36" y="252" width="96" height="40" rx="2" class="b"/>
+<text x="84" y="276.5" class="n" text-anchor="middle">Clipboard</text>
+<path d="M178,272H134" class="l r"/>
+<path d="M134,264V280" class="l rs"/>
+<rect x="1018" y="252" width="96" height="40" rx="2" class="b"/>
+<text x="1066" y="276.5" class="n" text-anchor="middle">Clipboard</text>
+<path d="M972,272H1016" class="l r"/>
+<path d="M1016,264V280" class="l rs"/>
+<rect x="36" y="308" width="96" height="40" rx="2" class="b"/>
+<text x="84" y="332.5" class="n" text-anchor="middle">USB</text>
+<path d="M178,328H134" class="l r"/>
+<path d="M134,320V336" class="l rs"/>
+<rect x="1018" y="308" width="96" height="40" rx="2" class="b"/>
+<text x="1066" y="332.5" class="n" text-anchor="middle">USB</text>
+<path d="M972,328H1016" class="l r"/>
+<path d="M1016,320V336" class="l rs"/>
+<rect x="36" y="364" width="96" height="40" rx="2" class="b"/>
+<text x="84" y="388.5" class="n" text-anchor="middle">Audio</text>
+<path d="M178,384H134" class="l r"/>
+<path d="M134,376V392" class="l rs"/>
+<rect x="1018" y="364" width="96" height="40" rx="2" class="b"/>
+<text x="1066" y="388.5" class="n" text-anchor="middle">Audio</text>
+<path d="M972,384H1016" class="l r"/>
+<path d="M1016,376V392" class="l rs"/>
+<rect x="36" y="420" width="96" height="40" rx="2" class="b"/>
+<text x="84" y="444.5" class="n" text-anchor="middle">Camera</text>
+<path d="M178,440H134" class="l r"/>
+<path d="M134,432V448" class="l rs"/>
+<rect x="1018" y="420" width="96" height="40" rx="2" class="b"/>
+<text x="1066" y="444.5" class="n" text-anchor="middle">Camera</text>
+<path d="M972,440H1016" class="l r"/>
+<path d="M1016,432V448" class="l rs"/>
+<path d="M575,462V636" class="l g" marker-end="url(#g)"/>
+<text x="583" y="600" class="t" text-anchor="start">allowed</text>
+<rect x="118" y="540" width="124" height="40" rx="2" class="b"/>
+<text x="180" y="564.5" class="n" text-anchor="middle">Mac services</text>
+<path d="M510,462V490H180V538" class="l r"/>
+<path d="M172,538H188" class="l rs"/>
+<rect x="268" y="540" width="124" height="40" rx="2" class="b"/>
+<text x="330" y="564.5" class="n" text-anchor="middle">Local network</text>
+<path d="M530,462V505H330V538" class="l r"/>
+<path d="M322,538H338" class="l rs"/>
+<rect x="418" y="540" width="124" height="40" rx="2" class="b"/>
+<text x="480" y="564.5" class="n" text-anchor="middle">VPN routes</text>
+<path d="M550,462V520H480V538" class="l r"/>
+<path d="M472,538H488" class="l rs"/>
+<rect x="628" y="540" width="124" height="40" rx="2" class="b"/>
+<text x="690" y="564.5" class="n" text-anchor="middle">Other guests</text>
+<path d="M600,462V505H690V538" class="l r"/>
+<path d="M682,538H698" class="l rs"/>
+<rect x="778" y="540" width="124" height="40" rx="2" class="b"/>
+<text x="840" y="564.5" class="n" text-anchor="middle">IPv6</text>
+<path d="M640,462V490H840V538" class="l r"/>
+<path d="M832,538H848" class="l rs"/>
+<path d="M40,650H80" class="l g"/>
+<text x="88" y="654" class="t" text-anchor="start">allowed</text>
+<path d="M40,672H80" class="l r"/>
+<text x="88" y="676" class="t" text-anchor="start">blocked</text>
 </svg>

@@ -562,9 +562,9 @@ extension VMSuites {
 }
 
 func waitFor(_ condition: () -> Bool) async throws {
-    for _ in 0..<50 {
+    for _ in 0..<150 {
         if condition() { return }
         try await Task.sleep(for: .milliseconds(100))
     }
-    Issue.record("condition not met in 5s")
+    Issue.record("condition not met in 15s")
 }

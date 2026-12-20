@@ -103,7 +103,7 @@ actor VMHostCore: VMHost {
     }
 
     private func start(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
-        if [.macInstall, .macSetup, .mac].contains(request.mode) {
+        if [.macInstall, .macSetup, .mac, .macGPU].contains(request.mode) {
             return try await startMac(id, request, network: network, console: console)
         }
         try validateImage(request.image)

@@ -9,7 +9,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Term | In code | Meaning |
 |---|---|---|
 | Job | `Job`, `catflap run` | One command to run in a fresh VM from one OCI image, with its environment and its CPU, memory, disk and time limit. Under `catflap serve`, one offer. |
-| VM | `Machine`, `BootSpec` | A Linux virtual machine that runs one Job and is then destroyed. It has its own kernel, its disks, one network card, a console and an entropy device, and nothing else. |
+| VM | `Machine`, `BootSpec` | A Linux or macOS virtual machine that runs one Job and is then destroyed. It has its disks, one network card, a console, an entropy device, and on the GPU runner a graphics device. Nothing else. |
 | Prep VM | `catflap.mode=prep` | A VM that builds the base disk for one image and setup script, and is then destroyed. |
 | Setup script | `SetupScript`, `setup/` | A script of ours, shipped in the app and named in settings, that the prep VM runs once as root in the image's root. |
 | Scratch path | `/etc/catflap/scratch-paths` | A path a base lists to get a fresh folder on the scratch disk's ext4 instead of the overlay. |
@@ -31,7 +31,8 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | First start | `GuestMode.macSetup` | The macOS base's one boot with a graphics device, in which Apple's guest setup makes the guest user and the bake runs. |
 | Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
 | Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. |
-| `catflap-job` | `/usr/local/libexec/catflap-job` | The macOS base's LaunchDaemon: runs the config disk's script as the guest user, prints the exit line and shuts down. |
+| `catflap-job` | `/usr/local/libexec/catflap-job` | The macOS base's LaunchDaemon: runs the config disk's script as the guest user, prints the exit line and shuts down. On the GPU runner it logs the guest user in, and `catflap-session` runs the script. |
+| Guest | `Guest` | What a job runs in: Linux, macOS, or macOS with a graphics device. Each is a runner name of its own: `<name>`, `<name>-macos`, `<name>-macos-gpu` ([guests.md](guests.md)). |
 | Clone | `MacStore.clone` | A copy-on-write copy of the macOS base, with a fresh machine identifier, that one VM boots. |
 | Base store | `BaseStore`, `bases/` | The folder of base disks in the VM host's Application Support, with one lock for building them. |
 | Scratch disk | `scratch.img` | A sparse file a job VM formats and lays over the base. Unlinked once the VM has it open. |

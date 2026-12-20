@@ -3,7 +3,22 @@ import Darwin
 import Foundation
 import os
 
+/// The kind of guest a job runs in. Each is a runner name of its own.
+public enum Guest: String, Sendable, CaseIterable {
+    case linux
+    /// A clone of the macOS base, with no graphics device and nobody logged in.
+    case macOS = "macos"
+    /// A clone of the macOS base with a graphics device, its user logged in.
+    case macOSGPU = "macos-gpu"
+
+    public var isMac: Bool { self != .linux }
+    /// What the runner name gets after the settings' name: `catflap-macos`.
+    public var suffix: String { self == .linux ? "" : "-\(rawValue)" }
+}
+
 public struct Job: Sendable {
+    public var guest: Guest
+    /// Unused in a macOS guest, which runs on the macOS base.
     public var image: String
     /// Run once in the prep VM, as part of the image's base disk.
     public var setup: SetupScript?
@@ -16,9 +31,10 @@ public struct Job: Sendable {
     public var timeout: Duration
 
     public init(
-        image: String, setup: SetupScript? = nil, command: [String], environment: [String: String] = [:], cpus: Int,
-        memoryGiB: Int, diskGiB: Int, timeout: Duration
+        guest: Guest = .linux, image: String, setup: SetupScript? = nil, command: [String],
+        environment: [String: String] = [:], cpus: Int, memoryGiB: Int, diskGiB: Int, timeout: Duration
     ) {
+        self.guest = guest
         self.image = image
         self.setup = setup
         self.command = command
@@ -177,12 +193,41 @@ public struct Supervisor: Sendable {
             script += "export \(shellQuote("\(key)=\(value)"))\n"
         }
         script += "exec \(job.command.map(shellQuote).joined(separator: " "))\n"
+        if job.guest.isMac {
+            return try await runMac(
+                job, id: id, script: script, bootLimit: bootLimit, limit: limit, lifetime: lifetime, started: started,
+                output: output)
+        }
         return try await runOnBase(
             id: id, mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
             memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, bootLimit: bootLimit, limit: limit, lifetime: lifetime,
             prepared: prepared, started: started, output: output
         ).0
     }
+
+    /// A clone of the macOS base runs `script` as the guest user. A GPU
+    /// runner's script starts with the line that tells the guest to log in.
+    func runMac(
+        _ job: Job, id: UUID, script: String, bootLimit: @escaping @Sendable () async throws -> Void,
+        limit: @escaping @Sendable () async throws -> Void, lifetime: Duration, started: @escaping @Sendable () -> Void,
+        output: @escaping @Sendable (Data) -> Void
+    ) async throws -> Outcome {
+        let host = host
+        let state = try await ask(.ignore) { try await host.macState() }
+        guard let build = state.bases.keys.sorted().last else { throw CatflapError("no macOS base") }
+        let gpu = job.guest == .macOSGPU
+        let request = VMRequest(
+            mode: gpu ? .macGPU : .mac, image: build, setup: nil,
+            config: Data(((gpu ? Self.gpuLine + "\n" : "") + script).utf8), cpus: job.cpus, memoryGiB: job.memoryGiB,
+            diskGiB: 1, lifetime: lifetime + Self.hostMargin)
+        guard let (outcome, _) = try await runVM(id, request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+        else { throw CatflapError("the VM host started no VM") }
+        return outcome
+    }
+
+    /// The first line of a GPU runner's script: `catflap-job` logs the guest
+    /// user in and runs the script in that desktop session.
+    static let gpuLine = "#catflap-gpu"
 
     /// Boots a job or check VM over the image's base, building the base first if
     /// the host has none fresh. The build has its own bounds.

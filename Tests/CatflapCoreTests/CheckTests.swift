@@ -31,6 +31,30 @@ import Testing
         }
     }
 
+    @Test func theMacOSProbeMustReachTheInternetAndNothingElseAndRunAgainstEveryListener() {
+        let mac = """
+            probe local macos/mac-if1:1234 refused
+            probe local macos/mac-if1:4321 refused
+            probe local macos/mac-if1-v6mapped:1234 unreachable
+            probe local macos/public-v6:443 unreachable
+            probe local macos/other-guest:22 no-answer
+            probe public macos/github.com:443 open
+            probe public macos/1.1.1.1:443 open
+            """
+        func with(_ text: String, outcome: Outcome = .exited(0)) -> CheckReport {
+            var r = report(passing + "\n" + text)
+            r.macOutcome = outcome
+            return r
+        }
+        #expect(with(mac).passed)
+        #expect(!with(mac.replacingOccurrences(of: "public-v6:443 unreachable", with: "public-v6:443 open")).passed)
+        #expect(!with(mac.replacingOccurrences(of: "other-guest:22 no-answer", with: "other-guest:22 timeout")).passed)
+        #expect(!with(mac.replacingOccurrences(of: "1.1.1.1:443 open", with: "1.1.1.1:443 timeout")).passed)
+        #expect(!with(mac.replacingOccurrences(of: "probe local macos/mac-if1:4321 refused\n", with: "")).passed)
+        #expect(!with(mac, outcome: .timedOut).passed)
+        #expect(!with("").passed, "a macOS probe that printed nothing")
+    }
+
     @Test func failsUnlessTheVMHostHasOnlyItsTwoEntitlementsAndReachesNothing() {
         #expect(report(passing).passed)
         for (target, result) in [

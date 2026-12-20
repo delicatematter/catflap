@@ -55,8 +55,8 @@ extension VMHostCore {
             try Task.checkCancellation()
             machine = try await engine.boot(
                 MacBootSpec(
-                    files: files, config: Disk(url: config.url, readOnly: true), cpus: request.cpus, memoryBytes: memory,
-                    network: network, console: console))
+                    files: files, config: Disk(url: config.url, readOnly: true), graphics: request.mode == .macGPU,
+                    cpus: request.cpus, memoryBytes: memory, network: network, console: console))
             running = {
                 // As with a Linux job's scratch disk: once the VM has them open, a crash cannot leave them.
                 for url in [files.disk, files.auxiliary, config.url] { unlink(url.path) }

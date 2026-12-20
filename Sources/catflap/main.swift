@@ -16,6 +16,7 @@ if startsMenuBarApp(Array(CommandLine.arguments.dropFirst())) {
 let usage = """
     usage: catflap                       (the menu bar app)
            catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--setup NAME] [--env NAME]... -- COMMAND...
+           catflap run --guest macos|macos-gpu --cpus N --memory GiB --timeout SECONDS [--env NAME]... -- COMMAND...
            catflap check
            catflap serve --config FILE|-
            catflap macos-base build|remove
@@ -40,12 +41,20 @@ func parseRun(_ args: ArraySlice<String>) -> Job {
             environment[name] = value
             continue
         }
-        guard ["--image", "--setup", "--cpus", "--memory", "--disk", "--timeout"].contains(flag), let v = it.next() else { fail(usage) }
+        guard ["--image", "--setup", "--cpus", "--memory", "--disk", "--timeout", "--guest"].contains(flag), let v = it.next()
+        else { fail(usage) }
         values[String(flag.dropFirst(2))] = v
     }
     func number(_ key: String) -> Int {
         guard let s = values[key], let n = Int(s), n > 0 else { fail("--\(key) needs a positive number") }
         return n
+    }
+    if let name = values["guest"] {
+        guard let guest = Guest(rawValue: name), guest.isMac, values["image"] == nil, values["setup"] == nil, values["disk"] == nil
+        else { fail(usage) }
+        return Job(
+            guest: guest, image: "", command: Array(args[(dash + 1)...]), environment: environment, cpus: number("cpus"),
+            memoryGiB: number("memory"), diskGiB: 1, timeout: .seconds(number("timeout")))
     }
     guard let image = values["image"] else { fail(usage) }
     var setup: SetupScript?

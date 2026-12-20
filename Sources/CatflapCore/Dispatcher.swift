@@ -119,6 +119,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public static var doneGrace: Duration { .seconds(30) }
     /// How long `serve` waits at shutdown for a scheduler to close its connection.
     public static var cleanupGrace: Duration { .seconds(10) }
+    /// Virtualization.framework runs at most two macOS guests at once.
+    public static var macVMs: Int { 2 }
+    /// What a macOS guest runs: the base's runner, given `CATFLAP_OFFER`.
+    static var macCommand: [String] { ["/usr/local/libexec/catflap-runner"] }
 
     /// Every change of state, newest only, for one reader: the menu bar.
     public nonisolated let states: AsyncStream<State>
@@ -141,6 +145,9 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     /// Below zero after `apply` lowered the cap while more VMs ran.
     private var free: Int
+    /// macOS guests have slots of their own, over both macOS runners.
+    private var macFree = Dispatcher.macVMs
+    private var macVMs: Set<UUID> = []
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Offer ids with a VM, per entry.
@@ -275,7 +282,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         entryTasks[entry.id] = Task {
             // A token change reopens one scale set's session: the old must close first.
             for task in retired { await task.value }
-            await self.baseReady()
+            // A macOS runner starts only once its base is sealed, which the menu bar waits for.
+            if !scheduler.guest.isMac { await self.baseReady() }
             if !Task.isCancelled {
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask { await self.serve(entry) }
@@ -411,9 +419,9 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     }
 
     private func serve(_ entry: Entry) async {
-        let scheduler = entry.scheduler, index = entry.id
+        let scheduler = entry.scheduler, index = entry.id, mac = scheduler.guest.isMac
         while !Task.isCancelled && !stopping {
-            await waitForSlot()
+            await waitForSlot(mac: mac)
             if let until = pausedUntil[index], clock.now < until {
                 try? await clock.sleep(until: until, tolerance: nil)
                 // Another scheduler may have taken the slot meanwhile.
@@ -444,11 +452,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             }
             // Another scheduler may have taken the last slot meanwhile.
             let queued = Queued(id: UUID(), job: offer.label.cleaned)
-            if free <= 0 {
+            if (mac ? macFree : free) <= 0 {
                 state.queued.append(queued)
                 publish.yield(state)
             }
-            let took = await takeSlot(within: settings.startLimit)
+            let took = await takeSlot(mac: mac, within: settings.startLimit)
             if let i = state.queued.firstIndex(where: { $0.id == queued.id }) {
                 state.queued.remove(at: i)
                 if !took { publish.yield(state) }
@@ -525,12 +533,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
     }
 
-    private func waitForSlot() async {
-        while (free <= 0 || state.paused) && !stopping && !Task.isCancelled { await waitForChange() }
+    private func waitForSlot(mac: Bool) async {
+        while ((mac ? macFree : free) <= 0 || state.paused) && !stopping && !Task.isCancelled { await waitForChange() }
     }
 
     /// False if Catflap is stopping or no slot came free in time.
-    private func takeSlot(within limit: Duration) async -> Bool {
+    private func takeSlot(mac: Bool, within limit: Duration) async -> Bool {
         let deadline = clock.now.advanced(by: limit)
         let timer = Task { [clock] in
             try await clock.sleep(until: deadline, tolerance: nil)
@@ -539,7 +547,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         defer { timer.cancel() }
         while true {
             if stopping || Task.isCancelled { return false }
-            if free > 0 {
+            if mac, macFree > 0 {
+                macFree -= 1
+                return true
+            }
+            if !mac, free > 0 {
                 free -= 1
                 return true
             }
@@ -548,8 +560,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
     }
 
-    private func releaseSlot() {
-        free += 1
+    private func releaseSlot(_ id: UUID) {
+        if macVMs.remove(id) != nil { macFree += 1 } else { free += 1 }
         wakeAll()
     }
 
@@ -574,9 +586,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 jobLimit: settings.jobLimit))
         publish.yield(state)
         log("starting \(shown.text)")
+        let guest = scheduler.guest
+        if guest.isMac { macVMs.insert(id) }
         // The settings of this moment: a later `apply` does not change a running VM.
         let job = Job(
-            image: settings.image, setup: setup, command: settings.command,
+            guest: guest, image: settings.image, setup: guest.isMac ? nil : setup,
+            command: guest.isMac ? Self.macCommand : settings.command,
             environment: ["CATFLAP_OFFER": offer.config.base64EncodedString()], cpus: settings.cpus,
             memoryGiB: settings.memoryGiB, diskGiB: settings.diskGiB, timeout: settings.jobLimit)
         let startLimit = settings.startLimit, jobLimit = settings.jobLimit
@@ -723,7 +738,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                     label: vm.job.titled, ending: ending, runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
         }
         publish.yield(state)
-        releaseSlot()
+        releaseSlot(id)
     }
 }
 

@@ -138,6 +138,33 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        @Test func theMacOSRunnersRunOnlyOnceTheBaseIsSealedAndTheGPUOneOnlyWhenItIsOn() async throws {
+            let b = try Bar(macOS: true)
+            try await started(b)
+            try await until { b.madeNames.count == 2 }
+            #expect(b.madeNames == ["cats 2", "cats-macos 2"], "the Linux runner first, before the base is sealed")
+            let booted = b.macEngine.boots.count
+            b.made[1].add("1")
+            try await until { b.made[1].ending("1") != nil }
+            #expect(b.macEngine.boots.count == booted + 1 && b.jobBoots.isEmpty, "a clone of the base ran it")
+
+            var form = SettingsForm(b.bar.settings)
+            #expect(form.runnerName(.macOSGPU) == "cats-macos-gpu")
+            form.macOSGPU = true
+            try await b.bar.save(form)
+            #expect(try SettingsFile(url: b.file.url).load().macOSGPU)
+            try await until { b.madeNames.count == 3 }
+            #expect(b.madeNames.last == "cats-macos-gpu 2")
+
+            form = SettingsForm(b.bar.settings)
+            form.macOS = false
+            try await b.bar.save(form)
+            b.made[2].add("2")
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(b.made[2].ending("2") == nil, "off stops the GPU runner too")
+            await b.shutDown()
+        }
+
         @Test func aJobThatWaitsForASlotIsARowReadingQueuedAndCounts() async throws {
             let b = try Bar(maxVMs: 2)
             try await started(b)

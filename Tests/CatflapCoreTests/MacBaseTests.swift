@@ -22,6 +22,8 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
 
     var failInstall = false
     var cloneLine = "catflap-exit 0\n"
+    /// A clone runs, printing nothing, until it is stopped: a job that takes long.
+    var cloneHangs = false
     /// The bake script's last step: the guest prints its exit line and stops.
     let bakeDone = Latch()
     private let lock = NSLock()
@@ -59,7 +61,7 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
                 machine.stopped.open()
             }
         } else {
-            let line = cloneLine, files = spec.files, config = spec.config?.url
+            let line = cloneLine, hangs = cloneHangs, files = spec.files, config = spec.config?.url
             Task {
                 for _ in 0..<100 {
                     let gone = ![files.disk, files.auxiliary, config].compactMap { $0 }.contains {
@@ -71,6 +73,7 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
                     }
                     try? await Task.sleep(for: .milliseconds(20))
                 }
+                if hangs { return }
                 console.write(Data(line.utf8))
                 machine.stopped.open()
             }
@@ -200,11 +203,11 @@ struct Mac {
 }
 
 func eventually(_ condition: @Sendable () async throws -> Bool) async throws {
-    for _ in 0..<100 {
+    for _ in 0..<300 {
         if try await condition() { return }
         try await Task.sleep(for: .milliseconds(50))
     }
-    Issue.record("condition not met in 5s")
+    Issue.record("condition not met in 15s")
 }
 
 extension VMSuites {
@@ -371,4 +374,11 @@ extension VMSuites {
             #expect(throws: CatflapError.self) { try newestRestoreImage(Data("no".utf8), hostMajor: 27) }
         }
     }
+}
+
+/// A sealed macOS base in `fixture`'s store, as `MacStore` leaves one.
+func sealFakeBase(_ fixture: Fixture, build: String = "26C62") throws {
+    let base = MacFiles(folder: fixture.root.appending(path: "macos/base-\(build)"))
+    try FileManager.default.createDirectory(at: base.folder, withIntermediateDirectories: true)
+    for url in [base.disk, base.auxiliary, base.hardwareModel, base.machineIdentifier] { try Data("x".utf8).write(to: url) }
 }

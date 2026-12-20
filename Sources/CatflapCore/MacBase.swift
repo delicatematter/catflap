@@ -82,6 +82,7 @@ public actor MacBase {
     private let parts: Parts
     private let log: @Sendable (String) -> Void
     private nonisolated let shown = OSAllocatedUnfairLock<Progress?>(initialState: nil)
+    private nonisolated let sealed = OSAllocatedUnfairLock(initialState: false)
     private nonisolated let onChange = OSAllocatedUnfairLock<@Sendable () -> Void>(initialState: {})
     private var loop: Task<Void, Never>?
 
@@ -93,7 +94,10 @@ public actor MacBase {
     /// Nil unless a base is being built.
     public nonisolated var progress: Progress? { shown.withLock { $0 } }
 
-    /// Called after each change of `progress`.
+    /// A sealed base exists, so macOS runners can take jobs.
+    public nonisolated var ready: Bool { sealed.withLock { $0 } }
+
+    /// Called after each change of `progress` or `ready`.
     public nonisolated func onProgress(_ f: @escaping @Sendable () -> Void) { onChange.withLock { $0 = f } }
 
     /// On: a refresh now, then once a day. Off: stops a build and deletes
@@ -109,6 +113,7 @@ public actor MacBase {
             }
         } else {
             await stop()
+            setReady(false)
             do {
                 let supervisor = parts.supervisor
                 try await supervisor.ask(.ignore) { try await supervisor.host.macKeep(base: nil, image: nil) }
@@ -131,8 +136,10 @@ public actor MacBase {
         let supervisor = parts.supervisor, host = supervisor.host
         let image: RestoreImage, state: MacState
         do {
-            image = try await parts.source.newest()
+            // First, so a base from before serves while Apple's catalog cannot be read.
             state = try await supervisor.ask(.ignore) { try await host.macState() }
+            setReady(!state.bases.isEmpty)
+            image = try await parts.source.newest()
         } catch {
             if !Task.isCancelled { log("macOS base: looking for a newer macOS failed: \(error)") }
             return false
@@ -143,6 +150,7 @@ public actor MacBase {
             if state.bases.count > 1 || !state.images.isEmpty || old != image.build {
                 try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: nil) }
             }
+            setReady(true)
             return true
         } catch {
             show(nil)
@@ -279,6 +287,11 @@ public actor MacBase {
         guard let (outcome, _) = ran, outcome == .exited(0) else {
             throw CatflapError("\(mode.step) macOS \(build) failed: \(ran.map { "\($0.0)" } ?? "no VM")")
         }
+    }
+
+    private nonisolated func setReady(_ on: Bool) {
+        guard sealed.withLock({ was in defer { was = on }; return was != on }) else { return }
+        onChange.withLock { $0 }()
     }
 
     private nonisolated func show(_ p: Progress?) {

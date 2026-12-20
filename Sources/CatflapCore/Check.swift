@@ -25,13 +25,21 @@ public struct CheckReport: Sendable {
     /// must have run against the Mac's own listeners.
     public var expectedListenerProbes: Int
     public var outcome: Outcome
+    /// The macOS probe's, when a macOS base is sealed: its targets start
+    /// with `macos/`, and it must have run as many listener probes.
+    public var macOutcome: Outcome?
     /// From asking for the VM to the VM running.
     public var startSeconds: Double
     /// Must be empty: nothing of the probe VM's run is left on the Mac.
     public var leftovers: [String]
 
-    public var listenerProbes: Int {
-        probes.filter { $0.kind == .local && $0.target.hasPrefix("mac-") && !$0.target.contains(".nip.io") }.count
+    public var listenerProbes: Int { listenerProbes(prefix: "") }
+
+    func listenerProbes(prefix: String) -> Int {
+        probes.filter {
+            $0.kind == .local && $0.target.hasPrefix(prefix + "mac-") && !$0.target.contains(".nip.io")
+                && !$0.target.contains("-v6mapped")
+        }.count
     }
 
     public var passed: Bool { failures.isEmpty }
@@ -51,7 +59,19 @@ public struct CheckReport: Sendable {
     var otherFailures: [(category: CheckCategory, line: String)] {
         var out: [(category: CheckCategory, line: String)] = []
         if outcome != .exited(0) { out.append((.sandbox, "probe VM: \(outcome)")) }
-        if probes.filter({ $0.kind == .public }).count < 2 { out.append((.internet, "fewer than two public probes")) }
+        if probes.filter({ $0.kind == .public && !$0.target.hasPrefix("macos/") }).count < 2 {
+            out.append((.internet, "fewer than two public probes"))
+        }
+        if let macOutcome {
+            if macOutcome != .exited(0) { out.append((.sandbox, "macOS probe VM: \(macOutcome)")) }
+            if probes.filter({ $0.kind == .public && $0.target.hasPrefix("macos/") }).count < 2 {
+                out.append((.internet, "fewer than two macOS public probes"))
+            }
+            let mac = listenerProbes(prefix: "macos/")
+            if mac != expectedListenerProbes {
+                out.append((.localNetwork, "macOS listener probes: \(mac) of \(expectedListenerProbes)"))
+            }
+        }
         if probes.filter({ $0.kind == .guest }).map(\.target).sorted() != Self.guestExpected.keys.sorted() {
             out.append((.mounts, "guest probes missing"))
         }
@@ -115,7 +135,8 @@ extension Probe {
 
     public var ok: Bool {
         switch kind {
-        case .local: ["refused", "no-answer"].contains(result)
+        // Unreachable: a macOS guest has no route of that kind, as for IPv6.
+        case .local: ["refused", "no-answer", "unreachable"].contains(result)
         case .public: result == "open"
         case .guest: CheckReport.guestExpected[target] == result
         case .host: CheckReport.hostExpected[target]?.contains(result) == true
@@ -157,10 +178,33 @@ extension Supervisor {
             mode: .check, image: Self.checkImage, setup: nil, config: Data(config.utf8), cpus: 2, memoryGiB: 1,
             diskGiB: 1, bootLimit: { try await Task.sleep(for: .seconds(300)) },
             limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), output: { text.append($0) })
+        let mac = try await macProbe(config)
         return CheckReport(
-            probes: hostProbes + CheckReport.parse(String(decoding: text.data, as: UTF8.self)),
-            expectedListenerProbes: addresses.count * ports.count, outcome: outcome, startSeconds: started / .seconds(1),
-            leftovers: try await leftovers())
+            probes: hostProbes + CheckReport.parse(String(decoding: text.data, as: UTF8.self))
+                + (mac?.probes ?? []),
+            expectedListenerProbes: addresses.count * ports.count, outcome: outcome, macOutcome: mac?.outcome,
+            startSeconds: started / .seconds(1), leftovers: try await leftovers())
+    }
+
+    /// The app's macOS probe script; nil outside the signed app.
+    static var macProbeScript: String? {
+        try? String(contentsOf: Bundle.main.bundleURL.appending(path: "Contents/Resources/macos-probe.sh"), encoding: .utf8)
+    }
+
+    /// With a sealed macOS base, the network probes again from a clone of it.
+    func macProbe(_ config: String) async throws -> (probes: [CheckReport.Probe], outcome: Outcome)? {
+        let host = host
+        guard try await ask(.ignore, { try await host.macState() }).bases.isEmpty == false,
+            let script = Self.macProbeScript
+        else { return nil }
+        let text = Buffer()
+        let job = Job(guest: .macOS, image: "", command: ["true"], cpus: 4, memoryGiB: 8, diskGiB: 1, timeout: .seconds(600))
+        let outcome = try await runMac(
+            job, id: UUID(), script: config + script, bootLimit: { try await Task.sleep(for: .seconds(300)) },
+            limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), started: {},
+            output: { text.append($0) })
+        let probes = CheckReport.parse(String(decoding: text.data, as: UTF8.self)).filter { $0.target.hasPrefix("macos/") }
+        return (probes, outcome)
     }
 }
 

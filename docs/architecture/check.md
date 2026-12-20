@@ -6,6 +6,11 @@ How [invariant 6](../../INVARIANTS.md) is meant to hold. Code: `Check.swift`, `S
 
 The probes: the guest sees exactly one network card, three disks, a console and an entropy device; writes to the base and config disks are refused; TCP to every port the Mac listens on, at each of its IPv4 addresses, is refused; TCP to the Mac's default router (its gateway on its own network, not the relay's `192.168.127.1`) on 22, 53, 80 and 443, `100.100.100.100:53`, `169.254.169.254:80`, and `localtest.me` and `*.nip.io` names that lead to the Mac or loopback, is refused; the router gives no DNS answer over UDP; `github.com:443` and `1.1.1.1:443` connect; the VM host's entitlements are exactly `app-sandbox` and `virtualization` and its own TCP try is denied; neither binary holds the other side's code; no run folder or relay is left.
 
+With a sealed macOS base, the network probes run again from a clone of it (`guest/macos-probe.sh`). Its VM must exit 0.
+
+- It adds IPv6 forms of the Mac's addresses, a public IPv6 address, mDNS multicast, the subnet broadcast and another guest's address.
+- A link-local address or another guest's address gets no answer: macOS sends those to the link, where only the relay sits. No answer counts as refused.
+
 ### The check fails closed
 **Chose:** it passes only if the probe VM exits 0, every guest probe passes, every local probe is refused, at least two public probes connect, no run folder or relay is left, and the probes cover the Mac's real listeners. No listener found is a failure. A name that does not resolve is a failure.
 **Over:** passing when nothing answered.

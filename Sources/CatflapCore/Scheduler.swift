@@ -18,9 +18,13 @@ public protocol Scheduler: AnyObject, Sendable {
     /// Runs alongside `serve` until cancelled, for a scheduler that keeps a
     /// connection, and tells `report` each change of it. Cleans up before it returns.
     func run(_ report: @escaping @Sendable (Connection) -> Void) async
+    /// The guest its jobs run in.
+    var guest: Guest { get }
 }
 
 extension Scheduler {
+    public var guest: Guest { .linux }
+
     public func done(_ id: Offer.ID) async throws -> JobResult {
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
@@ -184,4 +188,22 @@ public func makeScheduler(
     default:
         throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
     }
+}
+
+/// `inner`, whose jobs run in `guest`: a macOS runner is a scheduler of the
+/// settings' kind under the name with the guest's suffix.
+final class GuestScheduler: Scheduler {
+    let inner: any Scheduler
+    let guest: Guest
+
+    init(_ inner: any Scheduler, guest: Guest) {
+        self.inner = inner
+        self.guest = guest
+    }
+
+    func nextOffer() async throws -> Offer { try await inner.nextOffer() }
+    func started(_ id: Offer.ID) async throws -> JobLabel? { try await inner.started(id) }
+    func done(_ id: Offer.ID) async throws -> JobResult { try await inner.done(id) }
+    func ended(_ id: Offer.ID, _ ending: Ending) async { await inner.ended(id, ending) }
+    func run(_ report: @escaping @Sendable (Connection) -> Void) async { await inner.run(report) }
 }

@@ -182,7 +182,7 @@ public enum LoginState: Sendable {
 
     /// The check, then the schedulers if it passed.
     public func start() {
-        macBase?.onProgress { [weak self] in Task { @MainActor in self?.changed() } }
+        macBase?.onProgress { [weak self] in Task { @MainActor in await self?.macBaseChanged() } }
         recheck()
     }
 
@@ -346,7 +346,9 @@ public enum LoginState: Sendable {
         } else {
             readToken()
         }
-        let restart = new.schedulers != settings.schedulers || !typed.isEmpty
+        let restart =
+            new.schedulers != settings.schedulers || new.macOS != settings.macOS || new.macOSGPU != settings.macOSGPU
+            || !typed.isEmpty
         // Off at once; on only once the check has passed, as at start.
         if new.macOS != settings.macOS, !new.macOS || dispatcher != nil { turnMacBase(new.macOS) }
         settings = new
@@ -434,6 +436,34 @@ public enum LoginState: Sendable {
         }
     }
 
+    /// A sealed base starts the macOS runners, and none stops them.
+    private func macBaseChanged() async {
+        if let dispatcher, (macBase?.ready ?? false) != macRunning {
+            let (setup, schedulers) = build(settings, keeping: made)
+            await dispatcher.apply(settings, setup: setup, schedulers: schedulers)
+        }
+        changed()
+    }
+
+    /// Whether the dispatcher was last given the macOS runners.
+    private var macRunning = false
+
+    /// Each entry, and while a macOS base is sealed each GitHub entry's
+    /// macOS runners: `<name>-macos`, and `<name>-macos-gpu` if that is on.
+    private func runners(_ settings: Settings) -> [(entry: SchedulerSettings, guest: Guest)] {
+        let guests: [Guest] =
+            settings.macOS && macBase?.ready == true ? (settings.macOSGPU ? [.macOS, .macOSGPU] : [.macOS]) : []
+        return settings.schedulers.flatMap { s -> [(entry: SchedulerSettings, guest: Guest)] in
+            guard s.kind == "github", let name = s.options["name"] else { return [(s, .linux)] }
+            return [(s, .linux)]
+                + guests.map { g in
+                    var mac = s
+                    mac.options["name"] = name + g.suffix
+                    return (mac, g)
+                }
+        }
+    }
+
     /// Waits for the last turn of the macOS base.
     public func macBaseTurned() async { await macTurn?.value }
 
@@ -468,14 +498,18 @@ public enum LoginState: Sendable {
             }
         }
         let value: String? = if case .stored(let t) = token { t } else { nil }
-        for s in settings.schedulers {
+        let runners = runners(settings)
+        macRunning = runners.contains { $0.guest.isMac }
+        for (s, guest) in runners {
             if let i = keeping.firstIndex(where: { $0.entry == s }) {
                 made.append(keeping.remove(at: i))
                 continue
             }
             if s.kind == "github", waits != nil { continue }
             do {
-                made.append((s, try parts.makeScheduler(s, settings.maxVMs, value) { logs.note($0) }))
+                let cap = guest.isMac ? Dispatcher<C>.macVMs : settings.maxVMs
+                let scheduler = try parts.makeScheduler(s, cap, value) { logs.note($0) }
+                made.append((s, guest.isMac ? GuestScheduler(scheduler, guest: guest) : scheduler))
             } catch {
                 log("a scheduler was left out: \(error)")
                 unstarted.append("\(s.entryName): \(s.kind == "github" && value == nil ? "no token" : "cannot start")")

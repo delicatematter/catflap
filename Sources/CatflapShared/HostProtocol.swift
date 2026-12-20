@@ -7,6 +7,8 @@ import XPC
 package enum GuestMode: String {
     case prep, run, check
     case macInstall, macSetup, mac
+    /// A clone of the macOS base with a graphics device, for the GPU runner.
+    case macGPU
 
     /// The VM's disk is kept when it exits 0.
     package var keepsDisk: Bool { [.prep, .macInstall, .macSetup].contains(self) }

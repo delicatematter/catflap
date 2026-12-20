@@ -1,6 +1,6 @@
 # macOS base
 
-The one base every macOS job is cloned from. Code: `MacBase.swift`, `MacSources.swift`, `Sources/CatflapHost/Mac*.swift`, `guest/macos-bake.sh`, `relay/bake/`. Running a job from it is issue 71.
+The one base every macOS job is cloned from. Code: `MacBase.swift`, `MacSources.swift`, `Sources/CatflapHost/Mac*.swift`, `guest/macos-bake.sh`, `relay/bake/`. Its life, and a job's: [guests.md](guests.md).
 
 ```mermaid
 graph LR
@@ -23,16 +23,16 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 **Because:** a clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
 
 ### Off out of the box
-**Chose:** Settings has a `macOS` section with one checkbox, `macOS guests`, off by default. On, it builds the base once the isolation check has passed. Off, it stops a build and deletes the base and the restore image.
+**Chose:** Settings has a `macOS` section with two checkboxes, off by default. `macOS guests` builds the base once the isolation check has passed, and its seal starts the runner `<name>-macos`. Off, it stops a build and deletes the base and the restore image. `GPU runner`, off while `macOS guests` is off, adds `<name>-macos-gpu`.
 
 ### The app downloads, the VM host stores
 **Chose:** the app reads Apple's catalog, the one Virtualization.framework reads, and streams the image through a pipe to the VM host. The host writes it in its container under a temporary name, and names it only once every byte is there. A failed build keeps a whole image for the next try; the image is deleted once a base is sealed.
 **Over:** `VZMacOSRestoreImage.fetchLatestSupported` in the VM host, or a download into the app's container.
 **Because:** the VM host has no network ([invariant 7](../../INVARIANTS.md)), and the app must not link Virtualization ([isolation.md](isolation.md)). A copy between the two containers would hold 26 GB twice. Decided while building.
 
-### A graphics device only for the first start
-**Chose:** the install has no graphics device. The first start has one, with no view or window, and Apple's guest setup makes the guest user `runner`. Clones have none.
-**Because:** measured: with no graphics device the guest boots, but the guest setup never runs, so no user and no Remote Login exist. With one and no window it runs, and no window opens on the Mac. Auto-login is off, since it keeps the password in the guest's disk.
+### A graphics device only for the first start and the GPU runner
+**Chose:** the install has no graphics device. The first start has one, with no view or window, and Apple's guest setup makes the guest user `runner`. Only a GPU runner's clone has one too.
+**Because:** measured: with no graphics device the guest boots, but the guest setup never runs, so no user and no Remote Login exist. With one and no window it runs, and no window opens on the Mac.
 
 ### The bake runs over SSH, through the relay
 **Chose:** the guest setup turns on Remote Login. The first start's relay gets a stream as descriptor 4. It answers the guest's DHCP with `192.168.127.2`, and joins the stream to the guest's port 22 once it accepts. The app runs `/usr/bin/ssh` with `ProxyCommand=-` on its end of the stream, so ssh opens no socket. The password is random per base and lives in memory: the VM host passes it to the guest setup, ssh gets it from `catflap` as its `SSH_ASKPASS`, and `sudo` in the guest through `LC_CATFLAP`, so no argument list holds it. Every forward is off. The script runs as root through `sudo`.
@@ -41,17 +41,22 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 **Revisit if:** Apple's guest setup can run a script.
 
 ### What the bake adds
-**Chose:** the Command Line Tools, the newest GitHub runner for macOS arm64 in `~runner/actions-runner`, the LaunchDaemon `catflap-job`, a fixed address, and Remote Login off. `catflap-job` runs at each boot: it reads the config disk, runs its script as `runner`, prints the exit line on `/dev/cu.virtio`, the console, and shuts the guest down. It silences the console first: macOS prints shutdown lines, and an exit line with output after it does not count.
+**Chose:** the Command Line Tools, the newest GitHub runner for macOS arm64 in `~runner/actions-runner`, `catflap-runner`, the LaunchDaemon `catflap-job`, the LaunchAgent `catflap-session`, a fixed address, and Remote Login off. `catflap-job` runs at each boot: it reads the config disk, runs its script as `runner`, prints the exit line on `/dev/cu.virtio`, the console, and shuts the guest down. It silences the console first: macOS prints shutdown lines, and an exit line with output after it does not count.
 **Over:** Xcode.
 **Because:** `softwareupdate` offers the Command Line Tools with no Apple Account, but only to root and only with Homebrew's flag file. A clone's relay serves no DHCP, so the address is set in the base, as a Linux guest sets its own.
+
+### One base, two runners
+**Chose:** the base logs nobody in. A job whose script starts with the line `#catflap-gpu` makes `catflap-job` set `autoLoginUser` and restart the login window. `runner` is logged in, and the LaunchAgent `catflap-session` runs the job in that desktop session. Its output reaches the console through a pipe. Sleep, the screen saver and its password are off in the base.
+**Because:** measured: the switch logs `runner` in within one boot, and a GPU job ends in under 40 s. Apple's guest setup stored the password for that login in `/etc/kcpassword`, readable only by root. A second base would double 37 GB.
 
 ### The exit line seals the base
 **Chose:** the bake script's last step prints `catflap-exit 0`. Only then is the base kept: its files and folder become read-only. A clone of it then boots with no graphics device and a config disk that runs `Runner.Listener --version` as `runner`. Only its exit 0 makes it the base; anything else deletes it.
 **Because:** a job never writes the base, and a base whose LaunchDaemon fails is never used. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
 
 ### What the base bends
-- [Invariant 1](../../INVARIANTS.md): "no device beyond disk, network, console and entropy". The first start has a graphics device.
+- [Invariant 1](../../INVARIANTS.md): "no device beyond disk, network, console and entropy". The first start and a GPU runner's clone have a graphics device.
 - [Invariant 1](../../INVARIANTS.md): the guest knows it runs on a Mac: its model is `VirtualMac2,1`.
 - [Invariant 2](../../INVARIANTS.md): "the relay connects only to the public internet". The first start's relay connects to the guest's SSH port.
 - [Invariant 4](../../INVARIANTS.md): "no disk ... is kept on the Mac". The base is kept until the next macOS, and the image while a build waits for a retry.
 - [Invariant 7](../../INVARIANTS.md): "the process that hosts a VM holds ... no credential". It holds the guest user's password while it starts the base.
+- The base stores the guest user's password for automatic login, which only a GPU runner's clone turns on. It opens nothing outside the guest.

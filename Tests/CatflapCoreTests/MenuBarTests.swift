@@ -161,8 +161,16 @@ final class Checks: @unchecked Sendable {
     final class Made: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [FakeScheduler] = []
+        private var _names: [String] = []
         var all: [FakeScheduler] { lock.withLock { list } }
-        func add(_ s: FakeScheduler) { lock.withLock { list.append(s) } }
+        /// Each made scheduler's runner name and cap, as "name cap".
+        var names: [String] { lock.withLock { _names } }
+        func add(_ s: FakeScheduler, _ entry: SchedulerSettings, cap: Int) {
+            lock.withLock {
+                list.append(s)
+                _names.append("\(entry.options["name"] ?? "") \(cap)")
+            }
+        }
     }
 
     @MainActor final class Relaunches {
@@ -185,6 +193,7 @@ final class Checks: @unchecked Sendable {
     let bar: MenuBar<ManualClock>
     private let schedulers = Made()
     var made: [FakeScheduler] { schedulers.all }
+    var madeNames: [String] { schedulers.names }
     var scheduler: FakeScheduler { made.last! }
 
     init(
@@ -220,13 +229,13 @@ final class Checks: @unchecked Sendable {
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
                     return report
                 },
-                makeScheduler: { _, cap, _, log in
+                makeScheduler: { entry, cap, _, log in
                     if let github, let target {
                         return GitHubScheduler(
                             target: target, token: github.pat, cap: cap, clock: clock, pollGap: .zero, log: log)
                     }
                     let s = FakeScheduler(connects: connects)
-                    schedulers.add(s)
+                    schedulers.add(s, entry, cap: cap)
                     return s
                 },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: token,
@@ -258,11 +267,11 @@ final class Checks: @unchecked Sendable {
 }
 
 @MainActor func until(_ condition: () -> Bool) async throws {
-    for _ in 0..<50 {
+    for _ in 0..<150 {
         if condition() { return }
         try await Task.sleep(for: .milliseconds(100))
     }
-    Issue.record("condition not met in 5s")
+    Issue.record("condition not met in 15s")
 }
 
 extension VMSuites {

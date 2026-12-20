@@ -61,3 +61,24 @@ jobs:
           docker run --rm -v "$PWD":/src -w /src koalaman/shellcheck:v0.11.0 $(cat "$RUNNER_TEMP/shell-files")
       - name: release script checks
         run: sh scripts/release-test.sh
+
+  swift:
+    name: swift (CatflapCoreTests, macOS guest)
+    runs-on: catflap-macos
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build
+        run: |
+          swift build --target CatflapCoreTests \
+            -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+      - name: test
+        # swift test would also open CatflapMenuUITests, which only Xcode builds.
+        run: |
+          bundle=$(swift build --show-bin-path)/CatflapCoreTests.xctest/Contents/MacOS/CatflapCoreTests
+          clt=/Library/Developer/CommandLineTools
+          DYLD_FRAMEWORK_PATH=$clt/Library/Developer/Frameworks DYLD_LIBRARY_PATH=$clt/Library/Developer/usr/lib \
+            $clt/usr/libexec/swift/pm/swiftpm-testing-helper \
+            --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing
+  # CatflapMenuUITests needs Xcode, which a macOS guest lacks: its job runs on
+  # catflap-macos-gpu once the base can hold Xcode (#73).

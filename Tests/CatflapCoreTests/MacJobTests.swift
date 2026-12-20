@@ -1,0 +1,169 @@
+import Foundation
+import Testing
+import Virtualization
+
+@testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
+
+/// A dispatcher with one Linux runner and both macOS runners over a sealed
+/// macOS base in the fake engine.
+struct MacServed {
+    let served: Served
+    let mac: FakeMacEngine
+    let linux = FakeScheduler()
+    let macOS = FakeScheduler()
+    let gpu = FakeScheduler()
+
+    init(mac: FakeMacEngine = FakeMacEngine()) throws {
+        let fixture = try Fixture()
+        try sealFakeBase(fixture)
+        self.mac = mac
+        let engine = FakeEngine(hang: true)
+        served = try Served(
+            engine: engine,
+            schedulers: [linux, GuestScheduler(macOS, guest: .macOS), GuestScheduler(gpu, guest: .macOSGPU)],
+            fixture: fixture, supervisor: fixture.supervisor(engine, mac: mac))
+    }
+
+    var clones: [FakeMacEngine.Boot] { mac.boots }
+    var clock: ManualClock { served.clock }
+
+    /// Run folders left in the VM host's state folder.
+    var leftovers: [String] { served.fixture.ourFiles() }
+
+    func shutDown() async { await served.shutDown() }
+}
+
+extension VMSuites {
+    @Suite struct MacJobTests {
+        @Test func aMacOSJobBootsAClonePassesItsOfferAndLeavesNothingWhenItEnds() async throws {
+            let m = try MacServed()
+            m.macOS.add("1", config: Data("jit".utf8))
+            try await waitFor { m.macOS.ending("1") != nil }
+
+            #expect(m.macOS.ending("1") == .outcome(.exited(0)))
+            let boot = try #require(m.clones.first)
+            #expect(!boot.spec.graphics && boot.spec.setup == nil)
+            #expect(boot.spec.cpus == 3 && boot.spec.memoryBytes == 5 << 30)
+            let script = m.mac.config(0)
+            #expect(script.contains("export 'CATFLAP_OFFER=\(Data("jit".utf8).base64EncodedString())'"))
+            #expect(script.contains("exec '/usr/local/libexec/catflap-runner'"))
+            #expect(!script.contains(Supervisor.gpuLine))
+            #expect(m.served.jobBoots.isEmpty, "no Linux VM ran")
+            #expect(m.leftovers.isEmpty)
+            await m.shutDown()
+        }
+
+        @Test func aGPUJobGetsTheGraphicsDeviceAndTheLineThatLogsTheGuestIn() async throws {
+            let m = try MacServed()
+            m.gpu.add("1")
+            try await waitFor { m.gpu.ending("1") != nil }
+
+            let boot = try #require(m.clones.first)
+            #expect(boot.spec.graphics)
+            #expect(m.mac.config(0).contains("\n\(Supervisor.gpuLine)\n"))
+            await m.shutDown()
+        }
+
+        @Test func twoMacOSGuestsRunAtOnceOverBothRunnersAndAThirdWaitsWhileLinuxGoesOn() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            m.macOS.add("1")
+            m.gpu.add("2")
+            try await waitFor { m.clones.count == 2 }
+            m.macOS.add("3")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(m.clones.count == 2)
+
+            m.linux.add("linux")
+            try await waitFor { m.served.jobBoots.count == 1 }
+
+            await m.served.dispatcher.stop(try #require(await m.served.state().vms.first { $0.job.text == "job 1" }?.id))
+            try await waitFor { m.clones.count == 3 }
+            await m.shutDown()
+        }
+
+        @Test func aMacOSJobOverItsTimeLimitIsStoppedAndItsCloneDeleted() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            m.macOS.add("1")
+            try await waitFor { m.clones.count == 1 && m.clock.sleeping >= 2 }
+            m.macOS.markStarted("1")
+            try await Task.sleep(for: .milliseconds(200))
+            m.clock.advance(by: .seconds(30 * 60))
+            try await waitFor { m.macOS.ending("1") != nil }
+
+            #expect(m.macOS.ending("1") == .outcome(.timedOut))
+            #expect(m.leftovers.isEmpty)
+            await m.shutDown()
+        }
+
+        @Test func aMacOSGuestThatNeverStartsItsRunnerIsStoppedAtTheStartLimit() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            m.macOS.add("1")
+            try await waitFor { m.clones.count == 1 && m.clock.sleeping >= 2 }
+            m.clock.advance(by: .seconds(5 * 60))
+            try await waitFor { m.macOS.ending("1") != nil }
+
+            #expect(m.macOS.ending("1") == .outcome(.timedOut))
+            #expect(m.leftovers.isEmpty)
+            await m.shutDown()
+        }
+
+        @Test func withNoSealedBaseAMacOSJobFails() async throws {
+            let fixture = try Fixture()
+            let macOS = FakeScheduler()
+            let engine = FakeEngine(hang: true)
+            let s = try Served(
+                engine: engine, schedulers: [GuestScheduler(macOS, guest: .macOS)], fixture: fixture,
+                supervisor: fixture.supervisor(engine))
+            macOS.add("1")
+            try await waitFor { macOS.ending("1") != nil }
+            #expect(macOS.ending("1") == .failed("no macOS base"))
+            await s.shutDown()
+        }
+
+        @Test func aMacOSGuestHasItsDiskTheConfigDiskTheConsoleANetworkCardAndEntropyOnly() throws {
+            let dir = FileManager.default.temporaryDirectory.appending(path: "catflap-test-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let files = MacFiles(folder: dir)
+            let configURL = dir.appending(path: "config.img")
+            for url in [files.disk, configURL] { try Data(count: 4096).write(to: url) }
+            var pair: [Int32] = [0, 0]
+            #expect(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+            defer { pair.forEach { close($0) } }
+            let console = Pipe()
+
+            for gpu in [false, true] {
+                let spec = MacBootSpec(
+                    files: files, config: Disk(url: configURL, readOnly: true), graphics: gpu, cpus: 4, memoryBytes: 8 << 30,
+                    network: FileHandle(fileDescriptor: pair[0]), console: console.fileHandleForWriting)
+                let config = VZVirtualMachineConfiguration()
+                try VZMacEngine.devices(spec, into: config)
+
+                let disks = config.storageDevices.compactMap {
+                    ($0.attachment as? VZDiskImageStorageDeviceAttachment).map { ($0.url.lastPathComponent, $0.isReadOnly) }
+                }
+                #expect(disks.map(\.0) == ["disk.img", "config.img"] && disks.map(\.1) == [false, true])
+                #expect(config.storageDevices.count == 2)
+                #expect(config.serialPorts.count == 1 && config.consoleDevices.isEmpty)
+                #expect(config.networkDevices.count == 1)
+                #expect(config.networkDevices.first?.attachment is VZFileHandleNetworkDeviceAttachment)
+                #expect(config.entropyDevices.count == 1)
+                #expect(config.graphicsDevices.count == (gpu ? 1 : 0))
+                #expect(config.directorySharingDevices.isEmpty)
+                #expect(config.usbControllers.isEmpty)
+                #expect(config.audioDevices.isEmpty)
+                #expect(config.socketDevices.isEmpty)
+                #expect(config.keyboards.isEmpty && config.pointingDevices.isEmpty)
+                #expect(config.memoryBalloonDevices.isEmpty)
+            }
+        }
+    }
+}

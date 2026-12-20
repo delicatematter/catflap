@@ -48,3 +48,5 @@ runs-on: catflap
 ```
 
 A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the settings say otherwise. It can use Docker. Like a container, it has `localhost`, `/dev/fd` and `/dev/shm`, and `/tmp` is on its disk. It reaches the internet, and nothing on your Mac or your local network.
+
+The menu bar app also takes macOS jobs. Turn on `macOS guests` in its Settings, and once the base is built, `runs-on: catflap-macos` works. `GPU runner` adds `catflap-macos-gpu`, whose guest has a graphics device. A macOS guest has the Command Line Tools and no Xcode: [ci.md](architecture/ci.md) gives the `swift test` command line that works there.

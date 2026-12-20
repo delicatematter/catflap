@@ -26,12 +26,14 @@ public struct Settings: Sendable, Equatable {
     public var notifications: Bool
     /// The macOS base is built and kept. Off out of the box, and in a file without the field.
     public var macOS: Bool
+    /// The runner `<name>-macos-gpu` runs, only while `macOS` is on.
+    public var macOSGPU: Bool
 
     public init(
         image: String, setup: String? = nil, command: [String], cpus: Int = 4, memoryGiB: Int = 8,
         diskGiB: Int = 32, maxVMs: Int = 1, jobLimit: Duration = Settings.defaultJobLimit,
         startLimit: Duration = Settings.defaultStartLimit, schedulers: [SchedulerSettings] = [],
-        notifications: Bool = true, macOS: Bool = false
+        notifications: Bool = true, macOS: Bool = false, macOSGPU: Bool = false
     ) {
         self.image = image
         self.setup = setup
@@ -45,6 +47,7 @@ public struct Settings: Sendable, Equatable {
         self.schedulers = schedulers
         self.notifications = notifications
         self.macOS = macOS
+        self.macOSGPU = macOSGPU
     }
 
     public static func load(_ url: URL) throws -> Settings {
@@ -86,7 +89,8 @@ public struct Settings: Sendable, Equatable {
             memoryGiB: file.memoryGiB ?? 8, diskGiB: file.diskGiB ?? 32, maxVMs: file.maxVMs ?? 1,
             jobLimit: file.jobLimitMinutes.map { .seconds($0 * 60) } ?? defaultJobLimit,
             startLimit: file.startLimitMinutes.map { .seconds($0 * 60) } ?? defaultStartLimit,
-            schedulers: file.schedulers ?? [], notifications: file.notifications ?? true, macOS: file.macOS ?? false)
+            schedulers: file.schedulers ?? [], notifications: file.notifications ?? true, macOS: file.macOS ?? false,
+            macOSGPU: file.macOSGPU ?? false)
         try settings.validate()
         return settings
     }
@@ -104,7 +108,7 @@ public struct Settings: Sendable, Equatable {
     private struct File: Decodable {
         static let keys: Set<String> = [
             "image", "setup", "command", "cpus", "memoryGiB", "diskGiB", "maxVMs", "jobLimitMinutes",
-            "startLimitMinutes", "schedulers", "notifications", "macOS",
+            "startLimitMinutes", "schedulers", "notifications", "macOS", "macOSGPU",
         ]
 
         var image: String
@@ -119,10 +123,11 @@ public struct Settings: Sendable, Equatable {
         var schedulers: [SchedulerSettings]?
         var notifications: Bool?
         var macOS: Bool?
+        var macOSGPU: Bool?
 
         private enum Keys: String, CodingKey {
             case image, setup, command, cpus, memoryGiB, diskGiB, maxVMs, jobLimitMinutes, startLimitMinutes, schedulers, notifications
-            case macOS
+            case macOS, macOSGPU
         }
 
         init(from decoder: any Decoder) throws {
@@ -140,6 +145,7 @@ public struct Settings: Sendable, Equatable {
             schedulers = try c.decodeIfPresent([SchedulerSettings].self, forKey: .schedulers)
             notifications = try c.decodeIfPresent(Bool.self, forKey: .notifications)
             macOS = try c.decodeIfPresent(Bool.self, forKey: .macOS)
+            macOSGPU = try c.decodeIfPresent(Bool.self, forKey: .macOSGPU)
         }
     }
 }
@@ -195,7 +201,7 @@ extension Settings {
             "maxVMs": maxVMs, "jobLimitMinutes": Int(jobLimit.components.seconds / 60),
             "startLimitMinutes": Int(startLimit.components.seconds / 60),
             "schedulers": schedulers.map { ["kind": $0.kind, "options": $0.options] },
-            "notifications": notifications, "macOS": macOS,
+            "notifications": notifications, "macOS": macOS, "macOSGPU": macOSGPU,
         ]
         if let setup { file["setup"] = setup }
         // Every value is a string, a number or a list or map of those, so this cannot throw.
@@ -283,6 +289,8 @@ public struct SettingsForm: Sendable, Equatable {
     public var jobLimitMinutes: Int
     public var startLimitMinutes: Int
     public var macOS: Bool
+    /// Drawn disabled while `macOS` is off.
+    public var macOSGPU: Bool
     public var token: TokenField
 
     /// With no GitHub scheduler the form holds one empty row, so the window
@@ -300,6 +308,7 @@ public struct SettingsForm: Sendable, Equatable {
         jobLimitMinutes = Int(settings.jobLimit.components.seconds / 60)
         startLimitMinutes = Int(settings.startLimit.components.seconds / 60)
         macOS = settings.macOS
+        macOSGPU = settings.macOSGPU
     }
 
     /// Adds a new entry after the last and returns its id.
@@ -315,6 +324,13 @@ public struct SettingsForm: Sendable, Equatable {
     }
 
     public var canRemove: Bool { github.count > 1 }
+
+    /// The runner name a workflow's `runs-on` gives for `guest`: the first
+    /// entry's, with the guest's suffix.
+    public func runnerName(_ guest: Guest) -> String {
+        let name = github.first?.name.trimmingCharacters(in: .whitespaces) ?? ""
+        return (name.isEmpty ? GitHub.defaultName : name) + guest.suffix
+    }
 
     /// The entries with more than the default, trimmed: what a save would keep.
     var entries: [[String]] {
@@ -339,6 +355,7 @@ public struct SettingsForm: Sendable, Equatable {
     public func differs(from saved: Settings) -> Bool {
         let s = SettingsForm(saved)
         return !token.typed.isEmpty || entries != s.entries || caps.map(\.1) != s.caps.map(\.1) || macOS != s.macOS
+            || macOSGPU != s.macOSGPU
     }
 
     /// `base` with this form's values, checked as `catflap serve` checks a
@@ -353,6 +370,7 @@ public struct SettingsForm: Sendable, Equatable {
         s.jobLimit = .seconds(jobLimitMinutes * 60)
         s.startLimit = .seconds(startLimitMinutes * 60)
         s.macOS = macOS
+        s.macOSGPU = macOSGPU
         let github = try entries.map { e in
             let options = ["organization": e[0], "name": e[1]]
             _ = try GitHubTarget(options: options)

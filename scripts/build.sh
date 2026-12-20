@@ -31,7 +31,7 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 [ -f "$kernel_src" ] || { echo "no kernel: run 'container system kernel set --recommended'" >&2; exit 1; }
 cp "$kernel_src" "$host/Contents/Resources/kernel"
 rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
-cp guest/macos-bake.sh "$app/Contents/Resources/macos-bake.sh"
+cp guest/macos-bake.sh guest/macos-probe.sh "$app/Contents/Resources/"
 
 iconset=build/AppIcon.iconset
 rm -rf "$iconset" && mkdir "$iconset"
