@@ -460,8 +460,8 @@ extension VMSuites {
                 state: await g.state(), running: true, check: .passed, checkLines: [],
                 settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date())
             let pr = try #require(model.vms.first { $0.label == "web: test" })
-            #expect(pr.ref == "PR 2903")
-            #expect(Array(pr.details.prefix(4)) == ["acme/web", "test", "PR 2903", "Run 20000000077"])
+            #expect(pr.ref == "#2903")
+            #expect(Array(pr.details.prefix(4)) == ["acme/web", "test", "#2903", "Run 20000000077"])
             let push = try #require(model.vms.first { $0.label == "app: release" })
             #expect(push.ref == "main")
             #expect(Array(push.details.prefix(4)) == ["acme/app", "release", "main", "Run 20000000078"])
@@ -482,7 +482,7 @@ extension VMSuites {
         @Test(arguments: [
             ("acme/app/.github/workflows/ci.yml@refs/tags/v1.2", "v1.2"),
             ("acme/app/.github/workflows/ci.yml@refs/heads/feature/x", "feature/x"),
-            ("acme/app/.github/workflows/ci.yml@refs/pull/7/head", "PR 7"),
+            ("acme/app/.github/workflows/ci.yml@refs/pull/7/head", "#7"),
             ("acme/app/.github/workflows/ci.yml@0123abcd", nil),
         ] as [(String, String?)])
         func aWorkflowRefGivesThePullRequestOrTheBranchOrTag(ref: String, shown: String?) throws {
@@ -498,7 +498,7 @@ extension VMSuites {
             #expect(await g.state().vms.first?.job.ref == nil)
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 101, runner: runner, ref: "refs/pull/12/merge")])
-            try await waitForAsync { await g.state().vms.first?.job.ref == "PR 12" }
+            try await waitForAsync { await g.state().vms.first?.job.ref == "#12" }
             await g.shutDown()
         }
 
@@ -520,7 +520,7 @@ extension VMSuites {
                 g.github.job("JobStarted", 101, runner: runner, repo: "acme/web", name: "lint", ref: "refs/pull/12/merge")
             ])
             try await waitForAsync { await row()?.label == "web: lint" }
-            #expect(await row()?.ref == "PR 12")
+            #expect(await row()?.ref == "#12")
             await g.shutDown()
         }
 

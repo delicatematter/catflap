@@ -97,7 +97,7 @@ public struct MenuModel: Sendable, Equatable {
     public struct VMRow: Sendable, Equatable, Identifiable {
         public var id: UUID
         public var label: String
-        /// After the label: `PR 2903` or `main`, at most 18 characters.
+        /// After the label: `#2903` or `main`, at most 18 characters.
         public var ref: String? = nil
         /// Nil once the VM runs its job.
         public var word: RowWord?
@@ -161,12 +161,13 @@ public struct MenuModel: Sendable, Equatable {
     /// `running` is false while the check has not passed: no scheduler runs.
     /// Until a check has failed, that reads Checking, not Blocked. A VM in
     /// `used` shows its use over what it was given, bounded by that.
+    /// `hostCores` is the Mac's core count: the totals' cores never pass it.
     /// `configured` is false while no scheduler could offer a job.
     /// `unstarted` holds the problems of schedulers that could not be made.
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
         configured: Bool = true, unstarted: [String] = [], startsAtLogin: Bool, loginWord: String? = nil, notifies: Bool = true,
-        used: [UUID: Used] = [:], now: Date
+        used: [UUID: Used] = [:], hostCores: Int = ProcessInfo.processInfo.activeProcessorCount, now: Date
     ) {
         let blocked = !running && check == .failed
         let checking = !running && !blocked
@@ -197,10 +198,15 @@ public struct MenuModel: Sendable, Equatable {
                 id: $0.id, label: $0.label, ref: $0.job.shortRef, word: .queued, time: "", cpu: Amount(text: "", fraction: nil),
                 memory: Amount(text: "", fraction: nil), stoppable: false)
         }
+        // Each VM's use, bounded by what it was given.
+        var coresUsed: [UUID: Double] = [:], gibUsed: [UUID: Double] = [:]
+        for vm in state.vms {
+            guard let u = used[vm.id] else { continue }
+            if let c = u.cores { coresUsed[vm.id] = min(max(c, 0), Double(vm.cpus)) }
+            gibUsed[vm.id] = min(Double(u.memoryBytes) / Double(1 << 30), Double(vm.memoryGiB))
+        }
         vms = base + state.vms.map { vm in
-            let u = used[vm.id]
-            let cores = u?.cores.map { min(max($0, 0), Double(vm.cpus)) }
-            let gib = u.map { min(Double($0.memoryBytes) / Double(1 << 30), Double(vm.memoryGiB)) }
+            let cores = coresUsed[vm.id], gib = gibUsed[vm.id]
             var cpu = Amount(text: Self.cores(vm.cpus), fraction: nil)
             var memory = Amount(text: "\(vm.memoryGiB) GB", fraction: nil)
             if let cores {
@@ -226,17 +232,15 @@ public struct MenuModel: Sendable, Equatable {
                 id: vm.id, label: vm.label, ref: vm.job.shortRef, word: vm.startedAt == nil ? .starting : nil,
                 time: Self.clock(ran ?? 0), cpu: cpu, memory: memory, stoppable: true, details: details)
         } + queued
-        let cpuCap = settings.maxVMs * settings.cpus, memoryCap = settings.maxVMs * settings.memoryGiB
+        // Cores Catflap can really give: the Mac's, or the caps' total if smaller.
+        let cpuCap = min(hostCores, settings.maxVMs * settings.cpus), memoryCap = settings.maxVMs * settings.memoryGiB
+        // With no reading yet the use is zero, so the form never changes.
         totals =
             state.vms.isEmpty
             ? nil
             : Totals(
-                cpu: Amount(
-                    text: "\(state.cpusGiven) of \(Self.cores(cpuCap))",
-                    fraction: min(1, Double(state.cpusGiven) / Double(cpuCap))),
-                memory: Amount(
-                    text: "\(state.memoryGiBGiven) of \(memoryCap) GB",
-                    fraction: min(1, Double(state.memoryGiBGiven) / Double(memoryCap))))
+                cpu: Self.total(coresUsed.values.reduce(0, +), of: cpuCap, unit: Self.cores(cpuCap)),
+                memory: Self.total(gibUsed.values.reduce(0, +), of: memoryCap, unit: "\(memoryCap) GB"))
         recent = state.recent.map { e in
             let (mark, note) = Self.result(e.ending)
             return RecentRow(
@@ -251,6 +255,12 @@ public struct MenuModel: Sendable, Equatable {
         self.startsAtLogin = startsAtLogin
         self.notifies = notifies
         self.loginWord = loginWord
+    }
+
+    /// `13.7 of 16 cores`, filling its meter by the same use.
+    static func total(_ used: Double, of cap: Int, unit: String) -> Amount {
+        let shown = min(used, Double(cap))
+        return Amount(text: "\(tenths(shown)) of \(unit)", fraction: cap > 0 ? shown / Double(cap) : 0)
     }
 
     static func cores(_ n: Int) -> String { n == 1 ? "1 core" : "\(n) cores" }

@@ -86,7 +86,7 @@ import Testing
 
         let font = NSFont.menuFont(ofSize: 13)
         let label = RowView.width(r.label, font)
-        for shown in ["PR 2903", "main"] {
+        for shown in ["#2903", "main"] {
             let ref = RowView.width(shown, font)
             let fit = RowView.fit(label: label, ref: ref, maxWidth: RowView.runningLabelWidth)
             #expect(fit.ref == ref)
@@ -94,7 +94,7 @@ import Testing
             #expect(fit.label + RowView.refGap + fit.ref <= RowView.runningLabelWidth)
         }
         // Issue 55: a usual name and pull request show whole on a running row.
-        let name = RowView.width("app: test", font), pr = RowView.width("PR 2903", font)
+        let name = RowView.width("app: test", font), pr = RowView.width("#2903", font)
         #expect(
             RowView.fit(label: name, ref: pr, maxWidth: RowView.runningLabelWidth) == (name, pr),
             "\(name) + \(pr) in \(RowView.runningLabelWidth)")

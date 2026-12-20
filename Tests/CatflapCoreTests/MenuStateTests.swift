@@ -109,7 +109,7 @@ extension VMSuites {
             #expect(m.vms.last?.label == "repo · test" && m.vms.last?.word?.rawValue == "Queued")
             #expect(m.vms.last?.stoppable == false)
             #expect(m.glyph == .cat(2) && m.word == .running)
-            #expect(m.totals?.cpu.text == "3 of 3 cores", "a queued job is given nothing")
+            #expect(m.totals?.cpu.text == "0.0 of 3 cores", "a queued job is given nothing")
 
             b.bar.stop(m.vms[0].id)
             try await until { b.jobBoots.count == 2 }

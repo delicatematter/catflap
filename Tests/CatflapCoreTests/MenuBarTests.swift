@@ -224,7 +224,7 @@ final class Checks: @unchecked Sendable {
                     return s
                 },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: token,
-                login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt))
+                login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt, hostCores: 16))
     }
 
     func model() -> MenuModel { bar.model() }
@@ -275,14 +275,14 @@ extension VMSuites {
             #expect(m.glyph == .cat(2))
             #expect(m.vms.map(\.label) == ["repo · build", "repo · test"])
             #expect(m.vms.allSatisfy { $0.cpu == .init(text: "3 cores", fraction: nil) && $0.memory.text == "5 GB" })
-            #expect(m.totals?.cpu == .init(text: "6 of 6 cores", fraction: 1))
-            #expect(m.totals?.memory == .init(text: "10 of 10 GB", fraction: 1))
+            #expect(m.totals?.cpu == .init(text: "0.0 of 6 cores", fraction: 0), "no reading yet: zero used, empty meter")
+            #expect(m.totals?.memory == .init(text: "0.0 of 10 GB", fraction: 0))
 
             b.bar.stop(m.vms[0].id)
             try await until { b.model().vms.count == 1 }
             m = b.model()
             #expect(m.glyph == .cat(1))
-            #expect(m.totals?.cpu.text == "3 of 6 cores")
+            #expect(m.totals?.cpu.text == "0.0 of 6 cores")
             #expect(m.recent.map(\.label) == ["repo · build"])
             #expect(m.recent.first?.mark == .stopped && m.recent.first?.note == "Stopped")
             #expect(b.scheduler.ending("1") == .stopped)
@@ -894,12 +894,28 @@ extension VMSuites {
             b.bar.start()
             try await until { b.made.count == 1 }
             b.scheduler.add(
-                "1", job: JobLabel(repository: "acme/app", name: "build", ref: "PR 2903", run: "Run 20000000078"))
+                "1", job: JobLabel(repository: "acme/app", name: "build", ref: "#2903", run: "Run 20000000078"))
             try await until { b.notifier.posted.count == 1 }
-            #expect(b.notifier.posted == ["app: build (PR 2903) started"])
+            #expect(b.notifier.posted == ["app: build (#2903) started"])
             b.bar.stop(b.model().vms[0].id)
             try await until { b.notifier.posted.count == 2 }
-            #expect(b.notifier.posted[1].hasPrefix("app: build (PR 2903) stopped"))
+            #expect(b.notifier.posted[1].hasPrefix("app: build (#2903) stopped"))
+            await b.shutDown()
+        }
+
+        /// Issue 59: a VM no message has named yet raises nothing; the job's name does.
+        @Test func aVMStartedWithNoJobSendsItsStartedNotificationWhenTheJobIsNamed() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", job: .unnamed)
+            try await until { b.jobBoots.count == 1 && b.model().vms.first?.word == nil }
+            for _ in 0..<10 { await Task.yield() }
+            #expect(b.notifier.posted.isEmpty, "nothing is named yet")
+            b.scheduler.markStarted("1", naming: JobLabel(repository: "acme/app", name: "build", ref: "#2903"))
+            try await until { b.notifier.posted.count == 1 }
+            #expect(b.notifier.posted == ["app: build (#2903) started"])
             await b.shutDown()
         }
 

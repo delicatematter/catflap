@@ -36,6 +36,8 @@ public enum LoginState: Sendable {
         /// When this copy was started after a lost VM host, if it was.
         public var relaunchedAt: Date?
         public var now: @Sendable () -> Date
+        /// The Mac's core count, read when the app starts.
+        public var hostCores: Int
 
         public init(
             supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
@@ -45,8 +47,10 @@ public enum LoginState: Sendable {
             loadSetup: @escaping @Sendable (String) throws -> SetupScript, settingsFile: SettingsFile,
             token: any TokenStore, login: any LoginSwitch, notifier: any JobNotifier,
             relaunch: @escaping @MainActor (Bool) -> Void, relaunchedAt: Date? = nil,
-            now: @escaping @Sendable () -> Date = { Date() }
+            now: @escaping @Sendable () -> Date = { Date() },
+            hostCores: Int = ProcessInfo.processInfo.activeProcessorCount
         ) {
+            self.hostCores = hostCores
             self.relaunch = relaunch
             self.relaunchedAt = relaunchedAt
             self.now = now
@@ -140,7 +144,7 @@ public enum LoginState: Sendable {
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
             configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off,
             loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
-            notifies: settings.notifications && !announcer.denied, used: usage.used, now: now)
+            notifies: settings.notifications && !announcer.denied, used: usage.used, hostCores: parts.hostCores, now: now)
     }
 
     /// While the menu is open, asks the VM host for the VMs' usage. A closed

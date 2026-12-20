@@ -440,7 +440,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         if let full = m.jobWorkflowRef?.value, let at = full.range(of: "@refs/") {
             let rest = full[at.upperBound...]
             if let pr = rest.wholeMatch(of: /pull\/([0-9]{1,10})\/(?:merge|head)/).flatMap({ Int64($0.1) }), pr > 0 {
-                ref = "PR \(pr)"
+                ref = "#\(pr)"
             } else if let name = rest.wholeMatch(of: /(?:heads|tags)\/(.+)/) {
                 ref = String(name.1)
             }

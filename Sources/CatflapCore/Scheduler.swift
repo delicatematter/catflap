@@ -86,7 +86,7 @@ public struct JobLabel: Sendable, Equatable {
     public var repository: String?
     /// The job's name, or `Waiting for a job` until a message names it.
     public var name: String
-    /// What the job runs for: `PR 2903`, or a branch or tag like `main`.
+    /// What the job runs for: `#2903`, or a branch or tag like `main`.
     public var ref: String?
     /// `Run 20000000078`: only in the submenu, since a run id is too wide for a row.
     public var run: String?
@@ -118,7 +118,7 @@ public struct JobLabel: Sendable, Equatable {
         return ref.prefix(keep - keep / 2) + "…" + ref.suffix(keep / 2)
     }
 
-    /// The name and its ref, for a notification: `app: build (PR 2903)`.
+    /// The name and its ref, for a notification: `app: build (#2903)`.
     public var titled: String { shortRef.map { "\(text) (\($0))" } ?? text }
 
     /// Each part cleaned and cut on its own, so a long name never cuts the ref.

@@ -72,7 +72,7 @@ A runner that sat idle until its start limit is not counted again. See the next 
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
 
 ### A job's ref and run come from its messages
-**Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `PR <n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner the statistics started gets its facts with `JobStarted`.
+**Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner the statistics started gets its facts with `JobStarted`.
 **Over:** a REST call per job for the run or its pull request.
 **Because:** Catflap does not poll GitHub for a job's details; its messages already carry the ref.
 **Given up:** a job of a reusable workflow carries that workflow's own ref. `workflowRunId` is the run's id, as in its address, not the run's number in its workflow.

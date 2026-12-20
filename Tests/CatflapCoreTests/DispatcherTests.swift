@@ -55,6 +55,7 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     private var queue: [Offer] = []
     private var waiter: CheckedContinuation<Offer, Error>?
     private var startedIDs: Set<Offer.ID> = []
+    private var named: [Offer.ID: JobLabel] = [:]
     private var startWaiters: [Offer.ID: CheckedContinuation<Void, Error>] = [:]
     private var doneIDs: [Offer.ID: JobResult] = [:]
     private var doneWaiters: [Offer.ID: CheckedContinuation<JobResult, Error>] = [:]
@@ -102,9 +103,11 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         w?.resume(returning: offer)
     }
 
-    func markStarted(_ id: String) {
+    /// `naming` is the label the scheduler learns when the job starts.
+    func markStarted(_ id: String, naming: JobLabel? = nil) {
         let w = lock.withLock { () -> CheckedContinuation<Void, Error>? in
             startedIDs.insert(Offer.ID(id))
+            if let naming { named[Offer.ID(id)] = naming }
             return startWaiters.removeValue(forKey: Offer.ID(id))
         }
         w?.resume()
@@ -145,7 +148,7 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         } onCancel: {
             lock.withLock { startWaiters.removeValue(forKey: id) }?.resume(throwing: CancellationError())
         }
-        return nil
+        return lock.withLock { named[id] }
     }
 
     func markDone(_ id: String, _ result: JobResult = .failed) {
