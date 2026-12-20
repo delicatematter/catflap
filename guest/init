@@ -30,6 +30,21 @@ config() {
 }
 # Tools a base carries for job and check VMs, so they download nothing at boot.
 base_tools() { cp -a /base/tools/. /; }
+# What a container runtime adds to an image: localhost, /dev/fd and its kin,
+# /dev/shm. /tmp goes on the scratch disk, which is larger than memory.
+# Call after the job root's /dev is mounted.
+job_basics() { # root scratch
+	rm -f "$1/etc/hosts" &&
+		printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n' >"$1/etc/hosts" &&
+		ln -sfn /proc/self/fd "$1/dev/fd" &&
+		ln -sf /proc/self/fd/0 "$1/dev/stdin" &&
+		ln -sf /proc/self/fd/1 "$1/dev/stdout" &&
+		ln -sf /proc/self/fd/2 "$1/dev/stderr" &&
+		mkdir -p "$1/dev/shm" "$1/tmp" "$2/tmp" &&
+		mount -t tmpfs -o mode=1777 shm "$1/dev/shm" &&
+		chmod 1777 "$2/tmp" &&
+		mount --bind "$2/tmp" "$1/tmp"
+}
 
 ip link set lo up
 ip link set eth0 up
@@ -80,12 +95,12 @@ run)
 	setup mount -t overlay overlay -o lowerdir=/base/rootfs,upperdir=/scratch/upper,workdir=/scratch/work /mnt
 	rm -f /mnt/etc/resolv.conf
 	cp /etc/resolv.conf /mnt/etc/resolv.conf
-	for d in proc sys dev tmp; do mkdir -p /mnt/$d; done
+	for d in proc sys dev; do mkdir -p /mnt/$d; done
 	mount -t proc proc /mnt/proc
 	mount -t sysfs sys /mnt/sys
 	mount -t cgroup2 cgroup2 /mnt/sys/fs/cgroup
 	mount -t devtmpfs dev /mnt/dev
-	mount -t tmpfs tmp /mnt/tmp
+	setup job_basics /mnt /scratch
 	# Paths the base lists get a fresh folder on the scratch disk's ext4, since
 	# some tools cannot work on an overlay: Docker's own overlays among them.
 	i=0
@@ -98,13 +113,17 @@ run)
 		mkdir -p /scratch/paths/$i "/mnt$p" && mount --bind /scratch/paths/$i "/mnt$p" ||
 			{ echo "catflap: cannot make the scratch path $p"; finish 125; }
 	done <$paths
-	# The config may hold a secret: it stays in VM memory, and the script removes itself first.
-	{
-		echo 'rm -f /tmp/.catflap-job'
-		cat /base/meta/env
-		config /dev/vdc
-	} >/mnt/tmp/.catflap-job || finish 125
-	HOME=/root chroot /mnt /bin/sh /tmp/.catflap-job
+	# The config may hold a secret: it stays in VM memory, readable by root only,
+	# and the script removes itself first.
+	(
+		umask 077
+		{
+			echo 'rm -f /dev/shm/.catflap-job'
+			cat /base/meta/env
+			config /dev/vdc
+		} >/mnt/dev/shm/.catflap-job
+	) || finish 125
+	HOME=/root chroot /mnt /bin/sh /dev/shm/.catflap-job
 	finish $?
 	;;
 check)

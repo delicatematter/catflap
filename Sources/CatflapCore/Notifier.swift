@@ -22,6 +22,7 @@ public enum JobEvent: Sendable, Equatable {
                 case .outcome(.exited(0)): "finished"
                 case .outcome(.timedOut): "timed out"
                 case .stopped: "stopped"
+                case .runnerLost: "failed: runner lost"
                 case .outcome, .failed: "failed"
                 }
             return "\(label) \(word)" + (runTime.map { " in \(MenuModel.duration($0))" } ?? "")

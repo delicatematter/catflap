@@ -10,9 +10,9 @@ public protocol Scheduler: AnyObject, Sendable {
     /// Returns once the scheduler says the offer's job started, with the job's
     /// label if the scheduler learned it only then. Cancelled when the VM ends first.
     func started(_ id: Offer.ID) async throws -> String?
-    /// Returns once the scheduler says the offer's job is over. The VM is
-    /// stopped if it still runs `Dispatcher.doneGrace` later.
-    func done(_ id: Offer.ID) async throws
+    /// Returns once the scheduler says the offer's job is over, with how it
+    /// ended. The VM is stopped if it still runs `Dispatcher.doneGrace` later.
+    func done(_ id: Offer.ID) async throws -> JobResult
     /// How the offer's VM ended.
     func ended(_ id: Offer.ID, _ ending: Ending) async
     /// Runs alongside `serve` until cancelled, for a scheduler that keeps a
@@ -21,7 +21,7 @@ public protocol Scheduler: AnyObject, Sendable {
 }
 
 extension Scheduler {
-    public func done(_ id: Offer.ID) async throws {
+    public func done(_ id: Offer.ID) async throws -> JobResult {
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
 
@@ -78,6 +78,24 @@ public struct Offer: Sendable {
     }
 }
 
+/// How a scheduler says a job ended. The words come from outside, so only
+/// known ones count; anything else is `unknown`.
+public enum JobResult: Sendable, Equatable {
+    case succeeded
+    case cancelled
+    case failed
+    case unknown
+
+    init(word: String?) {
+        switch word?.lowercased() {
+        case "succeeded": self = .succeeded
+        case "canceled", "cancelled": self = .cancelled
+        case "failed": self = .failed
+        default: self = .unknown
+        }
+    }
+}
+
 /// How an offer's VM ended, as the scheduler hears it.
 public enum Ending: Sendable, Equatable, CustomStringConvertible {
     case outcome(Outcome)
@@ -85,12 +103,16 @@ public enum Ending: Sendable, Equatable, CustomStringConvertible {
     case stopped
     /// No VM ran, or it could not finish.
     case failed(String)
+    /// The scheduler said the job failed, and the VM still ran after the
+    /// grace, so Catflap stopped it.
+    case runnerLost
 
     public var description: String {
         switch self {
         case .outcome(let o): "\(o)"
         case .stopped: "stopped"
         case .failed(let why): "failed: \(why)"
+        case .runnerLost: "failed: runner lost"
         }
     }
 }

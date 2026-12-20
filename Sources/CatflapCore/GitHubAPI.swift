@@ -299,6 +299,8 @@ struct JobMessage: Decodable {
     var repositoryName: String?
     var jobDisplayName: String?
     var runnerName: String?
+    /// Only on `JobCompleted`. Read through `JobResult`, never shown.
+    var result: String?
 }
 
 /// Nil for a malformed element, so one bad message does not spoil the batch.

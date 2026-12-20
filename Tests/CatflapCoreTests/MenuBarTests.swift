@@ -1030,6 +1030,7 @@ extension VMSuites {
                 (.outcome(.timedOut), 1800, "x timed out in 30m 00s"),
                 (.stopped, 0, "x stopped in 0s"),
                 (.failed("secret detail"), nil, "x failed"),
+                (.runnerLost, 660, "x failed: runner lost in 11m 00s"),
             ]
             for (ending, time, body) in cases {
                 #expect(JobEvent.ended(label: "x", ending: ending, runTime: time).body == body)
@@ -1233,14 +1234,15 @@ extension VMSuites {
     @Test func eachEndingHasItsMarkAndWord() {
         let endings: [Ending] = [
             .outcome(.exited(0)), .outcome(.exited(7)), .outcome(.timedOut), .outcome(.noExitCode), .stopped, .failed("x"),
+            .runnerLost,
         ]
         let m = model(
             .init(
                 recent: endings.map {
                     .init(id: UUID(), label: "j", startedAt: nil, endedAt: now, ending: $0)
                 }))
-        #expect(m.recent.map(\.mark) == [.passed, .failed, .failed, .failed, .stopped, .failed])
-        #expect(m.recent.map(\.note) == [nil, "Exit 7", "Timeout", "No exit code", "Stopped", "Failed"])
+        #expect(m.recent.map(\.mark) == [.passed, .failed, .failed, .failed, .stopped, .failed, .failed])
+        #expect(m.recent.map(\.note) == [nil, "Exit 7", "Timeout", "No exit code", "Stopped", "Failed", "Runner lost"])
         #expect(m.recent.allSatisfy { $0.duration == "–" })
     }
 

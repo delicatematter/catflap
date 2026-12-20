@@ -56,8 +56,8 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     private var waiter: CheckedContinuation<Offer, Error>?
     private var startedIDs: Set<Offer.ID> = []
     private var startWaiters: [Offer.ID: CheckedContinuation<Void, Error>] = [:]
-    private var doneIDs: Set<Offer.ID> = []
-    private var doneWaiters: [Offer.ID: CheckedContinuation<Void, Error>] = [:]
+    private var doneIDs: [Offer.ID: JobResult] = [:]
+    private var doneWaiters: [Offer.ID: CheckedContinuation<JobResult, Error>] = [:]
     private var _asked = 0
     private var _ended: [(Offer.ID, Ending)] = []
 
@@ -143,20 +143,20 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
         return nil
     }
 
-    func markDone(_ id: String) {
-        let w = lock.withLock { () -> CheckedContinuation<Void, Error>? in
-            doneIDs.insert(Offer.ID(id))
+    func markDone(_ id: String, _ result: JobResult = .failed) {
+        let w = lock.withLock { () -> CheckedContinuation<JobResult, Error>? in
+            doneIDs[Offer.ID(id)] = result
             return doneWaiters.removeValue(forKey: Offer.ID(id))
         }
-        w?.resume()
+        w?.resume(returning: result)
     }
 
-    func done(_ id: Offer.ID) async throws {
+    func done(_ id: Offer.ID) async throws -> JobResult {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                let ready = lock.withLock { () -> Result<Void, Error>? in
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<JobResult, Error>) in
+                let ready = lock.withLock { () -> Result<JobResult, Error>? in
                     if Task.isCancelled { return .failure(CancellationError()) }
-                    if doneIDs.contains(id) { return .success(()) }
+                    if let r = doneIDs[id] { return .success(r) }
                     doneWaiters[id] = c
                     return nil
                 }
@@ -379,7 +379,74 @@ extension VMSuites {
             #expect(s.scheduler.ending("1") == nil)
             s.clock.advance(by: .seconds(1))
             try await waitFor { s.scheduler.ending("1") != nil }
-            #expect(s.scheduler.ending("1") == .stopped, "stopped, not timed out")
+            #expect(s.scheduler.ending("1") == .runnerLost, "runner lost, not timed out")
+            #expect(s.logged.lines.contains("ended job 1: failed: runner lost"))
+            await s.shutDown()
+        }
+
+        @Test func aJobThatSucceededWhoseVMIsSlowToEndIsNotFailed() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            s.scheduler.markDone("1", .succeeded)
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .outcome(.exited(0)))
+            #expect(s.logged.lines.contains { $0.contains("did not shut down by itself") && $0.contains("succeeded") })
+            #expect(!s.logged.lines.contains { $0.contains("failed") })
+            await s.shutDown()
+        }
+
+        @Test func aJobCancelledWhoseVMIsStillUpIsStopped() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            s.scheduler.markDone("1", .cancelled)
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .stopped)
+            await s.shutDown()
+        }
+
+        @Test func aJobOfUnknownResultWhoseVMIsStillUpIsRunnerLost() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            s.scheduler.markDone("1", .unknown)
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .runnerLost)
+            await s.shutDown()
+        }
+
+        @Test func aJobOverBeforeItStartedIsStoppedNotLost() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markDone("1", .succeeded)
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .stopped)
+            await s.shutDown()
+        }
+
+        @Test func aVMThatEndsWithinTheGraceAfterItsJobKeepsItsOutcome() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            s.scheduler.markDone("1")
+            try await waitFor { s.clock.sleeping == 3 }
+            s.engine.exit(1)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .outcome(.exited(0)))
             await s.shutDown()
         }
 

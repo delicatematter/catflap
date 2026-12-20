@@ -81,13 +81,37 @@ extension VMSuites {
             #expect(g.github.acquired == [1], "the second job is not acquired while no slot is free")
 
             let runner = try #require(g.github.runnerNames.first)
-            g.github.push([g.github.job("JobStarted", 1, runner: runner), g.github.job("JobCompleted", 1, runner: runner)])
+            var completed = g.github.job("JobCompleted", 1, runner: runner)
+            completed["result"] = "failed"
+            g.github.push([g.github.job("JobStarted", 1, runner: runner), completed])
             // The VM still runs after its job: the grace, then it is stopped.
             try await waitFor { g.clock.sleeping == 3 }
             g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
             try await waitFor { g.jobBoots.count == 2 }
             #expect(g.github.acquired == [1, 2])
-            #expect(await g.state().recent.first?.ending == .stopped)
+            #expect(await g.state().recent.first?.ending == .runnerLost)
+            await g.shutDown()
+        }
+
+        /// What a slow-to-end VM reads as, by the result GitHub sent with `JobCompleted`.
+        @Test(arguments: [
+            ("succeeded", Ending.outcome(.exited(0))), ("canceled", .stopped), ("cancelled", .stopped),
+            ("failed", .runnerLost), ("abandoned", .runnerLost), ("nonsense\nfailed: injected", .runnerLost),
+        ])
+        func aVMStillUpAfterItsJobIsOverReadsByGitHubsResult(result: String, ending: Ending) async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAvailable", 7)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let runner = try #require(g.github.runnerNames.first)
+            var completed = g.github.job("JobCompleted", 7, runner: runner)
+            completed["result"] = result
+            g.github.push([g.github.job("JobStarted", 7, runner: runner), completed])
+            try await waitFor { g.clock.sleeping == 3 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.ending == ending)
+            #expect(!g.logged.lines.contains { $0.contains("injected") })
             await g.shutDown()
         }
 

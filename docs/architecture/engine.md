@@ -24,8 +24,13 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 **Over:** a copy of the base per job, or one writable disk per image.
 **Because:** a job sees a whole writable image but cannot change the base. Decided while building.
 
+### A job root gets what a container runtime gives
+**Chose:** before the job starts, the init writes `/etc/hosts` with `localhost`, links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr` into `/proc/self/fd`, and mounts a tmpfs on `/dev/shm`. `/tmp` is a fresh folder on the scratch disk's ext4, mode 1777. The job's own script goes in `/dev/shm`, readable by root only, so the config stays in VM memory.
+**Over:** a tmpfs `/tmp`, or leaving these to each image or setup script.
+**Because:** Docker gives every container these, so images and workflows count on them. A real job's tests failed on a missing `localhost` and `/dev/stderr`. A tmpfs `/tmp` takes half the VM's memory and filled up when tests copied large files. Done in the init, so every image gets them and no base is rebuilt. Decided while building.
+
 ### Some paths sit on the scratch disk's ext4
-**Chose:** each path in the base's `/etc/catflap/scratch-paths` gets a fresh folder on the scratch disk, bound over that path. Job VMs also mount cgroup2.
+**Chose:** each path in the base's `/etc/catflap/scratch-paths` gets a fresh folder on the scratch disk, bound over that path. So does `/tmp`. Job VMs also mount cgroup2.
 **Over:** everything on the overlay.
 **Because:** overlayfs cannot use an overlay as its upper layer. Docker's own overlays failed with "invalid argument" until `/var/lib/docker` sat on ext4. Measured on the Actions runner image: `docker build` and `docker run` pass as `runner`, and a container reaches the internet through the relay. Decided while building (issue 6).
 

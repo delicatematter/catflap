@@ -47,4 +47,4 @@ It runs the isolation check, builds the runner image's base disk, and registers 
 runs-on: catflap
 ```
 
-A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the settings say otherwise. It can use Docker. It reaches the internet, and nothing on your Mac or your local network.
+A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the settings say otherwise. It can use Docker. Like a container, it has `localhost`, `/dev/fd` and `/dev/shm`, and `/tmp` is on its disk. It reaches the internet, and nothing on your Mac or your local network.

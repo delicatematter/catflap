@@ -73,6 +73,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         var label: String?
         var started = false
         var done = false
+        var result = JobResult.unknown
     }
 
     private struct Signal: Hashable {
@@ -122,7 +123,10 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         return runners[id.raw]?.label
     }
 
-    public func done(_ id: Offer.ID) async throws { try await wait(Signal(runner: id.raw, done: true)) }
+    public func done(_ id: Offer.ID) async throws -> JobResult {
+        try await wait(Signal(runner: id.raw, done: true))
+        return runners[id.raw]?.result ?? .unknown
+    }
 
     public func ended(_ id: Offer.ID, _ ending: Ending) async {
         guard let runner = runners.removeValue(forKey: id.raw) else { return }
@@ -326,6 +330,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                     continue
                 }
                 runners[name]?.done = true
+                runners[name]?.result = JobResult(word: m.result)
                 fire(Signal(runner: name, done: true))
             }
         default:

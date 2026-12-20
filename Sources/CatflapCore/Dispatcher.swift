@@ -574,20 +574,33 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     ) async {
         let startBy = OSAllocatedUnfairLock(initialState: startBy)
         let ending: Ending
-        let over = Flag()
+        let began = Flag(), over = Over()
         do {
             let clock = clock
             let outcome = try await supervisor.run(
                 job, id: id, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
                 limit: limit(
-                    for: offer.id, vm: id, scheduler, retired: retired, over: over, startBy: startBy,
+                    for: offer.id, vm: id, scheduler, retired: retired, began: began, over: over, startBy: startBy,
                     jobLimit: jobLimit),
                 lifetime: startLimit + jobLimit,
                 prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
                 started: { Task { await self.markStarted(id) } },
                 output: { [output] in output(id, $0) })
-            // Stopped after the job was over is not a timeout.
-            ending = outcome == .timedOut && over.isSet ? .stopped : .outcome(outcome)
+            // Stopped after the job was over is not a timeout. The scheduler's
+            // result decides: a job that succeeded finished and only its VM was
+            // slow; one taken back or cancelled was stopped; a started job that
+            // failed or has no known result lost its runner.
+            if outcome == .timedOut, let result = over.result {
+                switch (began.isSet, result) {
+                case (true, .succeeded):
+                    log("the VM of \(Offer.cleanLabel(offer.label)) did not shut down by itself after its job succeeded, and was ended")
+                    ending = .outcome(.exited(0))
+                case (true, .failed), (true, .unknown): ending = .runnerLost
+                default: ending = .stopped
+                }
+            } else {
+                ending = .outcome(outcome)
+            }
         } catch is CancellationError {
             ending = .stopped
         } catch {
@@ -604,7 +617,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     /// `doneGrace` after the scheduler said the job is over. A retired
     /// scheduler hears nothing more, so its VMs run to their end.
     private nonisolated func limit(
-        for offer: Offer.ID, vm: UUID, _ scheduler: any Scheduler, retired: Flag, over: Flag,
+        for offer: Offer.ID, vm: UUID, _ scheduler: any Scheduler, retired: Flag, began: Flag, over: Over,
         startBy: OSAllocatedUnfairLock<C.Instant>, jobLimit: Duration
     ) -> @Sendable () async throws -> Void {
         let clock = clock
@@ -613,21 +626,23 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await clock.sleep(for: jobLimit) }
                 group.addTask {
+                    let result: JobResult
                     do {
-                        try await untrusted { try await scheduler.done(offer) }
+                        result = try await untrusted { try await scheduler.done(offer) }
                     } catch {
                         if Task.isCancelled { throw CancellationError() }
                         // A scheduler that cannot say leaves the other limits.
                         while true { try await clock.sleep(for: jobLimit) }
                     }
                     try await clock.sleep(for: Self.doneGrace)
-                    over.set()
+                    over.set(result)
                 }
                 group.addTask {
                     let startedInTime = try await withThrowingTaskGroup(of: Bool.self) { race in
                         race.addTask {
                             do {
                                 let label = try await untrusted { try await scheduler.started(offer) }
+                                began.set()
                                 if let label { await self.relabel(vm, label) }
                                 return true
                             } catch {
@@ -689,6 +704,13 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 }
 
 /// Set once, read from any task.
+/// The scheduler's result for a job whose grace has passed.
+final class Over: Sendable {
+    private let value = OSAllocatedUnfairLock<JobResult?>(initialState: nil)
+    func set(_ result: JobResult) { value.withLock { $0 = result } }
+    var result: JobResult? { value.withLock { $0 } }
+}
+
 final class Flag: Sendable {
     private let value = OSAllocatedUnfairLock(initialState: false)
     func set() { value.withLock { $0 = true } }
