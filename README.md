@@ -23,7 +23,7 @@ The details, and what is not covered: [docs/architecture/isolation.md](docs/arch
 ## Install
 
 - Needs macOS 26 or later on Apple silicon.
-- Download `Catflap.zip` from Releases, move `Catflap.app` to Applications, open it. No release exists yet; `scripts/build.sh` builds it.
+- Download `Catflap.zip` from Releases, move `Catflap.app` to Applications, open it.
 - macOS blocks the first open because the app is not notarized: System Settings, Privacy & Security, Open Anyway.
 - In Settings, fill in Org, Runner and a fine-grained token with "Self-hosted runners: Read and write" ([docs/github.md](docs/github.md)).
 - In a workflow: `runs-on: catflap`.
