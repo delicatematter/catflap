@@ -1,9 +1,33 @@
 import Foundation
 import XPC
 
-/// What the guest init does, given on the kernel command line.
+/// What the guest init does, given on the kernel command line. The `mac`
+/// modes boot no kernel: the VM host installs the restore image, starts the
+/// macOS base for the first time, or boots a clone of it.
 package enum GuestMode: String {
     case prep, run, check
+    case macInstall, macSetup, mac
+
+    /// The VM's disk is kept when it exits 0.
+    package var keepsDisk: Bool { [.prep, .macInstall, .macSetup].contains(self) }
+}
+
+/// A macOS build, like `26C62`: what names a restore image and its base.
+package func validateBuild(_ build: String) throws {
+    guard build.wholeMatch(of: /[A-Za-z0-9]{1,32}/) != nil else { throw CatflapError("bad macOS build") }
+}
+
+/// The macOS bases and restore images the VM host keeps.
+package struct MacState: Sendable, Equatable {
+    /// Sealed bases by build, with the bytes each takes on the Mac.
+    package var bases: [String: UInt64]
+    /// Builds whose whole restore image is kept.
+    package var images: [String]
+
+    package init(bases: [String: UInt64] = [:], images: [String] = []) {
+        self.bases = bases
+        self.images = images
+    }
 }
 
 /// The gate for image references, which a scheduler will supply. The guest
@@ -16,10 +40,12 @@ package func validateImage(_ image: String) throws {
 /// One VM the app asks the VM host for.
 package struct VMRequest: Sendable, Equatable {
     package var mode: GuestMode
+    /// In the `mac` modes, the macOS build.
     package var image: String
     /// The setup script's content: with the image, it names the base.
     package var setup: String?
-    /// The config disk's payload.
+    /// The config disk's payload. For `macSetup`, the guest user's password,
+    /// which goes to Apple's guest setup and onto no disk.
     package var config: Data
     package var cpus: Int
     package var memoryGiB: Int
@@ -47,8 +73,8 @@ package struct VMRequest: Sendable, Equatable {
     }
 }
 
-/// The VM host's XPC service, in the app bundle.
-package let vmHostService = "com.delicatematter.catflap.vmhost"
+/// The VM host's XPC service, in the app bundle, named after the app.
+package let vmHostService = (Bundle.main.bundleIdentifier ?? "com.delicatematter.catflap") + ".vmhost"
 
 package enum Booted: Sendable, Equatable {
     case running
@@ -108,6 +134,12 @@ package protocol VMHost: Sendable {
     func ping() async throws
     /// Gives up on a host that stopped answering. It stops its VMs and exits.
     func abandon()
+    func macState() async throws -> MacState
+    /// Stores the restore image of `build`: `size` bytes read from `from`
+    /// until it ends. Anything else leaves no image.
+    func macReceive(build: String, size: Int64, from: FileHandle) async throws
+    /// Removes every macOS base and restore image but these.
+    func macKeep(base: String?, image: String?) async throws
 }
 
 /// One fact the isolation check found. `CheckReport` judges it.

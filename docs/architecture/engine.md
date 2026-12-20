@@ -3,7 +3,7 @@
 Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM host process ([isolation.md](isolation.md)).
 
 ### Virtualization.framework directly, one way
-**Chose:** `VZEngine` builds the VM from Virtualization.framework. The device list is `BootSpec` and nothing else: disks (`vda`, `vdb`, `vdc`), one network card, a console (`hvc0`, output only), entropy. Not configured: shared folders, virtiofs, Rosetta, vsock, USB, audio, clipboard, graphics, keyboard, pointer, memory balloon. The Mac gives a VM its disks and reads nothing back but the console.
+**Chose:** `VZEngine` builds the VM from Virtualization.framework. The device list is `BootSpec` and nothing else: disks (`vda`, `vdb`, `vdc`), one network card, a console (`hvc0`, output only), entropy. Not configured: shared folders, virtiofs, Rosetta, vsock, USB, audio, clipboard, graphics, keyboard, pointer, memory balloon. The Mac gives a VM its disks and reads nothing back but the console. The macOS base's first start alone has a graphics device ([macos.md](macos.md)).
 **Over:** Apple's Containerization package, and any engine with a guest agent.
 **Because:** Containerization drives its guest through an agent over vsock, so `VZVirtualMachineInstance.toVZ` always adds a virtio socket device. [Invariant 1](../../INVARIANTS.md) allows no such device. An agent also means the Mac acts on the guest's replies. A one-way VM needs no agent: the guest init reads its orders from a disk, and its one reply is the exit line.
 **Revisit if:** a job needs something from the Mac at run time that a disk given at boot cannot carry.

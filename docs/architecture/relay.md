@@ -45,6 +45,11 @@ Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `1
 **Because:** each service is a way for a job to reach the relay itself, and DNS is a way to the Mac's resolver. Decided while building.
 **Revisit if:** a job needs something the guest cannot set itself.
 
+### The macOS base's first start gets DHCP and a way in
+**Chose:** only a relay started with `-bake` reads descriptor 4, a stream. It answers DHCP, always with `192.168.127.2`, the gateway and the two resolvers, and joins the stream to the guest's port 22 once that accepts ([macos.md](macos.md)). Its dial is inside the relay's own network, so it never reaches the deny check.
+**Over:** a DHCP server for every VM.
+**Because:** a fresh macOS install asks DHCP for its address and has no way to run a command before it. A job's relay never gets the flag. Without it, descriptor 4 may be the Go runtime's own, which the relay must not touch. Decided while building (issue 70).
+
 ### No ICMP
 **Chose:** the relay's network has IPv4 and ARP only, and TCP and UDP. A ping fails.
 **Over:** an ICMP forwarder.

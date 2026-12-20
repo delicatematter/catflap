@@ -1,0 +1,374 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import CatflapCore
+@testable import CatflapHost
+@testable import CatflapShared
+
+/// Plays Virtualization.framework for macOS guests. An install writes the VM's
+/// files and copies the image's bytes into the disk, so a test can see which
+/// image a base came from. A first start prints the exit line once `bakeDone`
+/// opens, as the bake script's last step does; a clone prints `cloneLine`.
+final class FakeMacEngine: MacEngine, @unchecked Sendable {
+    struct Boot {
+        var spec: MacBootSpec
+        /// The config disk's bytes, read through the VM's own handle once it runs.
+        var config: FileHandle?
+        var hadIdentifier: Bool
+        /// The disk, the auxiliary storage and the config disk lost their names while the VM ran.
+        var unlinked = false
+    }
+
+    var failInstall = false
+    var cloneLine = "catflap-exit 0\n"
+    /// The bake script's last step: the guest prints its exit line and stops.
+    let bakeDone = Latch()
+    private let lock = NSLock()
+    private var _boots: [Boot] = []
+    private var _installs: [Data] = []
+    var boots: [Boot] { lock.withLock { _boots } }
+    /// Each install's restore image bytes.
+    var installs: [Data] { lock.withLock { _installs } }
+
+    func install(_ image: URL, into files: MacFiles, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let bytes = try Data(contentsOf: image)
+        lock.withLock { _installs.append(bytes) }
+        for url in [files.hardwareModel, files.machineIdentifier, files.auxiliary] { try Data("x".utf8).write(to: url) }
+        try bytes.write(to: files.disk)
+        progress(0.5)
+        progress(1)
+        if failInstall { throw CatflapError("install failed") }
+    }
+
+    func boot(_ spec: MacBootSpec) async throws -> any Machine {
+        _ = try FileHandle(forUpdating: spec.files.disk)
+        let config = try spec.config.map { try FileHandle(forReadingFrom: $0.url) }
+        let machine = FakeMachine()
+        let had = FileManager.default.fileExists(atPath: spec.files.machineIdentifier.path)
+        let i = lock.withLock {
+            _boots.append(Boot(spec: spec, config: config, hadIdentifier: had))
+            return _boots.count - 1
+        }
+        let console = spec.console
+        if spec.setup != nil {
+            let done = bakeDone
+            Task {
+                await done.wait()
+                console.write(Data("catflap-exit 0\n".utf8))
+                machine.stopped.open()
+            }
+        } else {
+            let line = cloneLine, files = spec.files, config = spec.config?.url
+            Task {
+                for _ in 0..<100 {
+                    let gone = ![files.disk, files.auxiliary, config].compactMap { $0 }.contains {
+                        FileManager.default.fileExists(atPath: $0.path)
+                    }
+                    if gone {
+                        lock.withLock { _boots[i].unlinked = true }
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                console.write(Data(line.utf8))
+                machine.stopped.open()
+            }
+        }
+        return machine
+    }
+
+    /// What clone `i`'s config disk held.
+    func config(_ i: Int) -> String {
+        guard let h = boots[i].config else { return "" }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = pread(h.fileDescriptor, &buf, buf.count, 0)
+        return String(decoding: buf.prefix(max(n, 0)), as: UTF8.self)
+    }
+}
+
+/// Serves one restore image per build; `failAfter` cuts a download short.
+final class FakeSource: ImageSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _newest = "26C62"
+    var failAfter: Int?
+    var catalogFails = false
+    private var _downloads = 0
+    var newestBuild: String {
+        get { lock.withLock { _newest } }
+        set { lock.withLock { _newest = newValue } }
+    }
+    var downloads: Int { lock.withLock { _downloads } }
+
+    static func bytes(_ build: String) -> Data { Data(String(repeating: "image \(build) ", count: 5000).utf8) }
+
+    func newest() async throws -> RestoreImage {
+        if catalogFails { throw CatflapError("no catalog") }
+        return RestoreImage(build: newestBuild, version: "27.3", url: URL(string: "https://example.invalid/\(newestBuild).ipsw")!)
+    }
+
+    func length(_ image: RestoreImage) async throws -> Int64 { Int64(Self.bytes(image.build).count) }
+
+    func download(_ image: RestoreImage, to: FileHandle, got: @escaping @Sendable (Int64) -> Void) async throws {
+        lock.withLock { _downloads += 1 }
+        let bytes = Self.bytes(image.build)
+        if let failAfter {
+            try to.write(contentsOf: bytes.prefix(failAfter))
+            throw CatflapError("download failed")
+        }
+        for start in stride(from: 0, to: bytes.count, by: 10000) {
+            try to.write(contentsOf: bytes[start..<min(start + 10000, bytes.count)])
+            got(Int64(min(start + 10000, bytes.count)))
+        }
+    }
+}
+
+/// Records what it was asked to run; the guest finishes its bake once it returns 0.
+final class FakeBaker: Baker, @unchecked Sendable {
+    let engine: FakeMacEngine
+    var code: Int32 = 0
+    /// Bakes until the relay closes the stream, as ssh does when the VM stops.
+    var hangs = false
+    /// The guest prints its exit line and stops before ssh reports a failure.
+    var guestExits = false
+    private let lock = NSLock()
+    private var _asked: [(user: String, password: String, script: String)] = []
+    var asked: [(user: String, password: String, script: String)] { lock.withLock { _asked } }
+
+    init(engine: FakeMacEngine) { self.engine = engine }
+
+    func bake(
+        over stream: FileHandle, user: String, password: String, script: String, line: @escaping @Sendable (String) -> Void
+    ) async throws -> Int32 {
+        lock.withLock { _asked.append((user, password, script)) }
+        line("catflap: baking")
+        if hangs {
+            await Task.detached { _ = try? stream.readToEnd() }.value
+            return 255
+        }
+        if code == 0 || guestExits { engine.bakeDone.open() }
+        // As ssh does: its status arrives once the guest is gone.
+        if guestExits { await Task.detached { _ = try? stream.readToEnd() }.value }
+        return code
+    }
+}
+
+/// A macOS base over the fake engine, behind the VM host's XPC as the app has it.
+struct Mac {
+    let fixture: Fixture
+    let engine = FakeMacEngine()
+    let source = FakeSource()
+    let baker: FakeBaker
+    let base: MacBase
+    let supervisor: Supervisor
+    let steps = Steps()
+    let store: URL
+    let lines = Collected()
+
+    final class Steps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [MacBase.Progress?] = []
+        var all: [MacBase.Progress?] { lock.withLock { list } }
+        /// The words in the order shown, each run of one word once; none ends a build.
+        var words: [String] {
+            all.map { $0?.step.rawValue ?? "none" }.reduce(into: []) { if $0.last != $1 { $0.append($1) } }
+        }
+        func add(_ p: MacBase.Progress?) { lock.withLock { list.append(p) } }
+    }
+
+    init() throws {
+        fixture = try Fixture()
+        store = fixture.root.appending(path: "macos")
+        baker = FakeBaker(engine: engine)
+        supervisor = fixture.supervisor(FakeEngine(), mac: engine)
+        let lines = lines, supervisor = supervisor
+        base = MacBase(
+            MacBase.Parts(
+                supervisor: supervisor, source: source, baker: baker, script: "the bake script",
+                sleep: { try await Task.sleep(for: $0) })
+        ) { lines.append(Data("\($0)\n".utf8)) }
+        let steps = steps, base = base
+        base.onProgress { steps.add(base.progress) }
+    }
+
+    func state() async throws -> MacState { try await supervisor.host.macState() }
+
+    /// The store's own names: a half-built base or image shows here.
+    var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: store.path)) ?? []).sorted() }
+
+    func remove() { fixture.remove() }
+}
+
+func eventually(_ condition: @Sendable () async throws -> Bool) async throws {
+    for _ in 0..<100 {
+        if try await condition() { return }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    Issue.record("condition not met in 5s")
+}
+
+extension VMSuites {
+    @Suite struct MacBaseTests {
+        @Test func aRefreshDownloadsInstallsSetsUpBakesChecksAndSealsTheNewestImage() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+
+            #expect(await m.base.refresh())
+
+            #expect(try await m.state() == MacState(bases: ["26C62": try #require(try await m.state().bases["26C62"])]))
+            #expect(m.files == ["base-26C62"])
+            #expect(m.engine.installs == [FakeSource.bytes("26C62")])
+            let boots = m.engine.boots
+            try #require(boots.count == 2)
+            // The first start makes the guest user with this build's password; the clone gets none.
+            let setup = try #require(boots[0].spec.setup)
+            #expect(setup.user == "runner" && setup.password.count == 24)
+            #expect(m.baker.asked.map(\.password) == [setup.password])
+            #expect(m.baker.asked.map(\.script) == ["the bake script"])
+            #expect(boots[1].spec.setup == nil)
+            #expect(m.engine.config(1).contains("catflap-config"))
+            #expect(m.engine.config(1).contains("Runner.Listener"))
+            #expect(m.steps.words == ["Downloading", "Installing", "Setting up", "Baking", "none"])
+            #expect(m.steps.all.contains(MacBase.Progress(step: .installing, percent: 50)))
+            #expect(m.steps.all.contains(MacBase.Progress(step: .downloading, percent: 100)))
+            #expect(m.base.progress == nil)
+            #expect(try await m.supervisor.leftovers().isEmpty)
+        }
+
+        @Test func aSealedBaseIsReadOnlyAndACloneHasAFreshIdentifierAndNoNamedFiles() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+
+            #expect(await m.base.refresh())
+
+            let base = MacFiles(folder: m.store.appending(path: "base-26C62"))
+            for url in [base.disk, base.auxiliary, base.hardwareModel, base.machineIdentifier, base.folder] {
+                #expect(!FileManager.default.isWritableFile(atPath: url.path))
+            }
+            let boots = m.engine.boots
+            let clone = try #require(boots.last)
+            #expect(clone.spec.files.folder != base.folder)
+            #expect(clone.unlinked)
+            // No identifier file: the engine makes a fresh one, so two clones can run at once.
+            #expect(boots.first?.hadIdentifier == true && !clone.hadIdentifier)
+            #expect(m.fixture.ourFiles().isEmpty)
+        }
+
+        @Test func aRefreshOfTheSameImageBuildsNothing() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+
+            #expect(await m.base.refresh())
+
+            #expect(m.source.downloads == 1)
+            #expect(m.engine.boots.count == 2)
+            #expect(m.files == ["base-26C62"])
+        }
+
+        @Test func aNewerImageIsBuiltIntoANewBaseAndTheOldOneGoesAfter() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+            m.source.newestBuild = "26D10"
+            m.engine.cloneLine = ""
+
+            // Its check fails: the old base is still the one.
+            #expect(await !m.base.refresh())
+            #expect(Set(try await m.state().bases.keys) == ["26C62"])
+
+            m.engine.cloneLine = "catflap-exit 0\n"
+            #expect(await m.base.refresh())
+            #expect(Set(try await m.state().bases.keys) == ["26D10"])
+            #expect(m.files == ["base-26D10"])
+            #expect(m.engine.installs.last == FakeSource.bytes("26D10"))
+            // The whole image was kept after the failure, so it was not downloaded again.
+            #expect(m.source.downloads == 2)
+        }
+
+        enum Failure: String, CaseIterable { case catalog, download, install, bake, sshAfterExit, check }
+
+        @Test(arguments: Failure.allCases)
+        func aFailureAtAnyStepLeavesTheOldBaseAndNothingHalfBuilt(_ failure: Failure) async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+            m.source.newestBuild = "26D10"
+            switch failure {
+            case .catalog: m.source.catalogFails = true
+            case .download: m.source.failAfter = 1000
+            case .install: m.engine.failInstall = true
+            case .bake: m.baker.code = 1
+            case .sshAfterExit: (m.baker.code, m.baker.guestExits) = (255, true)
+            case .check: m.engine.cloneLine = "catflap-exit 1\n"
+            }
+
+            #expect(await !m.base.refresh())
+
+            let state = try await m.state()
+            #expect(Set(state.bases.keys) == ["26C62"])
+            // A whole image stays for the next try; a partial one does not.
+            let imageKept = [.install, .bake, .sshAfterExit, .check].contains(failure)
+            #expect(state.images == (imageKept ? ["26D10"] : []))
+            #expect(m.files == (imageKept ? ["26D10.ipsw"] : []) + ["base-26C62"])
+            #expect(m.fixture.ourFiles().isEmpty)
+            #expect(m.base.progress == nil)
+        }
+
+        @Test func turningItOffDeletesTheBaseAndTheImage() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            await m.base.turn(true)
+            try await eventually { m.files == ["base-26C62"] }
+
+            await m.base.turn(false)
+
+            #expect(try await m.state() == MacState())
+            #expect(m.files.isEmpty)
+        }
+
+        @Test func turningItOffDuringABuildStopsItAndLeavesNothing() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.baker.hangs = true
+            await m.base.turn(true)
+            try await eventually { !m.baker.asked.isEmpty }
+            #expect(m.base.progress?.step == .baking)
+
+            await m.base.turn(false)
+
+            #expect(try await m.state() == MacState())
+            #expect(m.files.isEmpty)
+            #expect(m.fixture.ourFiles().isEmpty)
+        }
+
+        @Test func theCatalogsNewestImageThisMacCanRunIsChosen() throws {
+            func entry(_ build: String, _ version: String) -> String {
+                """
+                <key>\(build)</key><dict><key>Restore</key><dict>
+                <key>BuildVersion</key><string>\(build)</string>
+                <key>ProductVersion</key><string>\(version)</string>
+                <key>FirmwareURL</key><string>https://updates.example/\(build).ipsw</string>
+                </dict></dict>
+                """
+            }
+            func catalog(_ entries: String) -> Data {
+                Data(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+                    <key>MobileDeviceSoftwareVersionsByVersion</key><dict><key>1</key><dict>
+                    <key>MobileDeviceSoftwareVersions</key><dict>
+                    <key>VirtualMac2,1</key><dict>\(entries)</dict>
+                    <key>Mac16,1</key><dict>\(entry("26Z99", "27.9"))</dict>
+                    </dict></dict></dict></dict></plist>
+                    """.utf8)
+            }
+            let all = catalog(entry("26C62", "27.3") + entry("26A5", "27.0") + entry("27A1", "28.0") + entry("26C100", "27.10"))
+
+            #expect(try newestRestoreImage(all, hostMajor: 27).build == "26C100")
+            #expect(try newestRestoreImage(all, hostMajor: 28).build == "27A1")
+            #expect(throws: CatflapError.self) { try newestRestoreImage(all, hostMajor: 26) }
+            #expect(throws: CatflapError.self) { try newestRestoreImage(Data("no".utf8), hostMajor: 27) }
+        }
+    }
+}

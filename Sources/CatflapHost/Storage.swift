@@ -46,7 +46,8 @@ struct RunFolder {
 }
 
 /// The config disk: a `catflap-config` line, a line with the byte count, then
-/// the bytes, padded to whole sectors. The guest init waits for the first line.
+/// the bytes, padded to 4 KiB, since a macOS guest sees a disk of less as
+/// empty. The guest init waits for the first line.
 final class ConfigDisk: Sendable {
     let url: URL
     let bytes: Data
@@ -57,7 +58,7 @@ final class ConfigDisk: Sendable {
         self.fd = fd
         var bytes = Data("catflap-config\n\(payload.count)\n".utf8)
         bytes.append(payload)
-        bytes.append(Data(count: (512 - bytes.count % 512) % 512))
+        bytes.append(Data(count: (4096 - bytes.count % 4096) % 4096))
         self.bytes = bytes
     }
 

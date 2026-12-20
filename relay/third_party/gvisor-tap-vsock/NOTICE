@@ -14,6 +14,8 @@ forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
 
 network/ replaces upstream pkg/virtualnetwork with only the gateway and the
 TCP and UDP forwarders: no ICMP, no DNS or DHCP server, no NAT, no port
-forwards, no HTTP API.
+forwards, no HTTP API. Its Serve takes hooks run on the stack before the VM
+is accepted; the macOS base build's DHCP (relay/bake, not from upstream) is
+one.
 
 Upstream packages used unchanged (tap, types) come from the Go module.

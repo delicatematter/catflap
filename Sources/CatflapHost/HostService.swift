@@ -103,6 +103,21 @@ public enum HostService {
             }
         case "probe":
             for p in await core.probe() { xpc_dictionary_set_string(reply, p.target, p.result) }
+        case "macState":
+            let state = await core.macState()
+            let bases = xpc_dictionary_create(nil, nil, 0)
+            for (build, bytes) in state.bases { xpc_dictionary_set_uint64(bases, build, bytes) }
+            xpc_dictionary_set_value(reply, "bases", bases)
+            xpc_dictionary_set_string(reply, "images", state.images.joined(separator: "\n"))
+        case "macReceive":
+            let fd = xpc_dictionary_dup_fd(m, "image")
+            guard fd >= 0 else { throw CatflapError("bad image") }
+            let from = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try await core.macReceive(build: XPCObject.string(m, "build"), size: xpc_dictionary_get_int64(m, "size"), from: from)
+        case "macKeep":
+            await core.macKeep(
+                base: xpc_dictionary_get_string(m, "base").map { String(cString: $0) },
+                image: xpc_dictionary_get_string(m, "image").map { String(cString: $0) })
         default:
             throw CatflapError("unknown command")
         }

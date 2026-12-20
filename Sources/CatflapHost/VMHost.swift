@@ -18,6 +18,8 @@ actor VMHostCore: VMHost {
     /// Holds a `catflap-` folder per running VM, and nothing else of ours.
     let stateDirectory: URL
     let bases: BaseStore
+    let mac: MacStore
+    let macEngine: any MacEngine
     /// The host's try at the network. Tests give their own, since a test may
     /// not touch it.
     let ownProbes: @Sendable () -> [Probe]
@@ -25,27 +27,30 @@ actor VMHostCore: VMHost {
     /// or Virtualization.framework's queue is stuck.
     nonisolated let deadlines: Deadlines
     /// Outside the actor too, so a usage ask is not held by a long prep or prune.
-    private nonisolated let machines = OSAllocatedUnfairLock(initialState: [UUID: any Machine]())
+    nonisolated let machines = OSAllocatedUnfairLock(initialState: [UUID: any Machine]())
     /// What the dead-man does with a VM past its deadline: the service exits
     /// at once, which ends every VM it holds.
     let leave: @Sendable () -> Void
 
-    private struct Session {
+    struct Session {
         var task: Task<Booted, Error>?
         var machine: (any Machine)?
         var folder: RunFolder?
         var lock: StoreLock?
         /// A prep VM's disk, and where it goes if the prep succeeds.
         var store: (disk: URL, base: URL)?
+        /// Keeps or removes a macOS base being built, once its VM has stopped.
+        var ending: (@Sendable (_ keep: Bool) throws -> Void)?
     }
 
-    private var sessions: [UUID: Session] = [:]
+    var sessions: [UUID: Session] = [:]
     /// Ids finished before their boot arrived: the order of two messages is
     /// lost once each runs in its own task.
     private var finished: Set<UUID> = []
 
     init(
         engine: any Engine, kernel: URL, initrd: URL, stateDirectory: URL, bases: BaseStore,
+        mac: MacStore? = nil, macEngine: any MacEngine = VZMacEngine(),
         ownProbes: @escaping @Sendable () -> [Probe] = {
             [Probe(kind: .host, target: "network", result: tryConnect("1.1.1.1", 443))]
         },
@@ -59,6 +64,8 @@ actor VMHostCore: VMHost {
         self.initrd = initrd
         self.stateDirectory = stateDirectory
         self.bases = bases
+        self.mac = mac ?? MacStore(directory: bases.directory.deletingLastPathComponent().appending(path: "macos"))
+        self.macEngine = macEngine
         self.ownProbes = ownProbes
     }
 
@@ -96,6 +103,9 @@ actor VMHostCore: VMHost {
     }
 
     private func start(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
+        if [.macInstall, .macSetup, .mac].contains(request.mode) {
+            return try await startMac(id, request, network: network, console: console)
+        }
         try validateImage(request.image)
         let lock = try await bases.lock()
         sessions[id]?.lock = lock
@@ -182,6 +192,7 @@ actor VMHostCore: VMHost {
             s.lock?.release()
             s.folder?.remove()
         }
+        try s.ending?(keepBase)
         if keepBase, let store = s.store {
             // A rename leaves a running VM on the inode it opened.
             guard rename(store.disk.path, store.base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
@@ -220,6 +231,7 @@ actor VMHostCore: VMHost {
     nonisolated func sweep() {
         for url in unheldFolders() { try? FileManager.default.removeItem(at: url) }
         bases.prune()
+        mac.sweep()
     }
 
     private nonisolated func unheldFolders() -> [URL] {

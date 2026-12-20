@@ -74,6 +74,9 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Section("macOS") {
+                    Toggle("macOS guests", isOn: $form.macOS).toggleStyle(.checkbox)
+                }
                 Section {
                     if shownIsolation.rows.isEmpty {
                         Text("Checking")

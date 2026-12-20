@@ -241,14 +241,17 @@ public struct Supervisor: Sendable {
 
     /// Runs one VM to its end. Nil if a prep found its base fresh. A prep VM's
     /// disk becomes the base only if it exits 0. Once the host is lost, every
-    /// run fails with `hostLost`, a cancelled one too.
-    private func runVM(
+    /// run fails with `hostLost`, a cancelled one too. With `bake`, the relay
+    /// joins a stream to the guest's SSH port, and `bake` gets this end once
+    /// the VM runs.
+    func runVM(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void = {},
-        output: @escaping @Sendable (Data) -> Void
+        bake: (@Sendable (FileHandle) -> Void)? = nil, output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         do {
-            return try await runVMOnHost(id, request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+            return try await runVMOnHost(
+                id, request, bootLimit: bootLimit, limit: limit, started: started, bake: bake, output: output)
         } catch {
             if loss.isLost { throw CatflapError.hostLost }
             throw error
@@ -258,10 +261,10 @@ public struct Supervisor: Sendable {
     private func runVMOnHost(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void,
-        output: @escaping @Sendable (Data) -> Void
+        bake: (@Sendable (FileHandle) -> Void)?, output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         try Task.checkCancellation()
-        let relay = try Relay(executable: relay)
+        let relay = try Relay(executable: relay, bake: bake != nil)
         liveRelays.withLock { _ = $0.insert(relay.pid) }
         defer {
             relay.stop()
@@ -281,6 +284,7 @@ public struct Supervisor: Sendable {
         if booted == .fresh { return nil }
         let startedAfter = clock.now - asked
         started()
+        if let bake, let end = relay.bakeEnd { bake(end) }
 
         // Cancelling the run (a signal, a closed output) stops the VM like a timeout.
         let end = await withTaskGroup(of: Result<End, Error>.self) { group in
@@ -304,7 +308,7 @@ public struct Supervisor: Sendable {
         switch end {
         case .success(.stopped):
             let code = console.stop()
-            let keep = request.mode == .prep && code == 0
+            let keep = request.mode.keepsDisk && code == 0
             try await ask(.ignore, bound: keep ? Self.keepBaseBound : Self.answerBound) {
                 try await host.finish(id, keepBase: keep)
             }
@@ -327,7 +331,7 @@ public struct Supervisor: Sendable {
     /// every `pingEvery` meanwhile. An unanswered ping loses the host, which
     /// ends the open asks, so a host lost during `body` shows within the
     /// grace, as it does while a VM runs.
-    private func pinging<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+    func pinging<T: Sendable>(_ body: () async throws -> T) async throws -> T {
         let host = host, grace = grace
         let pinger = Task.detached {
             while !Task.isCancelled {
@@ -343,13 +347,13 @@ public struct Supervisor: Sendable {
     /// What an ask does when its caller is cancelled: carry on, so a stop
     /// still gets through; give up at once; or pass the cancel to the host
     /// and wait for its answer.
-    private enum OnCancel { case ignore, giveUp, forward }
+    enum OnCancel { case ignore, giveUp, forward }
 
     /// Asks the VM host. The host gets `grace` to answer: from the start, or
     /// with `.forward` from the moment the ask is cancelled or `cut` returns.
     /// A host that does not answer in time is lost. The ask runs in a task of
     /// its own, so a cancelled caller does not cancel a stop.
-    private func ask<T: Sendable>(
+    func ask<T: Sendable>(
         _ onCancel: OnCancel, cut: (@Sendable () async throws -> Void)? = nil, bound: Duration = answerBound,
         _ body: @escaping @Sendable () async throws -> T
     ) async throws -> T {

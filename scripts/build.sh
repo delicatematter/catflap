@@ -7,13 +7,16 @@ cd "$(dirname "$0")/.."
 
 # The release script passes the version; a plain build is 0.0.0.
 version=${CATFLAP_VERSION:-0.0.0}
+# A development build beside an installed Catflap takes its own identifier,
+# and with it its own sandbox containers.
+id=${CATFLAP_ID:-com.delicatematter.catflap}
 
 alpine=3.25.1
 alpine_sha256=ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
 kernel_src="$HOME/Library/Application Support/com.apple.container/kernels/default.kernel-arm64"
 
 app=build/Catflap.app
-host=$app/Contents/XPCServices/com.delicatematter.catflap.vmhost.xpc
+host=$app/Contents/XPCServices/$id.vmhost.xpc
 cache=build/cache
 rm -rf "$app" build/initrd-root
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$host/Contents/MacOS" "$host/Contents/Resources" "$cache"
@@ -28,6 +31,7 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 [ -f "$kernel_src" ] || { echo "no kernel: run 'container system kernel set --recommended'" >&2; exit 1; }
 cp "$kernel_src" "$host/Contents/Resources/kernel"
 rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
+cp guest/macos-bake.sh "$app/Contents/Resources/macos-bake.sh"
 
 iconset=build/AppIcon.iconset
 rm -rf "$iconset" && mkdir "$iconset"
@@ -55,7 +59,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.delicatematter.catflap</string>
+<key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundleName</key><string>Catflap</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
@@ -71,7 +75,7 @@ cat >"$host/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.delicatematter.catflap.vmhost</string>
+<key>CFBundleIdentifier</key><string>$id.vmhost</string>
 <key>CFBundleName</key><string>catflap-vmhost</string>
 <key>CFBundleExecutable</key><string>catflap-vmhost</string>
 <key>CFBundlePackageType</key><string>XPC!</string>

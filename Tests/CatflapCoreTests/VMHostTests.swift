@@ -140,6 +140,10 @@ final class StuckHost: VMHost, @unchecked Sendable {
         lock.withLock { _abandoned += 1 }
         dropped.open()
     }
+
+    func macState() async throws -> MacState { MacState() }
+    func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
+    func macKeep(base: String?, image: String?) async throws {}
 }
 
 /// `inner`, except that a finish keeping a base waits for `release`, deaf
@@ -170,6 +174,11 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     func usage() async throws -> [UUID: VMUsage] { try await inner.usage() }
     func ping() async throws { try await inner.ping() }
     func abandon() { inner.abandon() }
+    func macState() async throws -> MacState { try await inner.macState() }
+    func macReceive(build: String, size: Int64, from: FileHandle) async throws {
+        try await inner.macReceive(build: build, size: size, from: from)
+    }
+    func macKeep(base: String?, image: String?) async throws { try await inner.macKeep(base: base, image: image) }
 }
 
 /// A dispatcher on `host`. The grace runs on a clock of its own, so moving

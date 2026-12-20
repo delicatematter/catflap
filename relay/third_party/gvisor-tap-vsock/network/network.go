@@ -29,7 +29,8 @@ const (
 
 // Serve runs the network for one VM over conn, a connected datagram socket
 // carrying one Ethernet frame per message, until conn fails or ctx ends.
-func Serve(ctx context.Context, conn net.Conn) error {
+// Each of with gets the stack once it is ready.
+func Serve(ctx context.Context, conn net.Conn, with ...func(*stack.Stack)) error {
 	link, err := tap.NewLinkEndpoint(false, mtu, gatewayMAC, gatewayIP, nil)
 	if err != nil {
 		return err
@@ -70,5 +71,8 @@ func Serve(ctx context.Context, conn net.Conn) error {
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, forwarder.TCP(s).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, forwarder.UDP(s).HandlePacket)
 
+	for _, f := range with {
+		f(s)
+	}
 	return sw.Accept(ctx, conn, types.VfkitProtocol)
 }

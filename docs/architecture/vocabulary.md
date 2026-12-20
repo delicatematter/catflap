@@ -26,6 +26,13 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Run folder | `RunFolder`, `catflap-<uuid>` | A folder in the VM host's temporary folder that holds one VM's disk files. Locked while its run is alive. |
 | Disk | `Disk`, `BootSpec.disks` | A file the VM sees as a virtio block device, writable or read-only at the device. |
 | Base disk | `BaseStore` | One image's files after its setup script, and the guest's tools, written by a prep VM. Read-only to job VMs. At most 8 are kept, none older than 24 hours. |
+| macOS base | `MacBase`, `MacStore`, `macos/` | The one sealed macOS disk every macOS job is cloned from, built from the newest restore image ([macos.md](macos.md)). Off out of the box. |
+| Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. Kept only until its base is sealed. |
+| First start | `GuestMode.macSetup` | The macOS base's one boot with a graphics device, in which Apple's guest setup makes the guest user and the bake runs. |
+| Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
+| Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. |
+| `catflap-job` | `/usr/local/libexec/catflap-job` | The macOS base's LaunchDaemon: runs the config disk's script as the guest user, prints the exit line and shuts down. |
+| Clone | `MacStore.clone` | A copy-on-write copy of the macOS base, with a fresh machine identifier, that one VM boots. |
 | Base store | `BaseStore`, `bases/` | The folder of base disks in the VM host's Application Support, with one lock for building them. |
 | Scratch disk | `scratch.img` | A sparse file a job VM formats and lays over the base. Unlinked once the VM has it open. |
 | Config disk | `ConfigDisk`, `config.img` | The command and environment as raw bytes, read-only to the VM. Written only after it is unlinked. |

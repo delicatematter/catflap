@@ -92,6 +92,7 @@ public struct MenuModel: Sendable, Equatable {
     /// A row that is not yet a running VM shows this word in place of its values.
     public enum RowWord: String, Sendable {
         case queued = "Queued", starting = "Starting", building = "Building"
+        case downloading = "Downloading", installing = "Installing", settingUp = "Setting up", baking = "Baking"
     }
 
     public struct VMRow: Sendable, Equatable, Identifiable {
@@ -112,6 +113,8 @@ public struct MenuModel: Sendable, Equatable {
 
     /// The base disk's row.
     public static let baseDiskID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    /// The macOS base's row, while it is built. Its time is the step's percent, if it has one.
+    public static let macBaseID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
 
     public struct Totals: Sendable, Equatable {
         public var cpu: Amount
@@ -167,7 +170,8 @@ public struct MenuModel: Sendable, Equatable {
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
         configured: Bool = true, unstarted: [String] = [], startsAtLogin: Bool, loginWord: String? = nil, notifies: Bool = true,
-        used: [UUID: Used] = [:], hostCores: Int = ProcessInfo.processInfo.activeProcessorCount, now: Date
+        used: [UUID: Used] = [:], hostCores: Int = ProcessInfo.processInfo.activeProcessorCount,
+        macBase: MacBase.Progress? = nil, now: Date
     ) {
         let blocked = !running && check == .failed
         let checking = !running && !blocked
@@ -193,6 +197,12 @@ public struct MenuModel: Sendable, Equatable {
                     id: Self.baseDiskID, label: "Base disk", word: .building, time: "", cpu: Amount(text: "", fraction: nil),
                     memory: Amount(text: "", fraction: nil), stoppable: false)
             ] : []
+        let mac = macBase.map { p in
+            VMRow(
+                id: Self.macBaseID, label: "macOS base", word: RowWord(rawValue: p.step.rawValue),
+                time: p.percent.map { "\($0)%" } ?? "", cpu: Amount(text: "", fraction: nil),
+                memory: Amount(text: "", fraction: nil), stoppable: false)
+        }
         let queued = state.queued.map {
             VMRow(
                 id: $0.id, label: $0.label, ref: $0.job.shortRef, word: .queued, time: "", cpu: Amount(text: "", fraction: nil),
@@ -205,7 +215,7 @@ public struct MenuModel: Sendable, Equatable {
             if let c = u.cores { coresUsed[vm.id] = min(max(c, 0), Double(vm.cpus)) }
             gibUsed[vm.id] = min(Double(u.memoryBytes) / Double(1 << 30), Double(vm.memoryGiB))
         }
-        vms = base + state.vms.map { vm in
+        vms = base + (mac.map { [$0] } ?? []) + state.vms.map { vm in
             let cores = coresUsed[vm.id], gib = gibUsed[vm.id]
             var cpu = Amount(text: Self.cores(vm.cpus), fraction: nil)
             var memory = Amount(text: "\(vm.memoryGiB) GB", fraction: nil)

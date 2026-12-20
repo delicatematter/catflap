@@ -38,6 +38,7 @@ public enum LoginState: Sendable {
         public var now: @Sendable () -> Date
         /// The Mac's core count, read when the app starts.
         public var hostCores: Int
+        public var macBase: MacBase.Parts?
 
         public init(
             supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
@@ -48,8 +49,9 @@ public enum LoginState: Sendable {
             token: any TokenStore, login: any LoginSwitch, notifier: any JobNotifier,
             relaunch: @escaping @MainActor (Bool) -> Void, relaunchedAt: Date? = nil,
             now: @escaping @Sendable () -> Date = { Date() },
-            hostCores: Int = ProcessInfo.processInfo.activeProcessorCount
+            hostCores: Int = ProcessInfo.processInfo.activeProcessorCount, macBase: MacBase.Parts? = nil
         ) {
+            self.macBase = macBase
             self.hostCores = hostCores
             self.relaunch = relaunch
             self.relaunchedAt = relaunchedAt
@@ -78,6 +80,9 @@ public enum LoginState: Sendable {
 
     private let parts: Parts
     private let announcer: JobAnnouncer
+    /// Built and kept only while `settings.macOS` is on.
+    public let macBase: MacBase?
+    private var macTurn: Task<Void, Never>?
     private var dispatcher: Dispatcher<C>?
     private var running: Task<Void, Never>?
     private var watching: Task<Void, Never>?
@@ -134,6 +139,7 @@ public enum LoginState: Sendable {
             settingsProblem = Offer.cleanLabel("\(error)")
         }
         announcer = JobAnnouncer(notifier: parts.notifier, enabled: settings.notifications) { logs.note($0) }
+        macBase = parts.macBase.map { MacBase($0) { logs.note($0) } }
         // So the menu shows a denial before the first job.
         Task { [announcer] in await announcer.refresh() }
     }
@@ -144,7 +150,8 @@ public enum LoginState: Sendable {
             state: state, running: dispatcher != nil, check: check, checkLines: checkLines, settings: settings,
             configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off,
             loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
-            notifies: settings.notifications && !announcer.denied, used: usage.used, hostCores: parts.hostCores, now: now)
+            notifies: settings.notifications && !announcer.denied, used: usage.used, hostCores: parts.hostCores,
+            macBase: macBase?.progress, now: now)
     }
 
     /// While the menu is open, asks the VM host for the VMs' usage. A closed
@@ -174,7 +181,10 @@ public enum LoginState: Sendable {
     }
 
     /// The check, then the schedulers if it passed.
-    public func start() { recheck() }
+    public func start() {
+        macBase?.onProgress { [weak self] in Task { @MainActor in self?.changed() } }
+        recheck()
+    }
 
     /// Runs the check again, unless it runs now. A pass starts the schedulers
     /// if they are not running; a failure stops them and every VM.
@@ -337,6 +347,8 @@ public enum LoginState: Sendable {
             readToken()
         }
         let restart = new.schedulers != settings.schedulers || !typed.isEmpty
+        // Off at once; on only once the check has passed, as at start.
+        if new.macOS != settings.macOS, !new.macOS || dispatcher != nil { turnMacBase(new.macOS) }
         settings = new
         settingsProblem = nil
         changed()
@@ -358,7 +370,9 @@ public enum LoginState: Sendable {
         willQuit()
         let done = OneShot<Void>(), stopped = Flag()
         let announcer = announcer, logs = logs
+        let macBase = macBase
         Task {
+            await macBase?.stop()
             await stopDispatcher()
             await announcer.drain()
             stopped.set()
@@ -411,6 +425,18 @@ public enum LoginState: Sendable {
 
     private func log(_ line: String) { logs.note(line) }
 
+    /// In the order asked: a save that turns it off and on again ends on.
+    private func turnMacBase(_ on: Bool) {
+        guard let macBase else { return }
+        macTurn = Task { [previous = macTurn] in
+            await previous?.value
+            await macBase.turn(on)
+        }
+    }
+
+    /// Waits for the last turn of the macOS base.
+    public func macBaseTurned() async { await macTurn?.value }
+
     /// A scheduler in `keeping` made from an equal entry goes on; the rest
     /// are made. One that cannot be made is left out, with a log line and
     /// its problem in `unstarted`.
@@ -459,6 +485,7 @@ public enum LoginState: Sendable {
     }
 
     private func startDispatcher(_ report: CheckReport) {
+        if settings.macOS { turnMacBase(true) }
         let (setup, schedulers) = build(settings)
         let logs = logs, announcer = announcer
         let d = Dispatcher(

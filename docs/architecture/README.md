@@ -31,3 +31,4 @@ One file per area, created when the area has its first real decision. Each entry
 A file longer than about a page is too long: cut or split it. When a decision changes, rewrite or delete its entry in the same pull request.
 
 - [ci.md](ci.md): what CI runs, and where.
+- [macos.md](macos.md): the macOS base.

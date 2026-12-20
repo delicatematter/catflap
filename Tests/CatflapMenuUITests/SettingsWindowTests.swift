@@ -18,6 +18,9 @@ private struct NoHost: VMHost {
     func usage() async throws -> [UUID: VMUsage] { [:] }
     func ping() async throws {}
     func abandon() {}
+    func macState() async throws -> MacState { MacState() }
+    func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
+    func macKeep(base: String?, image: String?) async throws {}
 }
 
 private final class NoToken: TokenStore, @unchecked Sendable {

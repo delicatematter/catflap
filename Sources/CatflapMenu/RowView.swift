@@ -116,7 +116,9 @@ final class RowView: NSView {
             if r.stoppable { submenuArrow(primary) }
             let right = r.stoppable ? Self.valuesRight : Self.right
             name(r.label, r.ref, body, primary, secondary, maxWidth: right - 90 - Self.textX)
-            if let word = r.word { text(word.rawValue, body, secondary, right: right) }
+            if let word = r.word {
+                text([word.rawValue, r.time].filter { !$0.isEmpty }.joined(separator: " "), body, secondary, right: right)
+            }
         case .vm(let r):
             submenuArrow(primary)
             name(r.label, r.ref, body, primary, secondary, maxWidth: Self.runningLabelWidth)

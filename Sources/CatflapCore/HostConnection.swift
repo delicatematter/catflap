@@ -120,6 +120,34 @@ final class HostConnection: VMHost, @unchecked Sendable {
         return [CheckReport.Probe(kind: .host, target: "network", result: XPCObject.string(reply.raw, "network"))]
     }
 
+    func macState() async throws -> MacState {
+        let reply = try await ask(message("macState"))
+        var state = MacState()
+        if let bases = xpc_dictionary_get_value(reply.raw, "bases"), xpc_get_type(bases) == XPC_TYPE_DICTIONARY {
+            xpc_dictionary_apply(bases) { key, value in
+                state.bases[String(cString: key)] = xpc_uint64_get_value(value)
+                return true
+            }
+        }
+        state.images = XPCObject.string(reply.raw, "images").split(separator: "\n").map(String.init)
+        return state
+    }
+
+    func macReceive(build: String, size: Int64, from: FileHandle) async throws {
+        let m = message("macReceive")
+        xpc_dictionary_set_string(m, "build", build)
+        xpc_dictionary_set_int64(m, "size", size)
+        xpc_dictionary_set_fd(m, "image", from.fileDescriptor)
+        _ = try await ask(m)
+    }
+
+    func macKeep(base: String?, image: String?) async throws {
+        let m = message("macKeep")
+        if let base { xpc_dictionary_set_string(m, "base", base) }
+        if let image { xpc_dictionary_set_string(m, "image", image) }
+        _ = try await ask(m)
+    }
+
     /// An answer as the app reads it.
     private static func decode(_ reply: xpc_object_t) -> Result<XPCObject, Error> {
         if xpc_get_type(reply) != XPC_TYPE_DICTIONARY { return .failure(CatflapError.hostGone) }

@@ -148,7 +148,7 @@ final class Collected: @unchecked Sendable {
 }
 
 /// A scratch state folder and a stand-in relay under the relay's name. Like
-/// the relay it runs until stdin closes; with an argument it sleeps that long.
+/// the relay it runs until stdin closes; with a number it sleeps that long.
 /// It is compiled here because macOS kills renamed copies of system tools.
 struct Fixture {
     let root: URL
@@ -170,7 +170,7 @@ struct Fixture {
             #include <stdlib.h>
             int main(int argc, char **argv) {
                 char b[256];
-                if (argc > 1) { sleep(atoi(argv[1])); return 0; }
+                if (argc > 1 && argv[1][0] != '-') { sleep(atoi(argv[1])); return 0; }
                 while (read(0, b, sizeof b) > 0) {}
                 return 0;
             }
@@ -187,10 +187,11 @@ struct Fixture {
     /// process, so every test crosses the messages and descriptors the app does.
     /// `now` is the VM host's clock.
     func supervisor(
-        _ engine: any Engine, grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        _ engine: any Engine, mac: FakeMacEngine = FakeMacEngine(),
+        grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         now: @escaping @Sendable () -> Duration = Deadlines.uptime
     ) -> Supervisor {
-        supervisor(XPCHost(host(engine, now: now)), grace: grace)
+        supervisor(XPCHost(host(engine, mac: mac, now: now)), grace: grace)
     }
 
     func supervisor(
@@ -199,10 +200,13 @@ struct Fixture {
         Supervisor(host: host.connection(), relay: relay, hostBundle: root, grace: grace)
     }
 
-    func host(_ engine: any Engine, now: @escaping @Sendable () -> Duration = Deadlines.uptime) -> VMHostCore {
+    /// Its macOS store is `macos`, beside `bases`.
+    func host(
+        _ engine: any Engine, mac: FakeMacEngine = FakeMacEngine(), now: @escaping @Sendable () -> Duration = Deadlines.uptime
+    ) -> VMHostCore {
         VMHostCore(
             engine: engine, kernel: URL(fileURLWithPath: "/kernel"), initrd: URL(fileURLWithPath: "/initrd"),
-            stateDirectory: state, bases: BaseStore(directory: bases),
+            stateDirectory: state, bases: BaseStore(directory: bases), macEngine: mac,
             ownProbes: { [CheckReport.Probe(kind: .host, target: "network", result: "denied")] }, now: now)
     }
 

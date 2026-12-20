@@ -1,0 +1,57 @@
+# macOS base
+
+The one base every macOS job is cloned from. Code: `MacBase.swift`, `MacSources.swift`, `Sources/CatflapHost/Mac*.swift`, `guest/macos-bake.sh`, `relay/bake/`. Running a job from it is issue 71.
+
+```mermaid
+graph LR
+  catalog[Apple's catalog] --> download --> install --> first[first start and bake] --> check[clone check] --> sealed[sealed base]
+```
+
+Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, depending on what else ran.
+
+| Step | Where | Took |
+|---|---|---|
+| Download, 26.0 GB | the app, streamed to the VM host | 5 min |
+| Install | the VM host, no graphics device | 3 min |
+| First start and bake | the VM host, a graphics device with no window; SSH from the app | 3 min |
+| Clone check | the VM host, no graphics device | 15 s |
+| Sealed base | | 29.6 GB on disk |
+
+### One base, always the newest
+**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check.
+**Over:** a version per workflow, or several bases.
+**Because:** a clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
+
+### Off out of the box
+**Chose:** Settings has a `macOS` section with one checkbox, `macOS guests`, off by default. On, it builds the base once the isolation check has passed. Off, it stops a build and deletes the base and the restore image.
+
+### The app downloads, the VM host stores
+**Chose:** the app reads Apple's catalog, the one Virtualization.framework reads, and streams the image through a pipe to the VM host. The host writes it in its container under a temporary name, and names it only once every byte is there. A failed build keeps a whole image for the next try; the image is deleted once a base is sealed.
+**Over:** `VZMacOSRestoreImage.fetchLatestSupported` in the VM host, or a download into the app's container.
+**Because:** the VM host has no network ([invariant 7](../../INVARIANTS.md)), and the app must not link Virtualization ([isolation.md](isolation.md)). A copy between the two containers would hold 26 GB twice. Decided while building.
+
+### A graphics device only for the first start
+**Chose:** the install has no graphics device. The first start has one, with no view or window, and Apple's guest setup makes the guest user `runner`. Clones have none.
+**Because:** measured: with no graphics device the guest boots, but the guest setup never runs, so no user and no Remote Login exist. With one and no window it runs, and no window opens on the Mac. Auto-login is off, since it keeps the password in the guest's disk.
+
+### The bake runs over SSH, through the relay
+**Chose:** the guest setup turns on Remote Login. The first start's relay gets a stream as descriptor 4. It answers the guest's DHCP with `192.168.127.2`, and joins the stream to the guest's port 22 once it accepts. The app runs `/usr/bin/ssh` with `ProxyCommand=-` on its end of the stream, so ssh opens no socket. The password is random per base and lives in memory: the VM host passes it to the guest setup, ssh gets it from `catflap` as its `SSH_ASKPASS`, and `sudo` in the guest through `LC_CATFLAP`, so no argument list holds it. Every forward is off. The script runs as root through `sudo`.
+**Over:** writing a LaunchDaemon into the guest's disk from the Mac; typing into the graphics device; a NAT network for the bake.
+**Because:** the least new code that keeps the limits: about 100 lines in the relay, one ssh process, no dependency. The Mac would have to mount and write inside a disk, and the spike measured that files it writes are owned by the Mac's user, which launchd refuses for a daemon. Virtualization.framework sends keys only through a view. A NAT network reaches the Mac and the local network. The relay still refuses the Mac and the local network for everything the guest dials. A job's relay gets no stream and serves no DHCP, and the bake turns Remote Login off. Measured on a real guest: DHCP, SSH, `sudo`, the internet through the relay, and the console all worked; the guest stopped by itself. Decided while building (issue 70).
+**Revisit if:** Apple's guest setup can run a script.
+
+### What the bake adds
+**Chose:** the Command Line Tools, the newest GitHub runner for macOS arm64 in `~runner/actions-runner`, the LaunchDaemon `catflap-job`, a fixed address, and Remote Login off. `catflap-job` runs at each boot: it reads the config disk, runs its script as `runner`, prints the exit line on `/dev/cu.virtio`, the console, and shuts the guest down. It silences the console first: macOS prints shutdown lines, and an exit line with output after it does not count.
+**Over:** Xcode.
+**Because:** `softwareupdate` offers the Command Line Tools with no Apple Account, but only to root and only with Homebrew's flag file. A clone's relay serves no DHCP, so the address is set in the base, as a Linux guest sets its own.
+
+### The exit line seals the base
+**Chose:** the bake script's last step prints `catflap-exit 0`. Only then is the base kept: its files and folder become read-only. A clone of it then boots with no graphics device and a config disk that runs `Runner.Listener --version` as `runner`. Only its exit 0 makes it the base; anything else deletes it.
+**Because:** a job never writes the base, and a base whose LaunchDaemon fails is never used. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
+
+### What the base bends
+- [Invariant 1](../../INVARIANTS.md): "no device beyond disk, network, console and entropy". The first start has a graphics device.
+- [Invariant 1](../../INVARIANTS.md): the guest knows it runs on a Mac: its model is `VirtualMac2,1`.
+- [Invariant 2](../../INVARIANTS.md): "the relay connects only to the public internet". The first start's relay connects to the guest's SSH port.
+- [Invariant 4](../../INVARIANTS.md): "no disk ... is kept on the Mac". The base is kept until the next macOS, and the image while a build waits for a retry.
+- [Invariant 7](../../INVARIANTS.md): "the process that hosts a VM holds ... no credential". It holds the guest user's password while it starts the base.

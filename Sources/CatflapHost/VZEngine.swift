@@ -45,7 +45,7 @@ public struct VZEngine: Engine {
 
 /// Every use of the VZVirtualMachine happens on `queue`, which is what makes
 /// the unchecked Sendable sound.
-private final class VZMachine: NSObject, Machine, VZVirtualMachineDelegate, @unchecked Sendable {
+final class VZMachine: NSObject, Machine, VZVirtualMachineDelegate, @unchecked Sendable {
     private let queue: DispatchQueue
     private let vm: VZVirtualMachine
     private let stopped = Latch()
@@ -59,10 +59,17 @@ private final class VZMachine: NSObject, Machine, VZVirtualMachineDelegate, @unc
         queue.sync { vm.delegate = self }
     }
 
-    func start() async throws {
+    func start(_ options: VZVirtualMachineStartOptions? = nil) async throws {
+        nonisolated(unsafe) let options = options
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async {
-                self.vm.start { result in c.resume(with: result) }
+                if let options {
+                    self.vm.start(options: options) { error in
+                        if let error { c.resume(throwing: error) } else { c.resume() }
+                    }
+                } else {
+                    self.vm.start { result in c.resume(with: result) }
+                }
             }
         }
     }

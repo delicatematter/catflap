@@ -94,6 +94,50 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        @Test func macOSGuestsAreOffOutOfTheBoxAndNoBaseIsBuilt() async throws {
+            #expect(try Settings.parse(Data(#"{"image": "alpine:3", "command": ["true"]}"#.utf8)).macOS == false)
+            let b = try Bar()
+            try await started(b)
+            try await until { b.model().word == .waiting }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(b.macEngine.installs.isEmpty && b.macFiles.isEmpty)
+            #expect(!b.model().vms.contains { $0.label == "macOS base" })
+            await b.shutDown()
+        }
+
+        @Test func turningMacOSGuestsOnShowsTheBaseRowUntilItIsSealedAndOffDeletesIt() async throws {
+            let b = try Bar()
+            b.baker.hangs = true
+            try await started(b)
+            var form = SettingsForm(b.bar.settings)
+            form.macOS = true
+            try await b.bar.save(form)
+            #expect(try SettingsFile(url: b.file.url).load().macOS)
+
+            try await until { b.model().vms.first { $0.label == "macOS base" }?.word?.rawValue == "Baking" }
+            #expect(b.model().vms.first { $0.label == "macOS base" }?.stoppable == false)
+
+            form = SettingsForm(b.bar.settings)
+            form.macOS = false
+            try await b.bar.save(form)
+            await b.bar.macBaseTurned()
+            #expect(b.macFiles.isEmpty)
+            #expect(!b.model().vms.contains { $0.label == "macOS base" })
+            await b.shutDown()
+        }
+
+        @Test func macOSGuestsOnAtStartBuildTheBaseOnceTheCheckPassed() async throws {
+            let b = try Bar(macOS: true)
+            try b.token.set(Data(fakeToken.utf8))
+            b.bar.start()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(b.macEngine.installs.isEmpty, "no base before the check")
+            b.checks.add(.fake(passing: true))
+            try await until { b.macFiles == ["base-26C62"] }
+            #expect(!b.model().vms.contains { $0.label == "macOS base" })
+            await b.shutDown()
+        }
+
         @Test func aJobThatWaitsForASlotIsARowReadingQueuedAndCounts() async throws {
             let b = try Bar(maxVMs: 2)
             try await started(b)

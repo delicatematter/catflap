@@ -171,6 +171,9 @@ final class Checks: @unchecked Sendable {
 
     let fixture: Fixture
     let engine: FakeEngine
+    let macEngine = FakeMacEngine()
+    let macSource = FakeSource()
+    let baker: FakeBaker
     let supervisor: Supervisor
     let relaunches = Relaunches()
     let clock = ManualClock()
@@ -188,19 +191,22 @@ final class Checks: @unchecked Sendable {
         engine: FakeEngine = FakeEngine(hang: true), maxVMs: Int = 2,
         grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         relaunchedAt: Date? = nil, hostNow: @escaping @Sendable () -> Duration = Deadlines.uptime,
-        host: (any VMHost)? = nil, checkLeftovers: Bool = false, connects: Bool = true, github: StandInGitHub? = nil
+        host: (any VMHost)? = nil, checkLeftovers: Bool = false, connects: Bool = true, github: StandInGitHub? = nil,
+        macOS: Bool = false
     ) throws {
         let fixture = try Fixture()
         self.fixture = fixture
         self.engine = engine
+        baker = FakeBaker(engine: macEngine)
         supervisor =
             host.map { Supervisor(host: $0, relay: fixture.relay, hostBundle: fixture.root, grace: grace) }
-            ?? fixture.supervisor(engine, grace: grace, now: hostNow)
+            ?? fixture.supervisor(engine, mac: macEngine, grace: grace, now: hostNow)
         file = SettingsFile(url: fixture.root.appending(path: "settings.json"))
         try file.save(
             Settings(
                 image: "alpine:3", command: ["true"], cpus: 3, memoryGiB: 5, diskGiB: 1, maxVMs: maxVMs,
-                schedulers: [SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"])]))
+                schedulers: [SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"])],
+                macOS: macOS))
         let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor, notifier = notifier
         let clock = clock
         // With a stand-in GitHub, the settings' entry is a real GitHub scheduler against it.
@@ -224,10 +230,18 @@ final class Checks: @unchecked Sendable {
                     return s
                 },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: token,
-                login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt, hostCores: 16))
+                login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt, hostCores: 16,
+                macBase: MacBase.Parts(
+                    supervisor: supervisor, source: macSource, baker: baker, script: "bake",
+                    sleep: { try await Task.sleep(for: $0) })))
     }
 
     func model() -> MenuModel { bar.model() }
+
+    /// The VM host's macOS store.
+    var macFiles: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: fixture.root.appending(path: "macos").path)) ?? []).sorted()
+    }
 
     /// The VM host stops answering, as its grace would decide.
     func loseHost() { supervisor.loss.lose(supervisor.host) }

@@ -30,6 +30,11 @@ How [invariant 4](../../INVARIANTS.md) holds. Code: `VMHost.swift`, `Storage.swi
 **Because:** a base holds only the image's own files and the guest's tools, never a job's writes, so it is no build cache. Job VMs attach it read-only ([isolation.md](isolation.md)). The Mac never reads inside one. Removing a base that a running VM has open is safe: the VM keeps reading the file until it closes it. Decided while building.
 **Given up:** a moving tag such as `latest` can be up to a day old. Each base is a sparse file of up to 16 GiB.
 
+### The macOS base is kept until the next macOS
+**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`, and a restore image `<build>.ipsw`. A start's sweep removes a half-built base and a partial image ([macos.md](macos.md)).
+**Over:** a day's age, as Linux bases have.
+**Because:** a base takes about half an hour to build and holds only Apple's macOS, the Command Line Tools and the runner. A newer macOS replaces it. Decided while building (issue 70).
+
 ### A half-written base is never used
 **Chose:** the prep VM writes into its run folder. The file moves into the store only when the prep VM exits 0. One lock on the store, across processes, covers the build and lasts until the job VM has the base open.
 **Over:** writing in place, or a lock per image.

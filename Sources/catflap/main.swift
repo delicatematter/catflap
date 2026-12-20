@@ -3,6 +3,11 @@ import CatflapMenuUI
 import Foundation
 import os
 
+// ssh's SSH_ASKPASS during a macOS base build: the password lives only in memory.
+if let password = ProcessInfo.processInfo.environment["CATFLAP_ASKPASS"] {
+    print(password)
+    exit(0)
+}
 // With no subcommand, from Finder or at login, this is the menu bar app.
 if startsMenuBarApp(Array(CommandLine.arguments.dropFirst())) {
     runMenuBarApp()
@@ -13,6 +18,7 @@ let usage = """
            catflap run --image REF --cpus N --memory GiB --disk GiB --timeout SECONDS [--setup NAME] [--env NAME]... -- COMMAND...
            catflap check
            catflap serve --config FILE|-
+           catflap macos-base build|remove
            catflap credential set github     (reads the token from stdin)
            catflap credential remove github
     """
@@ -137,7 +143,7 @@ if args.first == "credential" {
 }
 // One Catflap only, checked before anything is made. Held until exit.
 let runLock: RunLock?
-if args.first == "serve" {
+if args.first == "serve" || args.first == "macos-base" {
     do { runLock = try RunLock.take(RunLock.inContainer) } catch { fail("\(error)") }
     if runLock == nil {
         FileHandle.standardError.write(Data("Catflap is already running\n".utf8))
@@ -211,6 +217,17 @@ case "serve":
             fail("the isolation check failed; no job runs", code: 1)
         }
         return 0
+    }
+case "macos-base":
+    guard args.count == 2, let what = args.last, what == "build" || what == "remove" else { fail(usage) }
+    guard let parts = MacBase.Parts.bundled(supervisor) else { fail("the app has no bake script") }
+    let base = MacBase(parts, log: log)
+    await runToEnd {
+        if what == "remove" {
+            await base.turn(false)
+            return 0
+        }
+        return await base.refresh() ? 0 : 1
     }
 default:
     fail(usage)
