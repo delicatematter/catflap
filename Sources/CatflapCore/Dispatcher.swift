@@ -483,17 +483,20 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private nonisolated func keepRunning(
         _ scheduler: any Scheduler, _ report: @escaping @Sendable (Connection) -> Void
     ) async {
-        let done = OneShot<Void>()
+        let done = OneShot<Void>(), closed = Flag()
         let task = Task.detached {
             await scheduler.run(report)
+            closed.set()
             done.set(.success(()))
         }
+        let log = log
         await withTaskCancellationHandler {
             _ = try? await done.value()
         } onCancel: {
             task.cancel()
             Task.detached {
                 try? await Task.sleep(for: Self.cleanupGrace)
+                if !closed.isSet { log("a scheduler did not finish stopping within \(Self.cleanupGrace); left it") }
                 done.set(.success(()))
             }
         }

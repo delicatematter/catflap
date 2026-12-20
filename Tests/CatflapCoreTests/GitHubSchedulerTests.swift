@@ -640,6 +640,82 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// Issue 57, as logged: a stop by signal left two jobs in progress on
+        /// GitHub with no runner. The next start counted them, with one more, as
+        /// assigned. Its three runners took no job and timed out, and were
+        /// started again in a loop.
+        @Test func jobsNoRunnerCanTakeStartTheirVMsOnceNotInALoop() async throws {
+            let g = try GitHubServed(maxVMs: 3)
+            g.github.assignWithoutMessage([101, 102, 103])
+            try await waitFor { g.jobBoots.count == 3 && g.clock.sleeping == 6 }
+            #expect(g.logged.lines.contains("github: 0 jobs available at start, 3 assigned"), "\(g.logged.lines)")
+            #expect(g.logged.lines.contains("github: 3 assigned, starting 3"))
+            g.clock.advance(by: .seconds(5 * 60))
+            try await waitForAsync { await g.state().recent.count == 3 }
+            #expect(await g.state().recent.allSatisfy { $0.ending == .outcome(.timedOut) })
+            try await waitFor { g.github.removedRunners.count == 3 }
+            #expect(g.logged.lines.filter { $0.hasSuffix(": it took no job") }.count == 3)
+            #expect(
+                g.logged.lines.filter {
+                    $0 == "github: a runner took no job before its start limit; no new runner until GitHub sends a message"
+                }.count == 1)
+            try await g.waitForPolls(5)
+            #expect(g.jobBoots.count == 3)
+            #expect(!g.logged.lines.contains { $0.contains("(a runner ended without a job)") })
+
+            // A message starts runners for the count as before.
+            g.github.push([])
+            try await waitFor { g.jobBoots.count == 6 }
+            await g.shutDown()
+        }
+
+        @Test func stoppingRemovesTheRunnersOfRunningJobsThenClosesTheSession() async throws {
+            let g = try GitHubServed()
+            g.github.assignWithoutMessage([101, 102])
+            try await waitFor { g.jobBoots.count == 2 }
+            let runners = g.github.runnerNames
+            g.github.push(zip([Int64(101), 102], runners).map { g.github.job("JobStarted", $0, runner: $1) })
+            try await waitForAsync { await g.state().vms.allSatisfy { $0.label == "app: build" } }
+
+            await g.served.shutDown()
+            #expect(Set(g.github.removedRunners) == [1, 2])
+            #expect(g.logged.lines.filter { $0.hasSuffix(": its VM was stopped during its job") }.count == 2)
+            #expect(!g.github.isSessionOpen)
+            #expect(g.logged.lines.last == "github: closed the session", "\(g.logged.lines)")
+            let requests = g.github.requests
+            let close = try #require(requests.lastIndex { $0.method == "DELETE" && $0.path.contains("/sessions/") })
+            #expect(requests[..<close].filter { $0.path.contains("/agents/") }.count == 2, "the runners go before the session")
+            g.github.stop()
+        }
+
+        @Test func stopJobRemovesTheRunnerSoGitHubEndsTheJob() async throws {
+            let g = try GitHubServed()
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 101, runner: runner)])
+            try await waitForAsync { await g.state().vms.first?.label == "app: build" }
+            let vm = try #require(await g.state().vms.first?.id)
+            await g.served.dispatcher.stop(vm)
+            try await waitFor { g.github.removedRunners == [1] }
+            #expect(g.logged.lines.contains("github: removed runner 1: its VM was stopped during its job"))
+            #expect(g.github.isSessionOpen)
+            await g.shutDown()
+        }
+
+        @Test func aRunnerWhoseJobCompletedIsNotRemovedAtStop() async throws {
+            let g = try GitHubServed()
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 101, runner: runner), g.github.job("JobCompleted", 101, runner: runner)])
+            try await waitFor { g.github.count("DELETE", "/queue/1") == 1 }
+            await g.served.shutDown()
+            #expect(g.github.removedRunners.isEmpty)
+            #expect(!g.github.isSessionOpen)
+            g.github.stop()
+        }
+
         @Test func aRunnerThatStartedAJobAndEndedStartsNoNewVM() async throws {
             let g = try GitHubServed()
             g.github.assignWithoutMessage([101])
@@ -714,6 +790,27 @@ extension VMSuites {
 }
 
 @Suite struct GitHubSettingsTests {
+    /// Without the dispatcher: an offer handed over whose VM never ends.
+    @Test func aStopRemovesTheRunnersOfVMsThatDoNotEndInTimeAndClosesTheSession() async throws {
+        let github = try StandInGitHub()
+        defer { github.stop() }
+        github.assignWithoutMessage([101])
+        let clock = ManualClock(), logged = Logged()
+        let scheduler = GitHubScheduler(
+            target: try github.target(), token: github.pat, cap: 2, clock: clock, pollGap: .zero, log: { logged.add($0) })
+        let run = Task { await scheduler.run { _ in } }
+        _ = try await scheduler.nextOffer()
+        run.cancel()
+        try await waitFor { logged.lines.contains("github: stopping: waiting for 1 VM to end") }
+        #expect(github.isSessionOpen)
+        try await waitFor { clock.sleeping == 1 }
+        clock.advance(by: GitHubScheduler<ManualClock>.stopWait)
+        await run.value
+        #expect(logged.lines.contains("github: stopping: 1 VM has not ended after 5.0 seconds; removing their runners"))
+        #expect(github.removedRunners == [1])
+        #expect(!github.isSessionOpen)
+    }
+
     @Test func onlyAnOrganizationsNameAndAPlainNameAreTaken() throws {
         let org = try GitHubTarget(options: ["organization": "acme", "name": "mac"])
         #expect(org.registrationTokenPath == "orgs/acme/actions/runners/registration-token")

@@ -188,7 +188,7 @@ final class Checks: @unchecked Sendable {
         engine: FakeEngine = FakeEngine(hang: true), maxVMs: Int = 2,
         grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         relaunchedAt: Date? = nil, hostNow: @escaping @Sendable () -> Duration = Deadlines.uptime,
-        host: (any VMHost)? = nil, checkLeftovers: Bool = false, connects: Bool = true
+        host: (any VMHost)? = nil, checkLeftovers: Bool = false, connects: Bool = true, github: StandInGitHub? = nil
     ) throws {
         let fixture = try Fixture()
         self.fixture = fixture
@@ -202,6 +202,9 @@ final class Checks: @unchecked Sendable {
                 image: "alpine:3", command: ["true"], cpus: 3, memoryGiB: 5, diskGiB: 1, maxVMs: maxVMs,
                 schedulers: [SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"])]))
         let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor, notifier = notifier
+        let clock = clock
+        // With a stand-in GitHub, the settings' entry is a real GitHub scheduler against it.
+        let target = try github?.target(name: "cats")
         bar = MenuBar(
             .init(
                 supervisor: supervisor, clock: clock,
@@ -211,7 +214,11 @@ final class Checks: @unchecked Sendable {
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
                     return report
                 },
-                makeScheduler: { _, _, _, _ in
+                makeScheduler: { _, cap, _, log in
+                    if let github, let target {
+                        return GitHubScheduler(
+                            target: target, token: github.pat, cap: cap, clock: clock, pollGap: .zero, log: log)
+                    }
                     let s = FakeScheduler(connects: connects)
                     schedulers.add(s)
                     return s
@@ -1079,6 +1086,53 @@ extension VMSuites {
             #expect(b.scheduler.ending("1") == nil)
             #expect(b.jobBoots.last?.spec.cpus == 2)
             await b.shutDown()
+        }
+
+        /// Issue 57: a stop signal took the process down at once. Quit, TERM
+        /// and INT now take one path; 0 is Quit from the menu.
+        @Test(arguments: [0, SIGTERM, SIGINT])
+        func aStopSignalOrQuitEndsRunningJobsAndClosesTheSession(sig: Int32) async throws {
+            let github = try StandInGitHub()
+            defer { github.stop() }
+            github.oneSession = true
+            github.assignWithoutMessage([101, 102])
+            let b = try Bar(github: github)
+            try b.token.set(Data(fakeToken.utf8))
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.jobBoots.count == 2 }
+            let runners = github.runnerNames
+            github.push(zip([Int64(101), 102], runners).map { github.job("JobStarted", $0, runner: $1) })
+            try await until { b.model().vms.count == 2 && b.model().vms.allSatisfy { $0.label == "app: build" } }
+
+            let quit = Flag()
+            let signals = sig == 0 ? nil : StopSignals([sig]) {
+                Task { @MainActor in
+                    await b.bar.quit(within: .seconds(15))
+                    quit.set()
+                }
+            }
+            if sig == 0 {
+                await b.bar.quit(within: .seconds(15))
+                quit.set()
+            } else {
+                kill(getpid(), sig)
+            }
+            try await until { quit.isSet }
+            withExtendedLifetime(signals) {}
+            b.fixture.remove()
+            #expect(Set(github.removedRunners) == [1, 2])
+            #expect(!github.isSessionOpen)
+            #expect(b.noted.contains("github: closed the session"), "\(b.noted)")
+
+            // The next start opens its session at once.
+            let next = try Bar(github: github)
+            try next.token.set(Data(fakeToken.utf8))
+            next.checks.add(.fake(passing: true))
+            next.bar.start()
+            try await until { next.noted.contains("github: listening for jobs as cats") }
+            #expect(!next.noted.contains { $0.contains("already open") })
+            await next.shutDown()
         }
 
         @Test func quitAnswersWithinItsLimitWhenAVMWillNotStop() async throws {

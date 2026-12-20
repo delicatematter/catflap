@@ -43,6 +43,8 @@ final class StandInGitHub: @unchecked Sendable {
 
     // Set by a test before or while the scheduler runs.
     var sessionConflicts = 0
+    /// As GitHub: a session can be opened only while none is open.
+    var oneSession = false
     var expireQueueTokenOnce = false
     /// Polls answered with half a body and a closed connection.
     var cutPolls = 0
@@ -283,7 +285,7 @@ final class StandInGitHub: @unchecked Sendable {
                     sessionConflicts -= 1
                     return true
                 }
-                return false
+                return oneSession && sessionOpen != nil
             }
             if conflict { return respond(c, 409, ["typeName": "Conflict", "message": "a session is open"]) }
             respond(c, 200, newSession())

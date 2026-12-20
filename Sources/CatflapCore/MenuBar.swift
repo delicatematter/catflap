@@ -352,15 +352,17 @@ public enum LoginState: Sendable {
     /// VM host stops its VMs when the app goes, and the next start sweeps.
     public func quit(within limit: Duration) async {
         willQuit()
-        let done = OneShot<Void>()
-        let announcer = announcer
+        let done = OneShot<Void>(), stopped = Flag()
+        let announcer = announcer, logs = logs
         Task {
             await stopDispatcher()
             await announcer.drain()
+            stopped.set()
             done.set(.success(()))
         }
         Task.detached {
             try? await Task.sleep(for: limit)
+            if !stopped.isSet { logs.note("quit: \(limit) passed; what has not stopped ends with the app") }
             done.set(.success(()))
         }
         _ = try? await done.value()

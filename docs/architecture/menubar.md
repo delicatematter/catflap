@@ -148,7 +148,7 @@ Catflap's own lines also go to the unified system log through `os.Logger`, subsy
 **Because:** a job's start and its end are the moments worth a notification. Decided in issue 39. Not measured: that an ad hoc signed app is allowed to post.
 
 ### Quit waits at most 15 seconds
-**Chose:** Quit stops every VM and exits when they have ended or after 15 seconds.
+**Chose:** Quit stops every VM and exits when they have ended or after 15 seconds. TERM and INT take the same path; left to their default, they ended the app at once with its GitHub session open ([github.md](github.md)).
 **Over:** waiting for every VM.
 **Because:** a stop that hangs would keep the app open. The VM host ends with the app, and every VM with it; the next start sweeps what is left. The app answers a quit event with a cancel, stops, then quits itself: AppKit waits for a later answer in a mode where the stop cannot run. Measured: the app was gone 0.2 s after a quit event. A log out, restart or shutdown is not answered with a cancel: the quit event's reason names it, and the app ends at once. The session ending takes the VM host and its VMs with it, and the next start sweeps. Only a person's quit waits.
 

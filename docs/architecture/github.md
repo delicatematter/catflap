@@ -44,7 +44,7 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 | Cap | `min(maxRunners, minRunners + assigned)` (`examples/dockerscaleset/scaler.go:70`) | `min(most VMs, assigned)`; no idle runners |
 | Counted as covered | every runner it started, idle or busy, until `JobCompleted` names it | the same, plus a named job that waits for its runner and the job being acquired |
 | Too many runners | ignored: `JobCompleted` removes runners | the extra runners not yet asked for are dropped |
-| Runner that gets no job | kept | stopped at the start limit, its registration removed (call 12); its job, still assigned, gets a new runner at the next empty poll |
+| Runner that gets no job | kept, idle; one that dies is never replaced; an empty poll starts nothing (`listener.go`, the `Scaler` doc) | stopped at the start limit, its registration removed (call 12). One that ended sooner gets a new runner at the next empty poll; one idle until the start limit gets none until a message |
 
 **Logs:** `github: 4 assigned, starting 4`, or `github: 4 assigned, starting 2: VM limit 2`. A count that asks for nothing logs nothing.
 **Not confirmed without a live call:** that a message always carries statistics. One without them leaves the count as it was.
@@ -54,8 +54,16 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Over:** counting only when a message comes.
 **Because:** measured on 2026-12-19: GitHub sends no message while the jobs assigned to the scale set fill the capacity header. Four runners that exited without their jobs left four assigned jobs and a cap of 4, and a new run got no message and no VM for as long as Catflap ran. Cancelling one old run brought a message at once. The next empty poll, not the runner's end, so a runner that cannot take a job starts a VM about once a long poll, not once a second.
 After 3 such counts with no message between, it stops until GitHub sends one, so a runner that can never take a job, as on a broken image, does not boot VMs all night.
+A runner that sat idle until its start limit is not counted again. See the next entry.
 **Logs:** `github: 1 assigned, starting 1 (a runner ended without a job)`, and once the bound is hit `github: runners ended without a job 3 times in a row; no new runner until GitHub sends a message`.
 **Not confirmed:** in these batches every `runnerRequestId` was 0, so the log names no job; the statistics, not the ids, start the runners.
+
+### A runner idle until its start limit holds the count
+**Chose:** after a runner of ours sat idle until its start limit, the count starts no runner until GitHub sends a message. A message, or a new session, counts again.
+**Over:** counting again at the next empty poll. After a stop by signal, two jobs stayed in progress on GitHub with no runner, and stayed in the count. At the next start, three runners timed out every 5 minutes and were started again, in a loop.
+**Because:** GitHub gives any idle runner of the scale set any assigned job. A runner idle for 5 minutes means no job in the count could be taken. GitHub's client starts no more than this: it keeps an idle runner in its count, and an empty poll starts nothing. A job that a runner can take comes with a message, and that message starts runners.
+**Given up:** while such jobs fill the VM cap, GitHub sends no message for a new job (measured 2026-12-19), so the new job waits until they end. GitHub's client waits the same way: its idle runners fill the same cap.
+**Logs:** once, `github: a runner took no job before its start limit; no new runner until GitHub sends a message`.
 
 ### A job is acquired only for a free slot
 **Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job acquired, or named by a `JobAssigned` message, gets a runner with its name on the row. A `JobAssigned` for a job that may already be in the count takes a runner the count wanted; while one of ours waits with no job, it starts none. A second assignment of a job that has a live runner adds nothing. `JobStarted` for one of our runner names tells the core it started, whatever job it names: GitHub gives any idle runner of the scale set any assigned job. `JobCompleted` tells it the job is over, with its `result`: only `succeeded`, `canceled`/`cancelled` and `failed` are read, any other word counts as unknown. A VM still running 30 s later is stopped. If its job had started, the result decides the ending: `succeeded` ends as a finished job, with a log line that the VM did not shut down by itself; cancelled ends as stopped; `failed` or unknown ends as runner lost: GitHub called the job failed and the VM had not ended by itself. A `JobCompleted` with no runner name means GitHub took the assignment back, so a runner kept for that job that has not started is stopped too. Jobs seen with no free slot are remembered, at most 100.
@@ -85,10 +93,13 @@ After 3 such counts with no message between, it stops until GitHub sends one, so
 **Because:** what GitHub does with the session a crash left open is not known; the client has no code for it. A backoff reset on each new session kept a failing poll at 36 tries a minute; found in review.
 **Revisit if:** a real crash shows the old session blocks a new one for long.
 
-### At shutdown the session closes and the scale set stays
-**Chose:** on a signal the session is closed, with 10 s to do it. The scale set is kept and found by name at the next start. A session left open blocks the next start, so the close may pass the once-a-minute floor.
-**Over:** deleting it, as the client's example does.
-**Because:** jobs queue while Catflap is off. It holds no runner and no VM. Decided while building; the coordinator agreed.
+### A stop ends running jobs, then closes the session
+**Chose:** Quit, and TERM or INT to the menu bar app, take one path; `serve` takes it on TERM, INT and HUP. The dispatcher asks for no more jobs and stops every VM. The scheduler waits up to 5 s for the VMs to end. Then it removes the runner of every job GitHub has not called over (call 12), so GitHub ends that job now, not when it misses the runner. Then it closes the session. The dispatcher gives the scheduler 10 s and the app quits after 15 s; what is left then is abandoned, with a log line. A VM that Stop Job or the time limit ends during its job loses its runner the same way.
+The scale set is kept and found by name at the next start. A session left open blocks the next start, so the close may pass the once-a-minute floor.
+**Over:** a signal's default action, and deleting the scale set, as the client's example does.
+**Because:** TERM killed the app at once. The next start waited 80 s for the old session, and two jobs stayed in progress with no runner until someone cancelled them. Jobs queue while Catflap is off: it holds no runner and no VM. Decided in issue 57.
+**Logs:** `github: stopping: waiting for 2 VMs to end`, `github: removed runner 7: its VM was stopped during its job`, `github: closed the session`. Past a limit: `github: stopping: 1 VM has not ended after 5.0 seconds; removing their runners`, `a scheduler did not finish stopping within 10.0 seconds; left it`, `quit: 15.0 seconds passed; what has not stopped ends with the app`.
+**Not confirmed without a live call:** that GitHub removes a runner while it holds a job. GitHub's client names a `JobStillRunningException` for this call. If GitHub answers that way, the log reads `remove a runner: HTTP 400`, and the job ends when GitHub misses the runner.
 
 ### One personal access token, in the login keychain
 **Chose:** one fine-grained token, entered with `catflap credential set github` from stdin, never argv, the environment or a file. Kept as a generic password in the login keychain under `com.delicatematter.catflap`. It goes only to call 1; a VM gets only its one-job config. Made for the organization, "Self-hosted runners: Read and write", no repository. GitHub's fine-grained permission list gives exactly this for call 1. A scale set is for an organization only: the settings take its name, and the address is built from it.

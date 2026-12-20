@@ -10,6 +10,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// Recounts in a row with no message between: a runner that can never
     /// take a job, as on a broken image, then boots no more VMs.
     static var maxRecounts: Int { 3 }
+    /// How long a stop waits for the VMs to end before it removes their runners anyway.
+    static var stopWait: Duration { .seconds(5) }
     static var apiVersion: String { "6.0-preview" }
     /// The owner's token is used at most this often, whatever the admin token's expiry says.
     static var renewGap: Duration { .seconds(60) }
@@ -46,6 +48,14 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private var recount = false
     /// Since the last message.
     private var recounts = 0
+    /// A runner sat idle until its start limit, so no job in the count can be
+    /// taken: the count starts no runner until GitHub sends a message.
+    private var held = false
+    /// Set when `run` is cancelled: no new runner, and every runner goes.
+    private var stopping = false
+    /// Removals in flight, so a stop closes the session only after them.
+    private var removing = 0
+    private var drained: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// Counts as a runner, so statistics that already name it start none.
     private var acquiring: Int64?
     private var pumping = false
@@ -73,6 +83,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         var label: JobLabel?
         var started = false
         var done = false
+        /// Handed to the dispatcher, so it will hear how the VM ended.
+        var handed = false
         var result = JobResult.unknown
     }
 
@@ -103,7 +115,12 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     // MARK: Scheduler
 
     public func nextOffer() async throws -> Offer {
-        if !ready.isEmpty { return ready.removeFirst() }
+        if stopping { throw CancellationError() }
+        if !ready.isEmpty {
+            let offer = ready.removeFirst()
+            runners[offer.id.raw]?.handed = true
+            return offer
+        }
         let id = UUID()
         let offer = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Offer, Error>) in
@@ -130,9 +147,29 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     public func ended(_ id: Offer.ID, _ ending: Ending) async {
         guard let runner = runners.removeValue(forKey: id.raw) else { return }
-        guard !runner.started else { return }
-        recount = true
-        if let registration = runner.registration { await removeRegistration(registration) }
+        defer { settle() }
+        let cut = ending == .stopped || ending == .outcome(.timedOut)
+        if runner.started {
+            // Catflap ended the VM before GitHub said the job was over. Without
+            // its runner GitHub ends the job now, not when it misses the runner.
+            guard cut, !runner.done, let registration = runner.registration else { return }
+            await removeRegistration(registration, why: "its VM was stopped during its job")
+            return
+        }
+        if !stopping {
+            if ending == .outcome(.timedOut) { hold() } else { recount = true }
+        }
+        if let registration = runner.registration { await removeRegistration(registration, why: "it took no job") }
+    }
+
+    /// An idle runner of the scale set is given any assigned job. One idle
+    /// until its start limit means no job in the count can be taken, as for a
+    /// job whose runner Catflap stopped and GitHub still holds in progress.
+    private func hold() {
+        recount = false
+        guard !held else { return }
+        held = true
+        log("a runner took no job before its start limit; no new runner until GitHub sends a message")
     }
 
     public func run(_ report: @escaping @Sendable (Connection) -> Void) async {
@@ -157,10 +194,66 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 try? await clock.sleep(for: wait)
             }
         }
-        // Cancelled: the close must still reach GitHub.
-        await Task.detached { await self.closeSession() }.value
+        // Cancelled: the removals and the close must still reach GitHub.
+        await Task.detached { await self.stop() }.value
         http.close()
     }
+
+    /// Takes no new job, waits up to `stopWait` for the VMs to end, removes
+    /// the runner of every job not over, and closes the session.
+    private func stop() async {
+        stopping = true
+        if let w = waiter {
+            waiter = nil
+            w.c.resume(throwing: CancellationError())
+        }
+        // An offer never handed over has no VM: its runner goes with the rest.
+        ready = []
+        let vms = runners.values.filter(\.handed).count
+        if vms > 0 {
+            log("stopping: waiting for \(vms) \(vms == 1 ? "VM" : "VMs") to end")
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self.untilDrained() }
+                group.addTask { try? await self.clock.sleep(for: Self.stopWait) }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+        let left = runners.filter { !$0.value.done }
+        let stuck = left.values.filter(\.handed).count
+        if stuck > 0 {
+            log("stopping: \(stuck) \(stuck == 1 ? "VM has" : "VMs have") not ended after \(Self.stopWait); removing their runners")
+        }
+        for name in left.keys { runners[name] = nil }
+        await withTaskGroup(of: Void.self) { group in
+            for registration in left.values.compactMap(\.registration) {
+                group.addTask { await self.removeRegistration(registration, why: "Catflap stopped") }
+            }
+        }
+        await closeSession()
+    }
+
+    private var isDrained: Bool { removing == 0 && !runners.values.contains(where: \.handed) }
+
+    private func settle() {
+        guard isDrained else { return }
+        for c in drained.values { c.resume() }
+        drained = [:]
+    }
+
+    private func untilDrained() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                if Task.isCancelled || isDrained { return c.resume() }
+                drained[id] = c
+            }
+        } onCancel: {
+            Task { await self.dropDrained(id) }
+        }
+    }
+
+    private func dropDrained(_ id: UUID) { drained.removeValue(forKey: id)?.resume() }
 
     /// Told only on a change.
     private func setConnection(_ c: Connection) {
@@ -186,6 +279,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private func deliver(_ offer: Offer) {
         if let w = waiter {
             waiter = nil
+            runners[offer.id.raw]?.handed = true
             w.c.resume(returning: offer)
         } else {
             ready.append(offer)
@@ -227,7 +321,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// want. Otherwise one available job is acquired, and the acquire's answer
     /// is its assignment: GitHub's own client never waits for a JobAssigned message.
     private func pump() async {
-        guard !pumping, session != nil else { return }
+        guard !pumping, !stopping, session != nil else { return }
         pumping = true
         defer { pumping = false }
         while waiter != nil, ready.isEmpty {
@@ -325,7 +419,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 if let i = ready.firstIndex(where: { $0.id.raw == name }) {
                     ready.remove(at: i)
                     if let registration = runners.removeValue(forKey: name)?.registration {
-                        Task { await removeRegistration(registration) }
+                        Task { await removeRegistration(registration, why: "it took no job") }
                     }
                     continue
                 }
@@ -368,8 +462,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         runners[name] = Runner(job: job?.job)
         do {
             let (config, registration) = try await generateConfig(name)
-            guard runners[name] != nil else {
-                if let registration { await removeRegistration(registration) }
+            guard runners[name] != nil, !stopping else {
+                runners[name] = nil
+                if let registration { await removeRegistration(registration, why: "it took no job") }
                 return
             }
             runners[name]?.registration = registration
@@ -534,7 +629,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 "DELETE", "_apis/runtime/runnerscalesets/\(set)/sessions/\(s.id.uuidString.lowercased())",
                 // A session left open blocks the next start until GitHub drops it.
                 pastFloor: true, step: "close the session")
-            if answer.status != 204 { log("\(GitHubError(step: "close the session", status: answer.status))") }
+            if answer.status != 204 { return log("\(GitHubError(step: "close the session", status: answer.status))") }
+            if stopping { log("closed the session") }
         } catch {
             log("\(error)")
         }
@@ -597,7 +693,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 throw GitHubError(step: "read messages", status: answer.status)
             }
             // Not at once: a runner that cannot take a job would start a VM a second.
-            if answer.status == 202 && recount { recountOnce() }
+            if answer.status == 202 && recount && !held { recountOnce() }
             backoff.reset()
             sessionBackoff.reset()
             setConnection(.connected)
@@ -631,6 +727,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 log("a message could not be read; skipped")
             }
             recounts = 0
+            held = false
             if envelope.statistics != nil { statistics = envelope.statistics }
             scale(envelope.statistics)
         }
@@ -687,13 +784,19 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         return (config, jit.runner?.id)
     }
 
-    /// A runner that took no job stays registered and offline at GitHub until removed.
-    private func removeRegistration(_ runner: Int64) async {
-        let step = "remove a runner that took no job"
+    /// A runner that took no job stays registered and offline at GitHub until
+    /// removed. One whose job Catflap cut holds that job in progress until then.
+    private func removeRegistration(_ runner: Int64, why: String) async {
+        let step = "remove a runner"
+        removing += 1
+        defer {
+            removing -= 1
+            settle()
+        }
         do {
             let answer = try await service("DELETE", "_apis/distributedtask/pools/0/agents/\(runner)", step: step)
             guard answer.status == 204 else { return log("\(GitHubError(step: step, status: answer.status))") }
-            log("removed runner \(runner): it took no job")
+            log("removed runner \(runner): \(why)")
         } catch {
             if !(error is CancellationError) { log("\(error)") }
         }

@@ -27,8 +27,10 @@ struct LoginItem: LoginSwitch {
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     installMainMenu(app)
+    // TERM and INT quit as the menu's Quit does.
+    let signals = StopSignals { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     app.run()
-    exit(0)
+    withExtendedLifetime(signals) { exit(0) }
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
