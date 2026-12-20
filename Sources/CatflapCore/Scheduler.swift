@@ -84,7 +84,7 @@ public struct Offer: Sendable {
 /// What a scheduler tells of a job. Shown, never acted on.
 public struct JobLabel: Sendable, Equatable {
     public var repository: String?
-    /// The job's name, or the scale set's until a job is named.
+    /// The job's name, or `Waiting for a job` until a message names it.
     public var name: String
     /// What the job runs for: `PR 2903`, or a branch or tag like `main`.
     public var ref: String?
@@ -100,8 +100,14 @@ public struct JobLabel: Sendable, Equatable {
 
     public static let maxShortRef = 18
 
-    /// The row's words without the ref: `acme/app: build`.
-    public var text: String { Offer.cleanLabel(repository.map { "\($0): \(name)" } ?? name) }
+    /// A runner started for a job no message has named yet.
+    public static let unnamed = JobLabel(name: "Waiting for a job")
+
+    /// The row's words without the ref: `app: build`. The owner is left out
+    /// so the name fits; the details show `acme/app`.
+    public var text: String {
+        Offer.cleanLabel(repository.map { "\($0.split(separator: "/").last.map(String.init) ?? $0): \(name)" } ?? name)
+    }
 
     /// The ref as a row shows it: past 18 characters, cut in the middle, so
     /// `feature/…-cleanup` keeps both ends.
@@ -112,7 +118,7 @@ public struct JobLabel: Sendable, Equatable {
         return ref.prefix(keep - keep / 2) + "…" + ref.suffix(keep / 2)
     }
 
-    /// The name and its ref, for a notification: `acme/app: build (PR 2903)`.
+    /// The name and its ref, for a notification: `app: build (PR 2903)`.
     public var titled: String { shortRef.map { "\(text) (\($0))" } ?? text }
 
     /// Each part cleaned and cut on its own, so a long name never cuts the ref.

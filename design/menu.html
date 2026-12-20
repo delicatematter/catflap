@@ -4,7 +4,7 @@
   .top{display:flex;gap:40px}
   .bottom{display:flex;gap:40px;margin-top:40px;align-items:flex-start;justify-content:space-between}
   .z{zoom:2}
-  .desk{position:relative;width:380px;height:440px;overflow:hidden;border-radius:6px}
+  .desk{position:relative;width:460px;height:440px;overflow:hidden;border-radius:6px}
   .desk.dark{background:linear-gradient(160deg,#1d2b4f,#3b2a55 55%,#5a3346);color:#fff}
   .desk.light{background:linear-gradient(160deg,#a9c6ec,#e8d3e6 55%,#f6d8bf);color:#000}
   .blob{position:absolute;border-radius:50%;filter:blur(18px);opacity:.75}
@@ -34,14 +34,16 @@
   .state .strip .menubar{justify-content:center}
   .big{color:#f5f5f7;padding:6px}
   .sym{display:inline-block;width:12px;height:12px;background:currentColor;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center}
-  .menu{position:absolute;top:27px;right:6px;width:340px;padding:5px 0;border-radius:10px;font-size:13px;line-height:16px;backdrop-filter:blur(30px) saturate(1.6)}
+  .menu{position:absolute;top:27px;right:6px;width:420px;padding:5px 0;border-radius:10px;font-size:13px;line-height:16px;backdrop-filter:blur(30px) saturate(1.6)}
   .dark .menu{background:rgba(36,36,40,.72);box-shadow:0 0 0 .5px rgba(255,255,255,.18) inset,0 0 0 .5px rgba(0,0,0,.8),0 10px 30px rgba(0,0,0,.45);--sec:rgba(255,255,255,.5);--sepc:rgba(255,255,255,.12);--hl:#2a62d6;--track:rgba(255,255,255,.18);--fill:rgba(255,255,255,.75)}
   .light .menu{background:rgba(246,246,248,.78);box-shadow:0 0 0 .5px rgba(0,0,0,.18),0 10px 30px rgba(0,0,0,.22);--sec:rgba(0,0,0,.45);--sepc:rgba(0,0,0,.1);--hl:#2f74f0;--track:rgba(0,0,0,.13);--fill:rgba(0,0,0,.6)}
   .row{height:22px;margin:0 5px;padding:0 9px 0 0;border-radius:6px;display:flex;align-items:center;white-space:nowrap}
   .gut{width:22px;flex:none;display:flex;justify-content:center;align-items:center}
   .gut img{width:16px;height:16px}
   .row .name{flex:1;overflow:hidden}
-  .vm{display:grid;grid-template-columns:22px 1fr 40px 92px 50px;column-gap:0}
+  .vm{display:grid;grid-template-columns:22px 1fr 40px 92px 50px 16px;column-gap:0}
+  .chev{text-align:right}
+  .detail{height:18px;font-size:12px;color:var(--sec)}.detail .name{padding-left:12px}
   .num{font-variant-numeric:tabular-nums}
   .t{text-align:right}
   .cpu{display:flex;align-items:center;gap:5px;justify-content:flex-end}
@@ -85,14 +87,21 @@
     <div class="row head"><span class="gut"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPgogIDxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYmciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj4KICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI0ZBRjdFRiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0VGRUFEQyIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPgogIDxyZWN0IHg9IjEwMCIgeT0iMTAwIiB3aWR0aD0iODI0IiBoZWlnaHQ9IjgyNCIgcng9IjE4NSIgZmlsbD0idXJsKCNiZykiLz4KICAgIDxyZWN0IHg9IjI1MiIgeT0iMjUyIiB3aWR0aD0iNTIwIiBoZWlnaHQ9IjUyMCIgcng9IjEyMCIgZmlsbD0iIzNBMzUyRSIvPgogICAgPGcgZmlsbD0iI0ZCRjNFMiIgc3Ryb2tlPSIjRkJGM0UyIiBzdHJva2Utd2lkdGg9IjIxLjAwMDAwMDAwMDAwMDAwNCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIzNzQsNTczLjIgMzk4LDQ0MyA0ODgsNTIxLjcyIi8+PHBvbHlnb24gcG9pbnRzPSI2NTAsNTczLjIgNjI2LDQ0MyA1MzYsNTIxLjcyIi8+PC9nPgogICAgPHJlY3QgeD0iMzYyIiB5PSI1MDMiIHdpZHRoPSIzMDAiIGhlaWdodD0iMjM0IiByeD0iOTguMjgiIGZpbGw9IiNGQkYzRTIiLz48ZyBmaWxsPSIjM0EzNTJFIj48ZWxsaXBzZSBjeD0iNDUyIiBjeT0iNjI0LjY4IiByeD0iMTYuNSIgcnk9IjIxLjAwMDAwMDAwMDAwMDAwNCIvPjxlbGxpcHNlIGN4PSI1NzIiIGN5PSI2MjQuNjgiIHJ4PSIxNi41IiByeT0iMjEuMDAwMDAwMDAwMDAwMDA0Ii8+PC9nPgogICAgPHBhdGggZD0iTTQ5OC41IDY1OS43OCBoMjcgbC0xMy41IDE1IHoiIGZpbGw9IiNFMDhBNUEiIHN0cm9rZT0iI0UwOEE1QSIgc3Ryb2tlLXdpZHRoPSI3LjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICAgIDxyZWN0IHg9IjI1MiIgeT0iMjUyIiB3aWR0aD0iNTIwIiBoZWlnaHQ9IjUyMCIgcng9IjEyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRDlBMjNBIiBzdHJva2Utd2lkdGg9IjYwIi8+CiAgICA8cG9seWdvbiBwb2ludHM9IjMzMCwyOTAgNjk0LDI5MCA3MzAsMzkwIDI5NCwzOTAiIGZpbGw9IiNGMkMzNUIiIHN0cm9rZT0iI0YyQzM1QiIgc3Ryb2tlLXdpZHRoPSI0MCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPgo="></span><span class="name strong">Catflap</span><span class="right"><i class="dot green"></i>Running</span></div>
     <div class="sep"></div>
     
-  <div class="row vm "><span class="gut"></span><span class="name">app · image</span><span class="num t">12:41</span>
-    <span class="cpu"><span class="meter"><b style="width:58%"></b></span><span class="num">9.2 cores</span></span>
-    <span class="num mem">6.1 GB</span></div>
-    
-  <div class="row vm hl"><span class="gut"></span><span class="name">app · image</span><span class="num t">03:07</span>
-    <span class="cpu"><span class="meter"><b style="width:25%"></b></span><span class="num">4.0 cores</span></span>
-    <span class="num mem"><span class="stop">Stop</span></span></div>
-    <div class="row"><span class="gut"></span><span class="name sec">Idle</span></div>
+  <div class="row vm hl"><span class="gut"></span><span class="name">app: build <span class="sec">PR 2903</span></span><span class="num t">3:12</span>
+    <span class="cpu"><span class="meter"><b style="width:38%"></b></span><span class="num">1.5/4</span></span>
+    <span class="num mem">2.0/8 GB</span><span class="chev">›</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">acme/app</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">build</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">PR 2903</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Run 20000000078</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Running 3m 12s</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Time limit in 56m 48s</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">CPU 1.5 of 4 cores</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Memory 2.0 of 8 GB</span></div>
+  <div class="row vm "><span class="gut"></span><span class="name">web: test <span class="sec">main</span></span><span class="num t">0:47</span>
+    <span class="cpu"><span class="meter"><b style="width:78%"></b></span><span class="num">3.1/4</span></span>
+    <span class="num mem">4.7/8 GB</span><span class="chev">›</span></div>
+    <div class="row"><span class="gut"></span><span class="name">Waiting for a job</span><span class="right"><span class="sec">Starting</span> ›</span></div>
     <div class="sep"></div>
     <div class="row tot sec"><span class="gut"></span><span class="half"><span class="meter"><b style="width:82%"></b></span><span class="num">13.2 of 16 cores</span></span><span class="half"><span class="meter"><b style="width:29%"></b></span><span class="num">9.3 of 32 GB</span></span></div>
     <div class="sep"></div>
@@ -121,14 +130,21 @@
     <div class="row head"><span class="gut"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPgogIDxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iYmciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj4KICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI0ZBRjdFRiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0VGRUFEQyIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPgogIDxyZWN0IHg9IjEwMCIgeT0iMTAwIiB3aWR0aD0iODI0IiBoZWlnaHQ9IjgyNCIgcng9IjE4NSIgZmlsbD0idXJsKCNiZykiLz4KICAgIDxyZWN0IHg9IjI1MiIgeT0iMjUyIiB3aWR0aD0iNTIwIiBoZWlnaHQ9IjUyMCIgcng9IjEyMCIgZmlsbD0iIzNBMzUyRSIvPgogICAgPGcgZmlsbD0iI0ZCRjNFMiIgc3Ryb2tlPSIjRkJGM0UyIiBzdHJva2Utd2lkdGg9IjIxLjAwMDAwMDAwMDAwMDAwNCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIzNzQsNTczLjIgMzk4LDQ0MyA0ODgsNTIxLjcyIi8+PHBvbHlnb24gcG9pbnRzPSI2NTAsNTczLjIgNjI2LDQ0MyA1MzYsNTIxLjcyIi8+PC9nPgogICAgPHJlY3QgeD0iMzYyIiB5PSI1MDMiIHdpZHRoPSIzMDAiIGhlaWdodD0iMjM0IiByeD0iOTguMjgiIGZpbGw9IiNGQkYzRTIiLz48ZyBmaWxsPSIjM0EzNTJFIj48ZWxsaXBzZSBjeD0iNDUyIiBjeT0iNjI0LjY4IiByeD0iMTYuNSIgcnk9IjIxLjAwMDAwMDAwMDAwMDAwNCIvPjxlbGxpcHNlIGN4PSI1NzIiIGN5PSI2MjQuNjgiIHJ4PSIxNi41IiByeT0iMjEuMDAwMDAwMDAwMDAwMDA0Ii8+PC9nPgogICAgPHBhdGggZD0iTTQ5OC41IDY1OS43OCBoMjcgbC0xMy41IDE1IHoiIGZpbGw9IiNFMDhBNUEiIHN0cm9rZT0iI0UwOEE1QSIgc3Ryb2tlLXdpZHRoPSI3LjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICAgIDxyZWN0IHg9IjI1MiIgeT0iMjUyIiB3aWR0aD0iNTIwIiBoZWlnaHQ9IjUyMCIgcng9IjEyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRDlBMjNBIiBzdHJva2Utd2lkdGg9IjYwIi8+CiAgICA8cG9seWdvbiBwb2ludHM9IjMzMCwyOTAgNjk0LDI5MCA3MzAsMzkwIDI5NCwzOTAiIGZpbGw9IiNGMkMzNUIiIHN0cm9rZT0iI0YyQzM1QiIgc3Ryb2tlLXdpZHRoPSI0MCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPgo="></span><span class="name strong">Catflap</span><span class="right"><i class="dot green"></i>Running</span></div>
     <div class="sep"></div>
     
-  <div class="row vm "><span class="gut"></span><span class="name">app · image</span><span class="num t">12:41</span>
-    <span class="cpu"><span class="meter"><b style="width:58%"></b></span><span class="num">9.2 cores</span></span>
-    <span class="num mem">6.1 GB</span></div>
-    
-  <div class="row vm hl"><span class="gut"></span><span class="name">app · image</span><span class="num t">03:07</span>
-    <span class="cpu"><span class="meter"><b style="width:25%"></b></span><span class="num">4.0 cores</span></span>
-    <span class="num mem"><span class="stop">Stop</span></span></div>
-    <div class="row"><span class="gut"></span><span class="name sec">Idle</span></div>
+  <div class="row vm hl"><span class="gut"></span><span class="name">app: build <span class="sec">PR 2903</span></span><span class="num t">3:12</span>
+    <span class="cpu"><span class="meter"><b style="width:38%"></b></span><span class="num">1.5/4</span></span>
+    <span class="num mem">2.0/8 GB</span><span class="chev">›</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">acme/app</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">build</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">PR 2903</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Run 20000000078</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Running 3m 12s</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Time limit in 56m 48s</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">CPU 1.5 of 4 cores</span></div>
+    <div class="row detail"><span class="gut"></span><span class="name">Memory 2.0 of 8 GB</span></div>
+  <div class="row vm "><span class="gut"></span><span class="name">web: test <span class="sec">main</span></span><span class="num t">0:47</span>
+    <span class="cpu"><span class="meter"><b style="width:78%"></b></span><span class="num">3.1/4</span></span>
+    <span class="num mem">4.7/8 GB</span><span class="chev">›</span></div>
+    <div class="row"><span class="gut"></span><span class="name">Waiting for a job</span><span class="right"><span class="sec">Starting</span> ›</span></div>
     <div class="sep"></div>
     <div class="row tot sec"><span class="gut"></span><span class="half"><span class="meter"><b style="width:82%"></b></span><span class="num">13.2 of 16 cores</span></span><span class="half"><span class="meter"><b style="width:29%"></b></span><span class="num">9.3 of 32 GB</span></span></div>
     <div class="sep"></div>

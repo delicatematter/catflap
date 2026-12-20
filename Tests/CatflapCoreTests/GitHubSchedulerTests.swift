@@ -65,7 +65,7 @@ extension VMSuites {
             #expect(name.wholeMatch(of: /catflap-[0-9a-f]{16}/) != nil)
             let jit = Data("jit-for-\(name)".utf8).base64EncodedString()
             #expect(try #require(g.jobBoots.first).config.contains("CATFLAP_OFFER=\(Data(jit.utf8).base64EncodedString())"))
-            #expect(await g.state().vms.first?.label == "acme/app: build")
+            #expect(await g.state().vms.first?.label == "app: build")
             try await g.waitForPolls()
             #expect(g.jobBoots.count == 1)
             await g.shutDown()
@@ -256,7 +256,7 @@ extension VMSuites {
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAvailable", 41)])
             try await waitFor { g.jobBoots.count == 1 }
-            #expect(await g.state().vms.first?.label == "acme/app: build")
+            #expect(await g.state().vms.first?.label == "app: build")
             await g.shutDown()
         }
 
@@ -265,7 +265,7 @@ extension VMSuites {
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAssigned", 77, repo: "acme/web", name: "test")])
             try await waitFor { g.jobBoots.count == 1 }
-            #expect(await g.state().vms.first?.label == "acme/web: test")
+            #expect(await g.state().vms.first?.label == "web: test")
             #expect(g.github.count("POST", "/acquirejobs") == 0)
             await g.shutDown()
         }
@@ -309,7 +309,8 @@ extension VMSuites {
             g.github.push([g.github.job("JobAvailable", 1, repo: "$(touch /tmp/x)\u{1b}[2J../../etc", name: "%@%n%s")])
             try await waitFor { g.jobBoots.count == 1 }
             let label = try #require(await g.state().vms.first?.label)
-            #expect(label == "$(touch /tmp/x)[2J../../etc: %@%n%s")
+            #expect(label == "etc: %@%n%s", "the row leaves out the owner")
+            #expect(await g.state().vms.first?.job.repository == "$(touch /tmp/x)[2J../../etc")
             let boot = try #require(g.jobBoots.first)
             #expect(boot.spec.cpus == 3, "settings, not GitHub, size the VM")
             #expect(!boot.config.contains("touch"))
@@ -438,7 +439,7 @@ extension VMSuites {
             try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 999, runner: runner, repo: "acme/web", name: "lint")])
-            try await waitForAsync { await g.state().vms.first?.label == "acme/web: lint" }
+            try await waitForAsync { await g.state().vms.first?.label == "web: lint" }
             g.clock.advance(by: .seconds(5 * 60))
             try await g.waitForPolls()
             #expect(await g.state().recent.isEmpty, "the start limit no longer holds")
@@ -458,10 +459,10 @@ extension VMSuites {
             let model = MenuModel(
                 state: await g.state(), running: true, check: .passed, checkLines: [],
                 settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date())
-            let pr = try #require(model.vms.first { $0.label == "acme/web: test" })
+            let pr = try #require(model.vms.first { $0.label == "web: test" })
             #expect(pr.ref == "PR 2903")
             #expect(Array(pr.details.prefix(4)) == ["acme/web", "test", "PR 2903", "Run 20000000077"])
-            let push = try #require(model.vms.first { $0.label == "acme/app: release" })
+            let push = try #require(model.vms.first { $0.label == "app: release" })
             #expect(push.ref == "main")
             #expect(Array(push.details.prefix(4)) == ["acme/app", "release", "main", "Run 20000000078"])
             // Only the scale set's calls: nothing asks GitHub about a run or a pull request.
@@ -501,6 +502,28 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// Issue 55: never the runner's bare name.
+        @Test func aVMStartedFromTheAssignedCountReadsWaitingForAJobUntilItsJobIsNamed() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            g.github.assignWithoutMessage([101])
+            try await waitFor { g.jobBoots.count == 1 }
+            func row() async -> MenuModel.VMRow? {
+                MenuModel(
+                    state: await g.state(), running: true, check: .passed, checkLines: [],
+                    settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date()
+                ).vms.first
+            }
+            #expect(await row()?.label == "Waiting for a job")
+            #expect(await row()?.ref == nil)
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([
+                g.github.job("JobStarted", 101, runner: runner, repo: "acme/web", name: "lint", ref: "refs/pull/12/merge")
+            ])
+            try await waitForAsync { await row()?.label == "web: lint" }
+            #expect(await row()?.ref == "PR 12")
+            await g.shutDown()
+        }
+
         @Test func jobsAssignedBeforeTheSessionOpenedStartVMs() async throws {
             let g = try GitHubServed(maxVMs: 4)
             g.github.assignWithoutMessage([101, 102, 103, 104])
@@ -508,11 +531,11 @@ extension VMSuites {
             #expect(g.logged.lines.contains("github: 4 assigned, starting 4"), "\(g.logged.lines)")
             #expect(Set(g.github.runnerNames).count == 4)
             #expect(g.github.count("POST", "/acquirejobs") == 0)
-            #expect(await g.state().vms.allSatisfy { $0.label == "catflap-test" }, "no message has named a job yet")
+            #expect(await g.state().vms.allSatisfy { $0.label == "Waiting for a job" }, "no message has named a job yet")
 
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 102, runner: runner, repo: "acme/web", name: "lint")])
-            try await waitForAsync { await g.state().vms.contains { $0.label == "acme/web: lint" } }
+            try await waitForAsync { await g.state().vms.contains { $0.label == "web: lint" } }
             try await g.waitForPolls()
             #expect(g.jobBoots.count == 4)
             await g.shutDown()
@@ -623,7 +646,7 @@ extension VMSuites {
             try await waitFor { g.jobBoots.count == 1 }
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 101, runner: runner)])
-            try await waitForAsync { await g.state().vms.first?.label == "acme/app: build" }
+            try await waitForAsync { await g.state().vms.first?.label == "app: build" }
             // It ends before GitHub says the job completed: the count still holds it.
             g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
             try await waitForAsync { await g.state().recent.count == 1 }

@@ -8,7 +8,8 @@ import CatflapCore
         case menuOpen(Bool)
     }
 
-    let item: NSStatusItem
+    /// Nil in tests, which draw no status bar.
+    let item: NSStatusItem?
     let menu = NSMenu()
     private let model: () -> MenuModel
     private let logs: () -> [LogBook.Entry]
@@ -17,18 +18,23 @@ import CatflapCore
     private var keys: [String] = []
     private var timer: Timer?
     private var isOpen = false
+    /// Job rows whose details show below them, until the menu closes.
+    private var open: Set<UUID> = []
 
-    init(model: @escaping () -> MenuModel, logs: @escaping () -> [LogBook.Entry], act: @escaping (Command) -> Void) {
+    init(
+        model: @escaping () -> MenuModel, logs: @escaping () -> [LogBook.Entry], inStatusBar: Bool = true,
+        act: @escaping (Command) -> Void
+    ) {
         self.model = model
         self.logs = logs
         self.act = act
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item = inStatusBar ? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) : nil
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
-        item.menu = menu
-        item.button?.imagePosition = .imageLeft
-        item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        item?.menu = menu
+        item?.button?.imagePosition = .imageLeft
+        item?.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         refresh()
     }
 
@@ -36,9 +42,9 @@ import CatflapCore
     func refresh() {
         let m = model()
         if m.glyph != shown?.glyph {
-            item.button?.image = Glyph.image(m.glyph)
-            if case .cat(let n) = m.glyph { item.button?.title = "\(n)" } else { item.button?.title = "" }
-            item.button?.setAccessibilityLabel("Catflap \(m.word.rawValue)")
+            item?.button?.image = Glyph.image(m.glyph)
+            if case .cat(let n) = m.glyph { item?.button?.title = "\(n)" } else { item?.button?.title = "" }
+            item?.button?.setAccessibilityLabel("Catflap \(m.word.rawValue)")
         }
         shown = m
         if isOpen || menu.items.isEmpty { fill(m) }
@@ -60,6 +66,7 @@ import CatflapCore
     func menuDidClose(_ menu: NSMenu) {
         act(.menuOpen(false))
         isOpen = false
+        open = []
         timer?.invalidate()
         timer = nil
         highlight(nil)
@@ -87,7 +94,7 @@ import CatflapCore
         }
     }
 
-    static func entries(_ m: MenuModel) -> [Entry] {
+    static func entries(_ m: MenuModel, open: Set<UUID>) -> [Entry] {
         var out: [Entry] = [.row(.header(m.word))] + (m.problem.map { [.row(.problem($0))] } ?? []) + [.separator]
         let actions = { (list: [MenuModel.Action]) -> [Entry] in
             list.map {
@@ -104,7 +111,10 @@ import CatflapCore
             return out + actions(m.actions.filter { $0 != .checkIsolation })
         }
         if !m.vms.isEmpty {
-            out += m.vms.map { .row(.vm($0)) }
+            for v in m.vms {
+                out.append(.row(.vm(v)))
+                if open.contains(v.id) { out += v.details.enumerated().map { .row(.detail(v.id, $0, $1)) } }
+            }
             if let t = m.totals { out += [.separator, .row(.totals(t))] }
             out.append(.separator)
         }
@@ -122,6 +132,12 @@ import CatflapCore
             seen[$0.key] = n + 1
             return n == 0 ? $0.key : "\($0.key) #\(n)"
         }
+    }
+
+    /// Opens or folds a job row's details. The menu stays open.
+    func toggle(_ id: UUID) {
+        if open.remove(id) == nil { open.insert(id) }
+        fill(model())
     }
 
     /// Makes `menu`'s items match `list`: an item whose key stays keeps its
@@ -149,7 +165,7 @@ import CatflapCore
     /// Updates the items in place, so an open menu keeps its highlight; rows
     /// that come or go are added or removed alone.
     private func fill(_ m: MenuModel) {
-        let list = Self.entries(m)
+        let list = Self.entries(m, open: open)
         let entries = logs()
         let logged = Set(entries.map(\.id))
         let new = Self.keys(list)
@@ -159,7 +175,7 @@ import CatflapCore
                 case .separator:
                     return .separator()
                 case .row(let r):
-                    return Self.item(r, logged: logged) { [weak self] in self?.act($0) }
+                    return Self.item(r, logged: logged, act: { [weak self] in self?.act($0) }, toggle: { [weak self] in self?.toggle($0) })
                 case .action(let a):
                     let item = NSMenuItem(title: a.rawValue, action: #selector(choose(_:)), keyEquivalent: "")
                     item.target = self
@@ -180,16 +196,18 @@ import CatflapCore
             switch entry {
             case .row(let r):
                 (item.view as? RowView)?.row = r
-                if case .vm(let v) = r { (item.submenu as? JobMenu)?.update(v, hasLog: logged.contains(v.id)) }
+                if case .vm(let v) = r { (item.submenu as? JobMenu)?.update(hasLog: logged.contains(v.id)) }
             case .action(let a): configure(item, a, entries)
             case .separator: break
             }
         }
     }
 
-    /// A drawn row's item. A click on a VM row only opens its job's submenu;
-    /// Check Isolation, Start at Login and Notifications are actions.
-    static func item(_ r: RowView.Row, logged: Set<UUID>, act: @escaping (Command) -> Void) -> NSMenuItem {
+    /// A drawn row's item. A click on a job row only opens or folds its
+    /// details; Check Isolation, Start at Login and Notifications are actions.
+    static func item(
+        _ r: RowView.Row, logged: Set<UUID>, act: @escaping (Command) -> Void, toggle: @escaping (UUID) -> Void = { _ in }
+    ) -> NSMenuItem {
         let item = NSMenuItem()
         item.view = RowView(
             r,
@@ -198,13 +216,14 @@ import CatflapCore
                 case .check: act(.checkIsolation)
                 case .login(let on, _): act(.startAtLogin(!on))
                 case .notifications(let on): act(.notifications(!on))
+                case .vm(let v): toggle(v.id)
                 default: break
                 }
             })
         switch r {
         case .vm(let v):
             item.isEnabled = v.stoppable
-            if v.stoppable { item.submenu = JobMenu(v, hasLog: logged.contains(v.id), act: act) }
+            if v.stoppable { item.submenu = JobMenu(v.id, hasLog: logged.contains(v.id), act: act) }
         case .check, .login, .notifications: item.isEnabled = true
         default: item.isEnabled = false
         }

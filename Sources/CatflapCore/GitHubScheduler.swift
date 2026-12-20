@@ -361,7 +361,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         assigned.removeAll { $0.job == job }
     }
 
-    /// With no job, the row shows the scale set's name until its job starts.
+    /// With no job, the row reads `Waiting for a job` until its job starts.
     private func makeOffer(_ job: Waiting?) async {
         let name = "catflap-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
         // Held before the call, so a JobAssigned that comes meanwhile adds no second runner.
@@ -373,7 +373,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 return
             }
             runners[name]?.registration = registration
-            deliver(Offer(id: Offer.ID(name), label: job?.label ?? JobLabel(name: target.name), config: Data(config.utf8)))
+            deliver(Offer(id: Offer.ID(name), label: job?.label ?? .unnamed, config: Data(config.utf8)))
         } catch {
             runners[name] = nil
             if !(error is CancellationError) { log("\(error)") }

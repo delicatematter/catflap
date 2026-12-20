@@ -99,14 +99,24 @@ public protocol TokenStore: Sendable {
     @discardableResult func remove() throws -> Bool
 }
 
+/// Secrets by account. Tests use a stand-in: a test that reaches the login
+/// keychain can raise a prompt or ask to unlock it.
+public protocol SecretStore: Sendable {
+    func set(_ secret: String, account: String) throws
+    func get(account: String) throws -> String?
+    func remove(account: String) throws -> Bool
+}
+
+extension Keychain: SecretStore {}
+
 /// The owner's GitHub token, as the Settings window and `catflap credential` keep it.
 public struct GitHubCredential: TokenStore {
-    public var keychain: Keychain
+    public var store: any SecretStore
 
-    public init(keychain: Keychain = Keychain()) { self.keychain = keychain }
+    public init(store: any SecretStore = Keychain()) { self.store = store }
 
-    public func token() throws -> String? { try keychain.get(account: "github") }
-    public func set(_ input: Data) throws { try keychain.set(try readGitHubToken(input), account: "github") }
+    public func token() throws -> String? { try store.get(account: "github") }
+    public func set(_ input: Data) throws { try store.set(try readGitHubToken(input), account: "github") }
     /// False if there was none.
-    @discardableResult public func remove() throws -> Bool { try keychain.remove(account: "github") }
+    @discardableResult public func remove() throws -> Bool { try store.remove(account: "github") }
 }

@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import os
 import Testing
-import Security
 
 @testable import CatflapCore
 @testable import CatflapHost
@@ -890,10 +889,10 @@ extension VMSuites {
             b.scheduler.add(
                 "1", job: JobLabel(repository: "acme/app", name: "build", ref: "PR 2903", run: "Run 20000000078"))
             try await until { b.notifier.posted.count == 1 }
-            #expect(b.notifier.posted == ["acme/app: build (PR 2903) started"])
+            #expect(b.notifier.posted == ["app: build (PR 2903) started"])
             b.bar.stop(b.model().vms[0].id)
             try await until { b.notifier.posted.count == 2 }
-            #expect(b.notifier.posted[1].hasPrefix("acme/app: build (PR 2903) stopped"))
+            #expect(b.notifier.posted[1].hasPrefix("app: build (PR 2903) stopped"))
             await b.shutDown()
         }
 
@@ -1496,33 +1495,28 @@ extension VMSuites {
     }
 }
 
+/// Secrets in memory. No test reaches the login keychain.
+final class MemorySecrets: SecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var secrets: [String: String] = [:]
+
+    func set(_ secret: String, account: String) throws { lock.withLock { secrets[account] = secret } }
+    func get(account: String) throws -> String? { lock.withLock { secrets[account] } }
+    func remove(account: String) throws -> Bool { lock.withLock { secrets.removeValue(forKey: account) != nil } }
+}
+
 @Suite struct TokenStoreTests {
-    /// A throwaway service, so no stored token is touched; removed after.
-    let keychain = Keychain(service: "com.delicatematter.catflap.test-\(UUID().uuidString)")
-
-    func created() -> Date? {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychain.service,
-            kSecAttrAccount as String: "github", kSecReturnAttributes as String: true,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
-        return (item as? [String: Any])?[kSecAttrCreationDate as String] as? Date
-    }
-
-    @Test func aNewTokenReplacesTheOldInPlaceAndATypoKeepsIt() throws {
-        let store = GitHubCredential(keychain: keychain)
-        defer { _ = try? store.remove() }
+    @Test func aNewTokenReplacesTheOldAndATypoKeepsIt() throws {
+        let store = GitHubCredential(store: MemorySecrets())
         let first = "ghp_" + String(repeating: "Fake1", count: 8)
         let second = "ghp_" + String(repeating: "Fake2", count: 8)
         try store.set(Data(first.utf8))
-        let made = try #require(created())
         #expect(throws: CatflapError.self) { try store.set(Data("not a token".utf8)) }
         #expect(try store.token() == first)
-        Thread.sleep(forTimeInterval: 1.1)
         try store.set(Data(second.utf8))
         #expect(try store.token() == second)
-        #expect(created() == made, "updated in place, not deleted and added")
+        #expect(try store.remove())
+        #expect(try store.token() == nil)
     }
 }
 

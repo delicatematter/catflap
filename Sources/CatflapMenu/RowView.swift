@@ -9,6 +9,8 @@ final class RowView: NSView {
         /// Under the state: why a scheduler is not connected.
         case problem(String)
         case vm(MenuModel.VMRow)
+        /// One of an open job row's detail lines, below it.
+        case detail(UUID, Int, String)
         case totals(MenuModel.Totals)
         case section(String)
         case recent(MenuModel.RecentRow)
@@ -27,6 +29,7 @@ final class RowView: NSView {
             case .header: "header"
             case .problem: "problem"
             case .vm(let r): "vm \(r.id)"
+            case .detail(let id, let i, _): "detail \(id) \(i)"
             case .totals: "totals"
             case .section(let s): "section \(s)"
             case .recent(let r): "recent \(r.id)"
@@ -38,7 +41,7 @@ final class RowView: NSView {
         }
     }
 
-    static let width: CGFloat = 340
+    static let width: CGFloat = 420
     /// Where text starts, in line with the standard items' titles.
     static let textX: CGFloat = 30
     /// In line with the key equivalents.
@@ -49,6 +52,7 @@ final class RowView: NSView {
     static let cpuRight = valuesRight - 68 - 10
     static let timeRight = cpuRight - 76
     static let runningLabelWidth = timeRight - 44 - textX
+    static let detailIndent: CGFloat = 12
 
     var row: Row { didSet { if row != oldValue { needsDisplay = true } } }
     /// The pointer is on this row.
@@ -58,7 +62,11 @@ final class RowView: NSView {
     init(_ row: Row, press: ((Row) -> Void)? = nil) {
         self.row = row
         self.press = press
-        let height: CGFloat = if case .section = row { 20 } else { 22 }
+        let height: CGFloat = switch row {
+        case .section: 20
+        case .detail: 18
+        default: 22
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: height))
     }
 
@@ -68,11 +76,13 @@ final class RowView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         switch row {
-        case .check, .login, .notifications: break
-        default: return super.mouseUp(with: event)
+        case .check, .login, .notifications:
+            enclosingMenuItem?.menu?.cancelTracking()
+            press?(row)
+        // Opens or folds the job's details; the menu stays open.
+        case .vm(let r) where r.stoppable: press?(row)
+        default: super.mouseUp(with: event)
         }
-        enclosingMenuItem?.menu?.cancelTracking()
-        press?(row)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -113,6 +123,9 @@ final class RowView: NSView {
             text(r.time, digits, primary, right: Self.timeRight)
             amount(r.cpu, digits, primary, right: Self.cpuRight, meterWidth: 22)
             amount(r.memory, digits, primary, right: Self.valuesRight, meterWidth: nil)
+        case .detail(_, _, let line):
+            let x = Self.textX + Self.detailIndent
+            text(line, .menuFont(ofSize: 12), secondary, x: x, maxWidth: Self.right - x)
         case .totals(let t):
             let half = (Self.right - Self.textX) / 2
             amount(t.cpu, digits, secondary, left: Self.textX)
