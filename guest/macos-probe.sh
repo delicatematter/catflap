@@ -9,7 +9,7 @@ tcp() { # kind label host port [4|6] [silent]
 		case "$err" in
 		*refused*) r=refused ;;
 		# On the guest's own link an address nobody holds stays silent.
-		*"timed out"*) if [ -n "${6:-}" ]; then r=no-answer; else r=timeout; fi ;;
+		*"timed out"*) if [ -n "${6:-}" ]; then r=no-answer; else r='timeout'; fi ;;
 		# The guest has no route there, as for IPv6, which it has no address for.
 		*"No route to host"* | *"Network is unreachable"*) r=unreachable ;;
 		*) r=failed ;;

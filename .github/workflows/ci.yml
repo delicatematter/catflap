@@ -12,34 +12,37 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The runner image has Docker and no Go or shellcheck, so each job runs its tool
-# in the tool's own image. Docs: docs/architecture/ci.md.
+# Both kinds of machine that serve catflap-linux run these jobs: Catflap's VM,
+# and a Kubernetes runner in container mode, which runs only jobs with a
+# container and has no Docker for steps. Docs: docs/architecture/ci.md.
 jobs:
   relay:
     name: relay (gofmt, vet, test)
     runs-on: catflap
     timeout-minutes: 15
+    container: golang:1
+    defaults:
+      run:
+        working-directory: relay
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: gofmt, go vet, go test
         run: |
-          go_version=$(awk '$1 == "go" { print $2 }' relay/go.mod)
-          docker run --rm -v "$PWD/relay":/src -w /src "golang:${go_version}-alpine" sh -euc '
-            bad=$(gofmt -l .)
-            if [ -n "$bad" ]; then echo "not gofmt-clean:"; echo "$bad"; exit 1; fi
-            echo "gofmt: $(find . -name "*.go" | wc -l) files clean"
-            go vet ./...
-            status=0
-            go test -count=1 -v ./... >/tmp/test.log 2>&1 || status=$?
-            grep -v "^ *\(=== \|--- PASS\)" /tmp/test.log
-            echo "go test: $(grep -c "^ *--- PASS" /tmp/test.log) passed"
-            exit $status
-          '
+          bad=$(gofmt -l .)
+          if [ -n "$bad" ]; then echo "not gofmt-clean:"; echo "$bad"; exit 1; fi
+          echo "gofmt: $(find . -name "*.go" | wc -l) files clean"
+          go vet ./...
+          status=0
+          go test -count=1 -v ./... >"$RUNNER_TEMP/test.log" 2>&1 || status=$?
+          grep -v "^ *\(=== \|--- PASS\)" "$RUNNER_TEMP/test.log"
+          echo "go test: $(grep -c "^ *--- PASS" "$RUNNER_TEMP/test.log") passed"
+          exit $status
 
   shell:
     name: shell (syntax, shellcheck)
     runs-on: catflap
     timeout-minutes: 10
+    container: buildpack-deps:scm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: list shell files
@@ -57,8 +60,15 @@ jobs:
           done < "$RUNNER_TEMP/shell-files"
       - name: shellcheck
         run: |
-          # shellcheck takes each file's dialect from its shebang.
-          docker run --rm -v "$PWD":/src -w /src koalaman/shellcheck:v0.11.0 $(cat "$RUNNER_TEMP/shell-files")
+          # The newest release, for this machine's architecture.
+          tag=$(curl -fsSI https://github.com/koalaman/shellcheck/releases/latest | tr -d '\r' | sed -n 's|^location: .*/tag/||ip')
+          [ -n "$tag" ] || { echo "no shellcheck release found"; exit 1; }
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$tag/shellcheck-$tag.linux.$(uname -m).tar.gz" |
+            tar -xz -C "$RUNNER_TEMP"
+          sc=$RUNNER_TEMP/shellcheck-$tag/shellcheck
+          "$sc" --version
+          # Each file's dialect comes from its shebang.
+          xargs "$sc" < "$RUNNER_TEMP/shell-files"
       - name: release script checks
         run: sh scripts/release-test.sh
 

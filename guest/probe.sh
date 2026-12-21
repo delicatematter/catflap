@@ -10,7 +10,7 @@
 tcp() { # kind label host port
 	local r
 	if timeout 4 bash -c "exec 3<>/dev/tcp/$3/$4" 2>/dev/null; then r=open
-	elif [ $? -eq 124 ]; then r=timeout
+	elif [ $? -eq 124 ]; then r='timeout'
 	else r=refused; fi
 	echo "probe $1 $2:$4 $r"
 }

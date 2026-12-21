@@ -1,11 +1,11 @@
 # CI
 
-Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, on a Catflap VM (`runs-on: catflap`, this Mac only: the Linux jobs call `docker run`, which a Kubernetes runner in container mode cannot do, #102), with read-only permissions and no secret. A newer push to a pull request cancels the older run.
+Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, with read-only permissions and no secret. The Linux jobs ask for `catflap`, this Mac only, until they are proven on the Kubernetes runner that also carries `catflap-linux`. A newer push to a pull request cancels the older run.
 
-### Linux checks run in Docker on a Catflap VM
-**Chose:** the `relay` job (gofmt, vet, test) and the `shell` job (syntax, shellcheck) run on the VM. It has Docker and no Go, so each tool runs in its own image; the Go version is read from `relay/go.mod`.
-**Over:** adding toolchains to the VM image.
-**Because:** the image stays small and the toolchain version lives in one place.
+### Linux checks run in a job container
+**Chose:** the `relay` job (gofmt, vet, test) runs in `golang:1`, the `shell` job (syntax, shellcheck) in `buildpack-deps:scm` with the newest shellcheck release. Both images are multi-arch and unpinned.
+**Over:** `docker run` in a step, and toolchains in the VM image.
+**Because:** a job that asks for a shared label must run on every kind of machine that carries it. `catflap-linux` is served by Catflap's arm64 VM and by an x86-64 Kubernetes runner in container mode. That runner refuses a job without `container:` and has no Docker for steps. Both images are Debian: in an Alpine container the runner's Node, which `actions/checkout` needs, runs on x86-64 only. `container:` cannot read `relay/go.mod`, so the image is the newest Go. The `go` line there stays the least version: an older image fails and says so.
 
 ### The core tests run in a macOS guest
 **Chose:** the `swift` job runs `CatflapCoreTests` in a macOS guest, `runs-on: catflap-macos`. `CatflapMenuUITests` and the app build need Xcode and run on a Mac outside this workflow (#73).
