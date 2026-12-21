@@ -1,6 +1,6 @@
 # CI
 
-Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, on a Catflap VM (`runs-on: catflap`), with read-only permissions and no secret. A newer push to a pull request cancels the older run.
+Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, on a Catflap VM (`runs-on: catflap-linux`, the label every machine shares), with read-only permissions and no secret. A newer push to a pull request cancels the older run.
 
 ### Linux checks run in Docker on a Catflap VM
 **Chose:** the `relay` job (gofmt, vet, test) and the `shell` job (syntax, shellcheck) run on the VM. It has Docker and no Go, so each tool runs in its own image; the Go version is read from `relay/go.mod`.
