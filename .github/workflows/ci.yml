@@ -66,6 +66,10 @@ jobs:
     name: swift (CatflapCoreTests, macOS guest)
     runs-on: catflap-macos
     timeout-minutes: 30
+    # With Xcode in the base, swift would be Xcode's, and its test bundle does
+    # not load in the Command Line Tools' helper.
+    env:
+      DEVELOPER_DIR: /Library/Developer/CommandLineTools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: build
