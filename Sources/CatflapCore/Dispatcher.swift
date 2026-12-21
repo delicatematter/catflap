@@ -92,17 +92,22 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         public var startedAt: Date?
         public var endedAt: Date
         public var ending: Ending
+        /// The VM host found the job's scratch disk filled.
+        public var diskFull: Bool
 
-        public init(id: UUID, job: JobLabel, startedAt: Date?, endedAt: Date, ending: Ending) {
+        public init(id: UUID, job: JobLabel, startedAt: Date?, endedAt: Date, ending: Ending, diskFull: Bool = false) {
             self.id = id
             self.job = job
             self.startedAt = startedAt
             self.endedAt = endedAt
             self.ending = ending
+            self.diskFull = diskFull
         }
 
-        public init(id: UUID, label: String, startedAt: Date?, endedAt: Date, ending: Ending) {
-            self.init(id: id, job: JobLabel(name: label), startedAt: startedAt, endedAt: endedAt, ending: ending)
+        public init(id: UUID, label: String, startedAt: Date?, endedAt: Date, ending: Ending, diskFull: Bool = false) {
+            self.init(
+                id: id, job: JobLabel(name: label), startedAt: startedAt, endedAt: endedAt, ending: ending,
+                diskFull: diskFull)
         }
     }
 
@@ -610,7 +615,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     ) async {
         let startBy = OSAllocatedUnfairLock(initialState: startBy)
         let ending: Ending
-        let began = Flag(), over = Over()
+        let began = Flag(), over = Over(), filled = Flag()
         do {
             let clock = clock
             let outcome = try await supervisor.run(
@@ -620,7 +625,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                     jobLimit: jobLimit),
                 lifetime: startLimit + jobLimit,
                 prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
-                started: { Task { await self.markStarted(id) } },
+                started: { Task { await self.markStarted(id) } }, filled: { filled.set() },
                 output: { [output] in output(id, $0) })
             // Stopped after the job was over is not a timeout. The scheduler's
             // result decides: a job that succeeded finished and only its VM was
@@ -644,7 +649,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
         if case .failed = ending, !retired.isSet { pause(key.entry) }
         live.remove(key)
-        finish(id, ending)
+        // A job that succeeded has nothing for the note to explain.
+        finish(id, ending, diskFull: filled.isSet && ending != .outcome(.exited(0)))
         tell(scheduler, offer.id, ending)
     }
 
@@ -720,19 +726,21 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         publish.yield(state)
     }
 
-    private func finish(_ id: UUID, _ ending: Ending) {
+    private func finish(_ id: UUID, _ ending: Ending, diskFull: Bool) {
         tasks[id] = nil
         ended(id)
         if let i = state.vms.firstIndex(where: { $0.id == id }) {
             let vm = state.vms.remove(at: i)
             let endedAt = Date()
             state.recent.insert(
-                Ended(id: id, job: vm.job, startedAt: vm.startedAt, endedAt: endedAt, ending: ending), at: 0)
+                Ended(id: id, job: vm.job, startedAt: vm.startedAt, endedAt: endedAt, ending: ending, diskFull: diskFull),
+                at: 0)
             state.recent = Array(state.recent.prefix(Self.recentCount))
-            log("ended \(vm.label): \(ending)")
+            log("ended \(vm.label): \(ending)\(diskFull ? ", disk full" : "")")
             announce(
                 .ended(
-                    label: vm.job.titled, ending: ending, runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
+                    label: vm.job.titled, ending: ending, diskFull: diskFull,
+                    runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
         }
         publish.yield(state)
         releaseSlot(id)

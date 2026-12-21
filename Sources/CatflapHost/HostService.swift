@@ -93,7 +93,7 @@ public enum HostService {
             guard let id else { throw CatflapError("no id") }
             // Before the actor: the dead-man must see it even if the actor is stuck.
             core.deadlines.stopping(id)
-            try await core.finish(id, keepBase: xpc_dictionary_get_bool(m, "keep"))
+            xpc_dictionary_set_bool(reply, "diskFull", try await core.finish(id, keepBase: xpc_dictionary_get_bool(m, "keep")))
         case "leftovers":
             xpc_dictionary_set_string(reply, "names", await core.leftovers().joined(separator: "\n"))
         case "usage":

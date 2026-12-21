@@ -27,6 +27,14 @@ final class FakeEngine: Engine, @unchecked Sendable {
         }
         /// The config disk's bytes, read here only to test what the Mac wrote.
         var config: String { String(decoding: contents(handles.count - 1), as: UTF8.self) }
+        /// Allocates `share` of a job VM's scratch disk, as a job's writes do, without writing it.
+        func fillScratch(_ share: Double) {
+            let size = Double((try? handles[1].seekToEnd()) ?? 0)
+            var store = fstore_t(
+                fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0,
+                fst_length: off_t(size * share), fst_bytesalloc: 0)
+            _ = fcntl(handles[1].fileDescriptor, F_PREALLOCATE, &store)
+        }
     }
 
     let console: String

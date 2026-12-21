@@ -88,10 +88,10 @@ final class HostConnection: VMHost, @unchecked Sendable {
         xpc_dictionary_get_bool(try await ask(message("wait", id)).raw, "stopped")
     }
 
-    func finish(_ id: UUID, keepBase: Bool) async throws {
+    func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         let m = message("finish", id)
         xpc_dictionary_set_bool(m, "keep", keepBase)
-        _ = try await ask(m)
+        return xpc_dictionary_get_bool(try await ask(m).raw, "diskFull")
     }
 
     func leftovers() async throws -> [String] {

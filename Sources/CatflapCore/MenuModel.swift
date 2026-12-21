@@ -252,7 +252,8 @@ public struct MenuModel: Sendable, Equatable {
                 cpu: Self.total(coresUsed.values.reduce(0, +), of: cpuCap, unit: Self.cores(cpuCap)),
                 memory: Self.total(gibUsed.values.reduce(0, +), of: memoryCap, unit: "\(memoryCap) GB"))
         recent = state.recent.map { e in
-            let (mark, note) = Self.result(e.ending)
+            let (mark, word) = Self.result(e.ending)
+            let note = e.diskFull ? word.map { "\($0), disk full" } ?? "Disk full" : word
             return RecentRow(
                 id: e.id, mark: mark, label: e.label, ref: e.job.shortRef, note: note,
                 duration: e.startedAt.map { Self.duration(e.endedAt.timeIntervalSince($0)) } ?? "–")

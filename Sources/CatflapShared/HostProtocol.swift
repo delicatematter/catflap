@@ -132,8 +132,8 @@ package protocol VMHost: Sendable {
     /// `VMHostCore.waitSlice`. Throws if the host is gone.
     func wait(_ id: UUID) async throws -> Bool
     /// Stops the VM and removes its files. With `keepBase`, a prep VM's disk
-    /// becomes its image's base.
-    func finish(_ id: UUID, keepBase: Bool) async throws
+    /// becomes its image's base. True when the job filled its scratch disk.
+    @discardableResult func finish(_ id: UUID, keepBase: Bool) async throws -> Bool
     /// Run folders that no live run holds.
     func leftovers() async throws -> [String]
     /// The host's own try at the network.

@@ -178,13 +178,14 @@ public struct Supervisor: Sendable {
     /// starts at that ask; the VM is stopped when `limit` returns, which
     /// starts once the VM runs and is cancelled when it stops first. `started`
     /// is called then too, and `prepared` when a stale base was rebuilt before
-    /// the boot. `lifetime` is the most the two may add up to. The VM host
-    /// knows the VM by `id`, the prep before it excepted.
+    /// the boot. `filled` is called when the VM host found the job filled its
+    /// disk. `lifetime` is the most the two may add up to. The VM host knows
+    /// the VM by `id`, the prep before it excepted.
     func run(
         _ job: Job, id: UUID = UUID(), bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, lifetime: Duration,
         prepared: @escaping @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
-        output: @escaping @Sendable (Data) -> Void
+        filled: @escaping @Sendable () -> Void = {}, output: @escaping @Sendable (Data) -> Void
     ) async throws -> Outcome {
         guard !job.command.isEmpty else { throw CatflapError("no command") }
         var script = ""
@@ -201,7 +202,7 @@ public struct Supervisor: Sendable {
         return try await runOnBase(
             id: id, mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
             memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, bootLimit: bootLimit, limit: limit, lifetime: lifetime,
-            prepared: prepared, started: started, output: output
+            prepared: prepared, started: started, filled: filled, output: output
         ).0
     }
 
@@ -236,7 +237,7 @@ public struct Supervisor: Sendable {
         memoryGiB: Int, diskGiB: Int,
         bootLimit: @escaping @Sendable () async throws -> Void, limit: @escaping @Sendable () async throws -> Void,
         lifetime: Duration, prepared: @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
-        output: @escaping @Sendable (Data) -> Void
+        filled: @escaping @Sendable () -> Void = {}, output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
         try validateImage(image)
         let request = VMRequest(
@@ -245,7 +246,7 @@ public struct Supervisor: Sendable {
         let attempt = {
             guard
                 let ran = try await runVM(
-                    id, request, bootLimit: bootLimit, limit: limit, started: started, output: output)
+                    id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, output: output)
             else { throw CatflapError("the VM host started no VM") }
             return ran
         }
@@ -292,11 +293,13 @@ public struct Supervisor: Sendable {
     func runVM(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void = {},
-        bake: (@Sendable (FileHandle) -> Void)? = nil, output: @escaping @Sendable (Data) -> Void
+        filled: @Sendable () -> Void = {}, bake: (@Sendable (FileHandle) -> Void)? = nil,
+        output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         do {
             return try await runVMOnHost(
-                id, request, bootLimit: bootLimit, limit: limit, started: started, bake: bake, output: output)
+                id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, bake: bake,
+                output: output)
         } catch {
             if loss.isLost { throw CatflapError.hostLost }
             throw error
@@ -306,7 +309,8 @@ public struct Supervisor: Sendable {
     private func runVMOnHost(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void,
-        bake: (@Sendable (FileHandle) -> Void)?, output: @escaping @Sendable (Data) -> Void
+        filled: @Sendable () -> Void, bake: (@Sendable (FileHandle) -> Void)?,
+        output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         try Task.checkCancellation()
         let relay = try Relay(executable: relay, bake: bake != nil)
@@ -354,20 +358,20 @@ public struct Supervisor: Sendable {
         case .success(.stopped):
             let code = console.stop()
             let keep = request.mode.keepsDisk && code == 0
-            try await ask(.ignore, bound: keep ? Self.keepBaseBound : Self.answerBound) {
+            if try await ask(.ignore, bound: keep ? Self.keepBaseBound : Self.answerBound, {
                 try await host.finish(id, keepBase: keep)
-            }
+            }) { filled() }
             try Task.checkCancellation()
             return (code.map(Outcome.exited) ?? .noExitCode, startedAfter)
         case .success(.timedOut):
-            try await ask(.ignore) { try await host.finish(id, keepBase: false) }
+            if try await ask(.ignore, { try await host.finish(id, keepBase: false) }) { filled() }
             console.stop()
             try Task.checkCancellation()
             return (.timedOut, startedAfter)
         case .failure(let error):
             // A dead host took its VMs with it; a cancelled run still stops its VM.
             if !Task.isCancelled { throw error }
-            try await ask(.ignore) { try await host.finish(id, keepBase: false) }
+            if try await ask(.ignore, { try await host.finish(id, keepBase: false) }) { filled() }
             throw CancellationError()
         }
     }

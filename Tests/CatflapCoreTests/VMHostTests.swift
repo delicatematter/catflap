@@ -114,9 +114,10 @@ final class StuckHost: VMHost, @unchecked Sendable {
         return false
     }
 
-    func finish(_ id: UUID, keepBase: Bool) async throws {
+    func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         lock.withLock { _finishes += 1 }
         if stuck.contains(.finish) { try await hang() }
+        return false
     }
 
     func leftovers() async throws -> [String] {
@@ -162,13 +163,13 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
         try await inner.boot(id, request, network: network, console: console)
     }
     func wait(_ id: UUID) async throws -> Bool { try await inner.wait(id) }
-    func finish(_ id: UUID, keepBase: Bool) async throws {
+    func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         if keepBase {
             lock.withLock { _keeping += 1 }
             let release = release
             await Task.detached { await release.wait() }.value
         }
-        try await inner.finish(id, keepBase: keepBase)
+        return try await inner.finish(id, keepBase: keepBase)
     }
     func leftovers() async throws -> [String] { try await inner.leftovers() }
     func probe() async throws -> [CheckReport.Probe] { try await inner.probe() }

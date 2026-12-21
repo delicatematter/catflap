@@ -904,6 +904,27 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        /// Issue 51: read from the Mac's count of the disk's blocks, not from the guest.
+        @Test(arguments: [(true, 1), (false, 1), (true, 0)] as [(Bool, Int32)])
+        func aJobThatFilledItsDiskAndFailedSaysSoInTheLogTheMenuAndTheNotification(fills: Bool, code: Int32) async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "build")
+            try await until { b.jobBoots.count == 1 && b.notifier.posted.count == 1 }
+            let boot = try #require(b.engine.boots.firstIndex { $0.mode == "run" })
+            b.engine.boots[boot].fillScratch(fills ? 1 : 0.5)
+            b.engine.exit(boot, code: code)
+            try await until { b.notifier.posted.count == 2 }
+            let full = fills && code != 0 ? ", disk full" : ""
+            let word = code == 0 ? "finished" : "failed"
+            #expect(b.notifier.posted[1].hasPrefix("build \(word)\(full) in "), "\(b.notifier.posted)")
+            #expect(b.noted.contains("ended build: exit code \(code)\(full)"), "\(b.noted)")
+            #expect(b.model().recent.first?.note == (code == 0 ? nil : "Exit \(code)\(full)"))
+            await b.shutDown()
+        }
+
         @Test func aJobThatStartsAndEndsPostsTwoNotificationsAndNoneWhenTheItemIsOff() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))

@@ -34,6 +34,12 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 **Over:** everything on the overlay.
 **Because:** overlayfs cannot use an overlay as its upper layer. Docker's own overlays failed with "invalid argument" until `/var/lib/docker` sat on ext4. Measured on the Actions runner image: `docker build` and `docker run` pass as `runner`, and a container reaches the internet through the relay. Decided while building (issue 6).
 
+### A failed job that filled its disk says so
+**Chose:** the VM host holds the scratch disk open. When the VM stops, it reads the disk's allocated blocks through that descriptor. At 90% of the disk size or more, the job filled the disk. A job that did not succeed then gets `disk full` after its ending: in the log line (`ended app: build: failed: runner lost, disk full`), the menu note (`Runner lost, disk full`) and the notification. A job that succeeded gets no note.
+**Over:** a line the guest prints, which the job controls (#50).
+**Because:** the guest never discards, so a block a job wrote stays allocated, and the count is the Mac's own. Measured in real VMs on a 1 GiB disk: `dd` until the disk was full left 93.6% allocated, as root and as a user. The rest is ext4's own blocks that are never written. An empty job left 0.1%. Disk per VM under Caps stays the fix.
+**Given up:** the reading says the disk was full at some point, not that this caused the failure. `fallocate` allocates nothing on the Mac, so a job that fills its disk only that way gets no note. Data deleted before ext4 wrote it out is not counted.
+
 ### The command travels on a config disk
 **Chose:** a read-only `vdc` of raw bytes: a `catflap-config` line, a byte count, then shell lines the Mac quoted, an `export` per variable and an `exec` of the command. The kernel command line carries only the mode.
 **Over:** the kernel command line.

@@ -45,6 +45,30 @@ struct RunFolder {
     }
 }
 
+/// A job VM's scratch disk, held open so its allocated blocks can be read
+/// after the VM stops and the name is gone. The guest never discards, so a
+/// block it wrote stays allocated: the Mac's own count, not the guest's word.
+final class ScratchDisk: Sendable {
+    /// Allocated blocks at this share of the size mean the job filled the disk.
+    /// Measured: a full 1 GiB disk is 93.6% allocated, since ext4 never writes
+    /// some blocks of its own; an empty one, 0.1%.
+    static let fullShare = 0.9
+    private let fd: Int32
+
+    init(url: URL) throws {
+        fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw CatflapError.errno("opening the scratch disk") }
+    }
+
+    var isFull: Bool {
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_size > 0 else { return false }
+        return Double(st.st_blocks) * 512 >= Double(st.st_size) * Self.fullShare
+    }
+
+    deinit { close(fd) }
+}
+
 /// The config disk: a `catflap-config` line, a line with the byte count, then
 /// the bytes, padded to 4 KiB, since a macOS guest sees a disk of less as
 /// empty. The guest init waits for the first line.

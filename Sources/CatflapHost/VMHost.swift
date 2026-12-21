@@ -39,6 +39,7 @@ actor VMHostCore: VMHost {
         var lock: StoreLock?
         /// A prep VM's disk, and where it goes if the prep succeeds.
         var store: (disk: URL, base: URL)?
+        var scratch: ScratchDisk?
         /// Keeps or removes a macOS base being built, once its VM has stopped.
         var ending: (@Sendable (_ keep: Bool) throws -> Void)?
     }
@@ -94,10 +95,10 @@ actor VMHostCore: VMHost {
         do {
             let booted = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             sessions[id]?.task = nil
-            if booted == .fresh { try await end(id, keepBase: false) }
+            if booted == .fresh { _ = try await end(id, keepBase: false) }
             return booted
         } catch {
-            try? await end(id, keepBase: false)
+            _ = try? await end(id, keepBase: false)
             throw error
         }
     }
@@ -128,6 +129,7 @@ actor VMHostCore: VMHost {
             unlinked = [config.url]
         } else {
             let scratch = try folder.makeDisk(name: "scratch.img", gib: request.diskGiB)
+            sessions[id]?.scratch = try ScratchDisk(url: scratch)
             disks = [
                 Disk(url: base, readOnly: true), Disk(url: scratch, readOnly: false), Disk(url: config.url, readOnly: true),
             ]
@@ -169,23 +171,26 @@ actor VMHostCore: VMHost {
         }
     }
 
-    func finish(_ id: UUID, keepBase: Bool) async throws {
+    func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         deadlines.stopping(id)
         guard let task = sessions[id].map({ $0.task }) else {
             finished.insert(id)
-            return
+            return false
         }
         if let task {
             task.cancel()
             _ = await task.result
         }
-        try await end(id, keepBase: keepBase)
+        return try await end(id, keepBase: keepBase)
     }
 
-    private func end(_ id: UUID, keepBase: Bool) async throws {
-        guard let s = sessions.removeValue(forKey: id) else { return }
+    /// True when the job filled its scratch disk.
+    private func end(_ id: UUID, keepBase: Bool) async throws -> Bool {
+        guard let s = sessions.removeValue(forKey: id) else { return false }
         machines.withLock { _ = $0.removeValue(forKey: id) }
         await s.machine?.stop()
+        // Read once the VM has stopped, so no write is still on its way.
+        let full = s.scratch?.isFull ?? false
         // The VM is gone; a slow prune below is no reason to leave.
         deadlines.remove(id)
         defer {
@@ -198,11 +203,12 @@ actor VMHostCore: VMHost {
             guard rename(store.disk.path, store.base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
             bases.pruneLocked()
         }
+        return full
     }
 
     /// Stops every VM and removes its files: the app that timed them is gone.
     func endAll() async {
-        for id in Array(sessions.keys) { try? await finish(id, keepBase: false) }
+        for id in Array(sessions.keys) { _ = try? await finish(id, keepBase: false) }
     }
 
     /// The dead-man: leaves if any VM is past its deadline. The service runs

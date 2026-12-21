@@ -9,14 +9,14 @@ public enum JobEvent: Sendable, Equatable {
     /// The VM runs the job.
     case started(label: String)
     /// `runTime` is nil when the job never started.
-    case ended(label: String, ending: Ending, runTime: TimeInterval?)
+    case ended(label: String, ending: Ending, diskFull: Bool = false, runTime: TimeInterval?)
 
     /// Only the job's name and ref, the outcome word and the run time.
     public var body: String {
         switch self {
         case .started(let label):
             return "\(label) started"
-        case .ended(let label, let ending, let runTime):
+        case .ended(let label, let ending, let diskFull, let runTime):
             let word =
                 switch ending {
                 case .outcome(.exited(0)): "finished"
@@ -25,7 +25,7 @@ public enum JobEvent: Sendable, Equatable {
                 case .runnerLost: "failed: runner lost"
                 case .outcome, .failed: "failed"
                 }
-            return "\(label) \(word)" + (runTime.map { " in \(MenuModel.duration($0))" } ?? "")
+            return "\(label) \(word)" + (diskFull ? ", disk full" : "") + (runTime.map { " in \(MenuModel.duration($0))" } ?? "")
         }
     }
 }
