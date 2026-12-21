@@ -166,6 +166,12 @@ Catflap's own lines also go to the unified system log through `os.Logger`, subsy
 **Over:** waiting for every VM.
 **Because:** a stop that hangs would keep the app open. The VM host ends with the app, and every VM with it; the next start sweeps what is left. The app answers a quit event with a cancel, stops, then quits itself: AppKit waits for a later answer in a mode where the stop cannot run. Measured: the app was gone 0.2 s after a quit event. A log out, restart or shutdown is not answered with a cancel: the quit event's reason names it, and the app ends at once. The session ending takes the VM host and its VMs with it, and the next start sweeps. Only a person's quit waits.
 
+### An install ends the app with TERM
+**Chose:** an install or update stops the running app with TERM, not a quit event such as `osascript`'s quit.
+**Over:** closing the menu when a quit event comes, or handling the event while the menu is open.
+**Because:** while the menu is open, AppKit hands the app no Apple event, not even to a handler the app installs. The quit is handled only when the menu closes. TERM comes through the main queue, which runs while the menu is open, and takes Quit's path. On 21 Dec a quit event waited 13 minutes with the main thread in the menu's tracking. Not known: whether the menu was open that long or its tracking was stuck.
+**Measured:** with a probe app, not Catflap, which reads the keychain at start. Its status menu opened itself. A quit event went unanswered for 12 s, with or without its own handler for it, and was handled 0.01 s after the menu closed. TERM ended it 0.2 s after it was sent, with the menu still open.
+
 ### A lost VM host relaunches the app
 **Chose:** when the dispatcher ends because the VM host was lost, the app starts a fresh copy of itself and exits. Its exit ends the old host and every VM on it; the dispatcher has already ended their jobs as failed. The new copy runs the isolation check. If the host is lost again within 10 minutes of a relaunch, that copy does not relaunch: it shows Blocked with `FAIL host   lost` and starts no scheduler. Check Isolation then starts a fresh copy. Quit during a loss does not relaunch; a fresh copy that opened anyway is told to quit. If the fresh copy cannot be opened, the app stays up in Blocked with the same row; the host's own dead-man then ends its VMs at their deadlines.
 **Over:** staying up with no host, or a relaunch with no bound.
