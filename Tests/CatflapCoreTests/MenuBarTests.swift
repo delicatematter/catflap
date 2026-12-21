@@ -1484,16 +1484,24 @@ extension VMSuites {
         #expect(book.entries.first?.lines == ["abcde\u{00E9}"])
     }
 
-    @Test func manyShortLinesAreQuick() {
+    @Test func manyShortLinesTakeTimeInProportion() {
+        // This thread's CPU time, the least of three: a busy Mac or guest slows a run, not the work.
+        func cpu(lines: Int) -> UInt64 {
+            let data = Data(String(repeating: "0123456789abcde\n", count: lines).utf8)
+            return (0..<3).map { _ in
+                let book = LogBook()
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                book.feed(UUID(), data)
+                return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            }.min() ?? 0
+        }
+        // Copying the rest of the chunk at each line makes four times the lines take sixteen times as long.
+        let small = cpu(lines: 64_000), large = cpu(lines: 256_000)
+        #expect(large < 8 * small, "4 MB of short lines: \(large) ns against \(small) ns for 1 MB")
+
         let book = LogBook()
         let id = UUID()
-        let data = Data(String(repeating: "0123456789abcde\n", count: 256_000).utf8)
-        // This thread's CPU time, not the wall clock: a busy Mac slows the
-        // clock, not the work. Copying the rest of the chunk at each line takes seconds.
-        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        book.feed(id, data)
-        let cpu = Duration.nanoseconds(Int64(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start))
-        #expect(cpu < .seconds(2), "4 MB of short lines")
+        book.feed(id, Data(String(repeating: "0123456789abcde\n", count: 256_000).utf8))
         #expect(book.entries.first?.lines.count == 500)
     }
 }
