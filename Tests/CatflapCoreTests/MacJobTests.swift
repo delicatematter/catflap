@@ -29,8 +29,13 @@ struct MacServed {
     var clones: [FakeMacEngine.Boot] { mac.boots }
     var clock: ManualClock { served.clock }
 
-    /// Run folders left in the VM host's state folder.
-    var leftovers: [String] { served.fixture.ourFiles() }
+    /// Run folders left in the VM host's state folder, once the Linux base is
+    /// built: a macOS job does not wait for that build, and its prep VM holds a
+    /// run folder while it runs.
+    func leftovers() async throws -> [String] {
+        try await waitFor { served.logged.lines.contains("the base disk is ready") }
+        return served.fixture.ourFiles()
+    }
 
     func shutDown() async { await served.shutDown() }
 }
@@ -51,7 +56,7 @@ extension VMSuites {
             #expect(script.contains("exec '/usr/local/libexec/catflap-runner'"))
             #expect(!script.contains(Supervisor.gpuLine))
             #expect(m.served.jobBoots.isEmpty, "no Linux VM ran")
-            #expect(m.leftovers.isEmpty)
+            #expect(try await m.leftovers().isEmpty)
             await m.shutDown()
         }
 
@@ -116,7 +121,7 @@ extension VMSuites {
             try await waitFor { m.macOS.ending("1") != nil }
 
             #expect(m.macOS.ending("1") == .outcome(.timedOut))
-            #expect(m.leftovers.isEmpty)
+            #expect(try await m.leftovers().isEmpty)
             await m.shutDown()
         }
 
@@ -130,7 +135,7 @@ extension VMSuites {
             try await waitFor { m.macOS.ending("1") != nil }
 
             #expect(m.macOS.ending("1") == .outcome(.timedOut))
-            #expect(m.leftovers.isEmpty)
+            #expect(try await m.leftovers().isEmpty)
             await m.shutDown()
         }
 
