@@ -1317,7 +1317,7 @@ extension VMSuites {
                 id: UUID(), label: "e", startedAt: now.addingTimeInterval(-$0), endedAt: now, ending: .outcome(.timedOut))
         }
         let m = model(.init(vms: [vm, long, booting], recent: ended))
-        #expect(m.vms.map(\.time) == ["3:07", "1:02:03", "0:00"])
+        #expect(m.vms.map(\.time) == ["3:07", "1:02:03", ""], "a starting VM has no time, so its row reads only Starting")
         #expect(m.vms.map(\.cpu.text) == ["1 core", "4 cores", "4 cores"])
         #expect(m.recent.map(\.duration) == ["2m 14s", "30m 00s", "9s", "1h 06m"])
     }

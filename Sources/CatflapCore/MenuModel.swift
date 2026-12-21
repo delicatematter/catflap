@@ -264,7 +264,7 @@ public struct MenuModel: Sendable, Equatable {
             let details = lines.compactMap { key, value in value.map { Detail(key, $0) } }
             return VMRow(
                 id: vm.id, label: vm.label, ref: vm.job.shortRef, word: vm.startedAt == nil ? .starting : nil,
-                time: Self.clock(ran ?? 0), cpu: cpu, memory: memory, stoppable: true, details: details)
+                time: ran.map(Self.clock) ?? "", cpu: cpu, memory: memory, stoppable: true, details: details)
         } + queued
         // Cores Catflap can really give: the Mac's, or the caps' total if smaller.
         let cpuCap = min(hostCores, settings.maxVMs * settings.cpus), memoryCap = settings.maxVMs * settings.memoryGiB
