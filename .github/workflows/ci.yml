@@ -80,5 +80,16 @@ jobs:
           DYLD_FRAMEWORK_PATH=$clt/Library/Developer/Frameworks DYLD_LIBRARY_PATH=$clt/Library/Developer/usr/lib \
             $clt/usr/libexec/swift/pm/swiftpm-testing-helper \
             --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing
-  # CatflapMenuUITests needs Xcode, which a macOS guest lacks: its job runs on
-  # catflap-macos-gpu once the base can hold Xcode (#73).
+
+  # The settings window's tests need Xcode: the GPU runner with Xcode on in
+  # Settings, whose guest is logged in.
+  swift-ui:
+    name: swift (CatflapMenuUITests, macOS GPU guest)
+    runs-on: catflap-macos-gpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build
+        run: swift build --build-tests
+      - name: test
+        run: swift test --skip-build --filter CatflapMenuUITests

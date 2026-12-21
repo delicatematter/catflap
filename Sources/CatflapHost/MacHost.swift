@@ -43,10 +43,11 @@ extension VMHostCore {
             sessions[id]?.ending = { keep in
                 if keep { try mac.seal(build) } else { try? FileManager.default.removeItem(at: files.folder) }
             }
+            let xcode = FileManager.default.fileExists(atPath: files.xcode.path) ? Disk(url: files.xcode, readOnly: true) : nil
             machine = try await engine.boot(
                 MacBootSpec(
-                    files: files, setup: (macUser, String(decoding: request.config, as: UTF8.self)), cpus: request.cpus,
-                    memoryBytes: memory, network: network, console: console))
+                    files: files, config: xcode, setup: (macUser, String(decoding: request.config, as: UTF8.self)),
+                    cpus: request.cpus, memoryBytes: memory, network: network, console: console))
         default:
             let folder = try RunFolder(in: stateDirectory)
             sessions[id]?.folder = folder
@@ -79,6 +80,15 @@ extension VMHostCore {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             Thread.detachNewThread {
                 c.resume(with: Result { try mac.receive(build, size: size, from: from.fileDescriptor) })
+            }
+        }
+    }
+
+    nonisolated func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {
+        let mac = mac
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            Thread.detachNewThread {
+                c.resume(with: Result { try mac.receiveXcode(build, version: version, from: from.fileDescriptor) })
             }
         }
     }

@@ -19,7 +19,7 @@ let usage = """
            catflap run --guest macos|macos-gpu --cpus N --memory GiB --timeout SECONDS [--env NAME]... -- COMMAND...
            catflap check
            catflap serve --config FILE|-
-           catflap macos-base build|remove
+           catflap macos-base build [--xcode] | remove
            catflap credential set github     (reads the token from stdin)
            catflap credential remove github
     """
@@ -228,9 +228,13 @@ case "serve":
         return 0
     }
 case "macos-base":
-    guard args.count == 2, let what = args.last, what == "build" || what == "remove" else { fail(usage) }
+    let words = Array(args)
+    let what = words.count > 1 ? words[1] : ""
+    let xcode = words.count == 3 && what == "build" && words[2] == "--xcode"
+    guard (args.count == 2 || xcode), what == "build" || what == "remove" else { fail(usage) }
     guard let parts = MacBase.Parts.bundled(supervisor) else { fail("the app has no bake script") }
     let base = MacBase(parts, log: log)
+    base.want(xcode: xcode)
     await runToEnd {
         if what == "remove" {
             await base.turn(false)

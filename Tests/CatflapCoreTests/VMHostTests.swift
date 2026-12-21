@@ -143,6 +143,7 @@ final class StuckHost: VMHost, @unchecked Sendable {
 
     func macState() async throws -> MacState { MacState() }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
+    func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {}
     func macKeep(base: String?, image: String?) async throws {}
 }
 
@@ -177,6 +178,9 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     func macState() async throws -> MacState { try await inner.macState() }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {
         try await inner.macReceive(build: build, size: size, from: from)
+    }
+    func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {
+        try await inner.macReceiveXcode(build: build, version: version, from: from)
     }
     func macKeep(base: String?, image: String?) async throws { try await inner.macKeep(base: base, image: image) }
 }

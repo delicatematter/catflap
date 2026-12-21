@@ -109,11 +109,20 @@ public enum HostService {
             for (build, bytes) in state.bases { xpc_dictionary_set_uint64(bases, build, bytes) }
             xpc_dictionary_set_value(reply, "bases", bases)
             xpc_dictionary_set_string(reply, "images", state.images.joined(separator: "\n"))
+            let xcode = xpc_dictionary_create(nil, nil, 0)
+            for (build, version) in state.xcode { xpc_dictionary_set_string(xcode, build, version) }
+            xpc_dictionary_set_value(reply, "xcode", xcode)
         case "macReceive":
             let fd = xpc_dictionary_dup_fd(m, "image")
             guard fd >= 0 else { throw CatflapError("bad image") }
             let from = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try await core.macReceive(build: XPCObject.string(m, "build"), size: xpc_dictionary_get_int64(m, "size"), from: from)
+        case "macReceiveXcode":
+            let fd = xpc_dictionary_dup_fd(m, "archive")
+            guard fd >= 0 else { throw CatflapError("bad archive") }
+            let from = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try await core.macReceiveXcode(
+                build: XPCObject.string(m, "build"), version: XPCObject.string(m, "version"), from: from)
         case "macKeep":
             await core.macKeep(
                 base: xpc_dictionary_get_string(m, "base").map { String(cString: $0) },

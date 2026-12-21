@@ -10,6 +10,7 @@ struct SettingsView: View {
     var canSave: (SettingsForm) -> Bool
     var isolation: () -> Isolation
     var tokenStored: () -> Bool
+    var hasXcode = false
 
     @State var form: SettingsForm
     @State var problem: String?
@@ -83,6 +84,7 @@ struct SettingsView: View {
                         Toggle("GPU runner", isOn: $form.macOSGPU).toggleStyle(.checkbox).disabled(!form.macOS)
                         Text(form.runnerName(.macOSGPU))
                     }
+                    Toggle("Xcode", isOn: $form.macOSXcode).toggleStyle(.checkbox).disabled(!form.macOS || !hasXcode)
                 }
                 Section {
                     if shownIsolation.rows.isEmpty {
@@ -316,6 +318,7 @@ extension SettingsView {
     static func of<C>(_ bar: MenuBar<C>) -> SettingsView {
         SettingsView(
             save: { try await bar.save($0) }, canSave: { bar.canSave($0) },
-            isolation: { bar.isolation }, tokenStored: { bar.tokenIsSet }, form: bar.form(), problem: bar.settingsProblem)
+            isolation: { bar.isolation }, tokenStored: { bar.tokenIsSet }, hasXcode: bar.macHasXcode,
+            form: bar.form(), problem: bar.settingsProblem)
     }
 }

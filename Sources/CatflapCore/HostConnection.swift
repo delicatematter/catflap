@@ -130,6 +130,12 @@ final class HostConnection: VMHost, @unchecked Sendable {
             }
         }
         state.images = XPCObject.string(reply.raw, "images").split(separator: "\n").map(String.init)
+        if let xcode = xpc_dictionary_get_value(reply.raw, "xcode"), xpc_get_type(xcode) == XPC_TYPE_DICTIONARY {
+            xpc_dictionary_apply(xcode) { key, value in
+                if let v = xpc_string_get_string_ptr(value) { state.xcode[String(cString: key)] = String(cString: v) }
+                return true
+            }
+        }
         return state
     }
 
@@ -138,6 +144,14 @@ final class HostConnection: VMHost, @unchecked Sendable {
         xpc_dictionary_set_string(m, "build", build)
         xpc_dictionary_set_int64(m, "size", size)
         xpc_dictionary_set_fd(m, "image", from.fileDescriptor)
+        _ = try await ask(m)
+    }
+
+    func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {
+        let m = message("macReceiveXcode")
+        xpc_dictionary_set_string(m, "build", build)
+        xpc_dictionary_set_string(m, "version", version)
+        xpc_dictionary_set_fd(m, "archive", from.fileDescriptor)
         _ = try await ask(m)
     }
 

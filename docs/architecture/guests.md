@@ -89,5 +89,6 @@ flowchart LR
 | The disk a job writes | A fresh scratch disk over the read-only base | An APFS clone of the read-only base | different |
 | A job's cache | None: the scratch disk goes with the VM | None: the clone goes with the VM | same |
 | Image source | Any OCI image the settings name, pulled by a prep VM | Apple's newest restore image, downloaded by the app | different |
+| Files from the Mac | None | With `Xcode` on, a copy of the Mac's Xcode bundle, only while the base is built | different |
 | What is kept between jobs | Up to 8 base disks, each at most 24 hours old | One base until a newer macOS; it stores the guest user's password for automatic login | different |
 | Guests at once | Up to the VM limit in Settings | At most 2, apart from Linux guests | different |

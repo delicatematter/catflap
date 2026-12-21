@@ -20,6 +20,7 @@ private struct NoHost: VMHost {
     func abandon() {}
     func macState() async throws -> MacState { MacState() }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
+    func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {}
     func macKeep(base: String?, image: String?) async throws {}
 }
 

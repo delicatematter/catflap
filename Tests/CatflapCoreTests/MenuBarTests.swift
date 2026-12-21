@@ -181,6 +181,7 @@ final class Checks: @unchecked Sendable {
     let engine: FakeEngine
     let macEngine = FakeMacEngine()
     let macSource = FakeSource()
+    let xcode = FakeXcode()
     let baker: FakeBaker
     let supervisor: Supervisor
     let relaunches = Relaunches()
@@ -242,7 +243,7 @@ final class Checks: @unchecked Sendable {
                 login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt, hostCores: 16,
                 macBase: MacBase.Parts(
                     supervisor: supervisor, source: macSource, baker: baker, script: "bake",
-                    sleep: { try await Task.sleep(for: $0) })))
+                    sleep: { try await Task.sleep(for: $0) }, xcode: xcode)))
     }
 
     func model() -> MenuModel { bar.model() }
@@ -301,6 +302,7 @@ extension VMSuites {
             #expect(m.totals?.cpu == .init(text: "0.0 of 6 cores", fraction: 0), "no reading yet: zero used, empty meter")
             #expect(m.totals?.memory == .init(text: "0.0 of 10 GB", fraction: 0))
 
+            // In a macOS guest this stop can take over 15 s (#82).
             b.bar.stop(m.vms[0].id)
             try await until { b.model().vms.count == 1 }
             m = b.model()

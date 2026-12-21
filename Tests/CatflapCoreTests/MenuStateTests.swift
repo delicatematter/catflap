@@ -126,6 +126,35 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        @Test func turningXcodeOnBuildsTheBaseAgainWithTheMacsXcodeAndOffBuildsItWithout() async throws {
+            let b = try Bar(macOS: true)
+            try await started(b)
+            try await until { b.macFiles == ["base-26C62"] }
+            #expect(b.bar.macHasXcode)
+            #expect(b.xcode.archives == 0)
+
+            var form = SettingsForm(b.bar.settings)
+            form.macOSXcode = true
+            try await b.bar.save(form)
+            #expect(try SettingsFile(url: b.file.url).load().macOSXcode)
+            try await until { b.xcode.archives == 1 && b.macFiles == ["base-26C62"] }
+            try await until { b.macEngine.boots.filter { $0.spec.setup != nil }.count == 2 }
+
+            form = SettingsForm(b.bar.settings)
+            form.macOSXcode = false
+            try await b.bar.save(form)
+            try await until { b.macEngine.boots.filter { $0.spec.setup != nil }.count == 3 }
+            #expect(b.xcode.archives == 1)
+            await b.shutDown()
+        }
+
+        @Test func aMacWithNoXcodeHasNoneToCopy() async throws {
+            let b = try Bar()
+            b.xcode.version = nil
+            #expect(!b.bar.macHasXcode)
+            await b.shutDown()
+        }
+
         @Test func macOSGuestsOnAtStartBuildTheBaseOnceTheCheckPassed() async throws {
             let b = try Bar(macOS: true)
             try b.token.set(Data(fakeToken.utf8))

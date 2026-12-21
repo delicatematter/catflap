@@ -25,11 +25,19 @@ package struct MacState: Sendable, Equatable {
     package var bases: [String: UInt64]
     /// Builds whose whole restore image is kept.
     package var images: [String]
+    /// The Xcode a sealed base holds, by build; none for a base without one.
+    package var xcode: [String: String]
 
-    package init(bases: [String: UInt64] = [:], images: [String] = []) {
+    package init(bases: [String: UInt64] = [:], images: [String] = [], xcode: [String: String] = [:]) {
         self.bases = bases
         self.images = images
+        self.xcode = xcode
     }
+}
+
+/// An Xcode version as the base records it, like `27.3 (27C47)`.
+package func validateXcode(_ version: String) throws {
+    guard version.wholeMatch(of: /[A-Za-z0-9. ()]{1,64}/) != nil else { throw CatflapError("bad Xcode version") }
 }
 
 /// The gate for image references, which a scheduler will supply. The guest
@@ -140,6 +148,9 @@ package protocol VMHost: Sendable {
     /// Stores the restore image of `build`: `size` bytes read from `from`
     /// until it ends. Anything else leaves no image.
     func macReceive(build: String, size: Int64, from: FileHandle) async throws
+    /// Stores the Xcode archive read from `from` for the base of `build`
+    /// being built: its first start gets it as a read-only disk.
+    func macReceiveXcode(build: String, version: String, from: FileHandle) async throws
     /// Removes every macOS base and restore image but these.
     func macKeep(base: String?, image: String?) async throws
 }

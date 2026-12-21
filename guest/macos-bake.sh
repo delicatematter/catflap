@@ -16,6 +16,19 @@ label=$(softwareupdate -l 2>/dev/null | sed -n 's/^\* Label: \(Command Line Tool
 softwareupdate -i "$label"
 rm -f "$flag"
 
+# With the Xcode checkbox on, the app's tar archive of the Mac's Xcode is the
+# one whole disk that starts as a tar archive does.
+for d in /dev/disk[0-9] /dev/disk[0-9][0-9]; do
+	[ "$(dd if="$d" bs=512 count=1 2>/dev/null | tail -c +258 | head -c 5)" = ustar ] || continue
+	echo "catflap: copying Xcode"
+	tar -x -f "$d" -C /Applications
+	xcode-select -s /Applications/Xcode.app
+	xcodebuild -license accept
+	xcodebuild -runFirstLaunch
+	xcodebuild -version
+	break
+done
+
 # The newest GitHub runner for macOS arm64.
 tag=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^location: .*/tag/v||ip')
 [ -n "$tag" ] || { echo "catflap: no runner release found"; exit 1; }

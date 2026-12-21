@@ -11,6 +11,10 @@ public struct MacFiles: Sendable, Equatable {
     public var auxiliary: URL { folder.appending(path: "aux.img") }
     public var hardwareModel: URL { folder.appending(path: "hardware.bin") }
     public var machineIdentifier: URL { folder.appending(path: "id.bin") }
+    /// The Xcode archive the first start reads, gone once the base is sealed.
+    public var xcode: URL { folder.appending(path: "xcode.tar") }
+    /// The Xcode version the base holds; no file for a base without Xcode.
+    public var xcodeVersion: URL { folder.appending(path: "xcode-version") }
 }
 
 /// The macOS base's folder in the VM host's Application Support:
@@ -30,7 +34,9 @@ struct MacStore: Sendable {
         var state = MacState()
         for name in names() {
             if name.hasPrefix("base-") {
-                state.bases[String(name.dropFirst(5))] = allocated(directory.appending(path: name))
+                let build = String(name.dropFirst(5))
+                state.bases[build] = allocated(directory.appending(path: name))
+                if let v = try? String(contentsOf: base(build).xcodeVersion, encoding: .utf8) { state.xcode[build] = v }
             } else if name.hasSuffix(".ipsw") {
                 state.images.append(String(name.dropLast(5)))
             }
@@ -73,6 +79,41 @@ struct MacStore: Sendable {
         done = true
     }
 
+    /// A tar archive is no larger than the Xcode it holds.
+    static let xcodeBytes: Int64 = 64 << 30
+
+    /// Reads the Xcode archive from `fd` to its end into the base being built.
+    func receiveXcode(_ build: String, version: String, from fd: Int32) throws {
+        try validateBuild(build)
+        try validateXcode(version)
+        let files = building(build)
+        guard FileManager.default.fileExists(atPath: files.disk.path) else { throw CatflapError("macOS \(build) is not installed") }
+        let out = open(files.xcode.path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0o600)
+        guard out >= 0 else { throw CatflapError.errno("creating the Xcode disk") }
+        var done = false
+        defer {
+            close(out)
+            if !done { unlink(files.xcode.path) }
+        }
+        var buf = [UInt8](repeating: 0, count: 1 << 20)
+        var total: Int64 = 0
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n < 0 && errno == EINTR { continue }
+            guard n >= 0 else { throw CatflapError.errno("reading the Xcode archive") }
+            if n == 0 { break }
+            total += Int64(n)
+            guard total <= Self.xcodeBytes else { throw CatflapError("the Xcode archive is over \(Self.xcodeBytes) bytes") }
+            guard buf.withUnsafeBytes({ write(out, $0.baseAddress, n) }) == n else {
+                throw CatflapError.errno("writing the Xcode disk")
+            }
+        }
+        // A disk is whole 512-byte blocks; a tar archive already is.
+        guard total > 0, total % 512 == 0 else { throw CatflapError("the Xcode archive is not whole blocks") }
+        try Data(version.utf8).write(to: files.xcodeVersion)
+        done = true
+    }
+
     /// An empty folder for a new base, in place of any half-built one.
     func startBuilding(_ build: String) throws -> MacFiles {
         try validateBuild(build)
@@ -85,10 +126,15 @@ struct MacStore: Sendable {
     /// Makes the built base read-only under its sealed name.
     func seal(_ build: String) throws {
         let from = building(build), to = base(build)
+        unlink(from.xcode.path)
+        if FileManager.default.fileExists(atPath: from.xcodeVersion.path) {
+            guard chmod(from.xcodeVersion.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }
+        }
         for url in [from.disk, from.auxiliary, from.hardwareModel, from.machineIdentifier] {
             guard chmod(url.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }
         }
-        try? FileManager.default.removeItem(at: to.folder)
+        // A base of the same build, rebuilt for another Xcode, replaces the sealed one.
+        remove(to.folder.lastPathComponent)
         guard rename(from.folder.path, to.folder.path) == 0, chmod(to.folder.path, 0o555) == 0 else {
             throw CatflapError.errno("sealing the macOS base")
         }

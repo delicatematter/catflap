@@ -41,7 +41,8 @@ public protocol Baker: Sendable {
 /// and the image.
 public actor MacBase {
     public enum Step: String, Sendable {
-        case downloading = "Downloading", installing = "Installing", settingUp = "Setting up", baking = "Baking"
+        case downloading = "Downloading", installing = "Installing", copyingXcode = "Copying Xcode"
+        case settingUp = "Setting up", baking = "Baking"
     }
 
     /// What the menu shows while a base is built.
@@ -57,11 +58,13 @@ public actor MacBase {
         /// `guest/macos-bake.sh`, from the app's bundle.
         public var script: String
         public var sleep: @Sendable (Duration) async throws -> Void
+        public var xcode: any XcodeSource
 
         public init(
             supervisor: Supervisor, source: any ImageSource, baker: any Baker, script: String,
-            sleep: @escaping @Sendable (Duration) async throws -> Void
+            sleep: @escaping @Sendable (Duration) async throws -> Void, xcode: any XcodeSource = MacXcode()
         ) {
+            self.xcode = xcode
             self.supervisor = supervisor
             self.source = source
             self.baker = baker
@@ -83,6 +86,7 @@ public actor MacBase {
     private let log: @Sendable (String) -> Void
     private nonisolated let shown = OSAllocatedUnfairLock<Progress?>(initialState: nil)
     private nonisolated let sealed = OSAllocatedUnfairLock(initialState: false)
+    private nonisolated let wantsXcode = OSAllocatedUnfairLock(initialState: false)
     private nonisolated let onChange = OSAllocatedUnfairLock<@Sendable () -> Void>(initialState: {})
     private var loop: Task<Void, Never>?
 
@@ -93,6 +97,12 @@ public actor MacBase {
 
     /// Nil unless a base is being built.
     public nonisolated var progress: Progress? { shown.withLock { $0 } }
+
+    /// Whether the next base holds a copy of the Mac's Xcode. A change takes
+    /// effect at the next `refresh`.
+    public nonisolated func want(xcode: Bool) { wantsXcode.withLock { $0 = xcode } }
+
+    public nonisolated var hasXcode: Bool { parts.xcode.installed() != nil }
 
     /// A sealed base exists, so macOS runners can take jobs.
     public nonisolated var ready: Bool { sealed.withLock { $0 } }
@@ -145,9 +155,12 @@ public actor MacBase {
             return false
         }
         let old = state.bases.keys.first
+        let xcode = wantsXcode.withLock { $0 } ? parts.xcode.installed() : nil
         do {
-            if state.bases[image.build] == nil { try await build(image, downloaded: state.images.contains(image.build)) }
-            if state.bases.count > 1 || !state.images.isEmpty || old != image.build {
+            // A base of the newest macOS that holds another Xcode, or none it should, is built again.
+            let stale = state.bases[image.build] == nil || state.xcode[image.build] != xcode
+            if stale { try await build(image, downloaded: state.images.contains(image.build), xcode: xcode) }
+            if stale || state.bases.count > 1 || !state.images.isEmpty {
                 try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: nil) }
             }
             setReady(true)
@@ -160,7 +173,7 @@ public actor MacBase {
         }
     }
 
-    private func build(_ image: RestoreImage, downloaded: Bool) async throws {
+    private func build(_ image: RestoreImage, downloaded: Bool, xcode: String?) async throws {
         let build = image.build
         try validateBuild(build)
         log("macOS base: building macOS \(image.version) (\(build))")
@@ -182,6 +195,10 @@ public actor MacBase {
             }
         }
         took("installed")
+        if let xcode {
+            try await copyXcode(xcode, into: build)
+            took("copied Xcode \(xcode)")
+        }
         try await setUp(build)
         took("set up and baked")
         show(Progress(step: .baking, percent: nil))
@@ -226,6 +243,39 @@ public actor MacBase {
             throw error
         }
         try await receiving.value
+    }
+
+    /// The three safeguards, each of which refuses the whole copy: the source
+    /// is the one bundle path, its seal must be intact, and the archive must
+    /// hold exactly the bundle's files.
+    private func copyXcode(_ version: String, into build: String) async throws {
+        show(Progress(step: .copyingXcode, percent: nil))
+        let xcode = parts.xcode, supervisor = parts.supervisor, host = supervisor.host
+        try xcode.verify()
+        let files = try xcode.files()
+        let pipe = Pipe()
+        let reader = pipe.fileHandleForReading, writer = pipe.fileHandleForWriting
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let receiving = Task {
+            defer { try? reader.close() }
+            try await supervisor.pinging {
+                try await supervisor.ask(.forward) { try await host.macReceiveXcode(build: build, version: version, from: reader) }
+            }
+        }
+        let listed: Set<String>
+        do {
+            listed = try await xcode.archive(to: writer)
+            try writer.close()
+        } catch {
+            try? writer.close()
+            _ = await receiving.result
+            throw error
+        }
+        try await receiving.value
+        guard listed == files else {
+            let extra = listed.subtracting(files).count, missing = files.subtracting(listed).count
+            throw CatflapError("the Xcode archive differs from the bundle: \(extra) extra, \(missing) missing")
+        }
     }
 
     /// The first start: Apple's guest setup makes the guest user with a

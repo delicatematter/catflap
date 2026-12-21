@@ -350,7 +350,12 @@ public enum LoginState: Sendable {
             new.schedulers != settings.schedulers || new.macOS != settings.macOS || new.macOSGPU != settings.macOSGPU
             || !typed.isEmpty
         // Off at once; on only once the check has passed, as at start.
-        if new.macOS != settings.macOS, !new.macOS || dispatcher != nil { turnMacBase(new.macOS) }
+        macBase?.want(xcode: new.macOSXcode)
+        if new.macOS != settings.macOS, !new.macOS || dispatcher != nil {
+            turnMacBase(new.macOS)
+        } else if new.macOS, new.macOSXcode != settings.macOSXcode, dispatcher != nil {
+            turnMacBase(true, again: true)
+        }
         settings = new
         settingsProblem = nil
         changed()
@@ -428,10 +433,12 @@ public enum LoginState: Sendable {
     private func log(_ line: String) { logs.note(line) }
 
     /// In the order asked: a save that turns it off and on again ends on.
-    private func turnMacBase(_ on: Bool) {
+    /// `again`: a refresh now, for a change in what the base holds.
+    private func turnMacBase(_ on: Bool, again: Bool = false) {
         guard let macBase else { return }
         macTurn = Task { [previous = macTurn] in
             await previous?.value
+            if again { await macBase.stop() }
             await macBase.turn(on)
         }
     }
@@ -466,6 +473,9 @@ public enum LoginState: Sendable {
 
     /// Waits for the last turn of the macOS base.
     public func macBaseTurned() async { await macTurn?.value }
+
+    /// The Mac has the Xcode a base can copy.
+    public var macHasXcode: Bool { macBase?.hasXcode ?? false }
 
     /// A scheduler in `keeping` made from an equal entry goes on; the rest
     /// are made. One that cannot be made is left out, with a log line and
@@ -519,6 +529,7 @@ public enum LoginState: Sendable {
     }
 
     private func startDispatcher(_ report: CheckReport) {
+        macBase?.want(xcode: settings.macOSXcode)
         if settings.macOS { turnMacBase(true) }
         let (setup, schedulers) = build(settings)
         let logs = logs, announcer = announcer

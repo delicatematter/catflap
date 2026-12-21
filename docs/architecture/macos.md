@@ -49,6 +49,13 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 **Chose:** the base logs nobody in. A job whose script starts with the line `#catflap-gpu` makes `catflap-job` set `autoLoginUser` and restart the login window. `runner` is logged in, and the LaunchAgent `catflap-session` runs the job in that desktop session. Its output reaches the console through a pipe. Sleep, the screen saver and its password are off in the base.
 **Because:** measured: the switch logs `runner` in within one boot, and a GPU job ends in under 40 s. Apple's guest setup stored the password for that login in `/etc/kcpassword`, readable only by root. A second base would double 37 GB.
 
+### Xcode is a copy of the Mac's
+**Chose:** a checkbox `Xcode`, off by default, and disabled while `macOS guests` is off or the Mac has no `/Applications/Xcode.app`. On, the app checks the bundle, writes it as a tar archive to the VM host, and the first start gets that archive as a read-only disk. `catflap-job` is not involved: the bake script extracts it to `/Applications`, accepts the license and runs Xcode's first launch. The archive is deleted when the base is sealed. Turning `Xcode` on or off builds the base again at once, a newer Xcode at the next daily refresh. Both download the restore image again.
+Three checks each refuse the whole copy. The source is the one bundle path. The bundle must verify as Apple's `com.apple.dt.Xcode` with its seal intact, which fails if any file in it was added or changed. The archive's file list must equal the bundle's.
+**Because:** Apple offers Xcode only behind an Apple Account sign-in, and the guest gets none. A job's guest never gets the disk.
+- Measured with Xcode 27.3: the checks and the copy take 30 s, the bake 3½ min more, and the base grows 4.4 GB.
+- `xcodebuild -version` and `xcodebuild build` work on both runners. `xcodebuild test` works only on `<name>-macos-gpu`: with nobody logged in, Xcode's test daemon `testmanagerd` cannot start.
+
 ### The exit line seals the base
 **Chose:** the bake script's last step prints `catflap-exit 0`. Only then is the base kept: its files and folder become read-only. A clone of it then boots with no graphics device and a config disk that runs `Runner.Listener --version` as `runner`. Only its exit 0 makes it the base; anything else deletes it.
 **Because:** a job never writes the base, and a base whose LaunchDaemon fails is never used. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.

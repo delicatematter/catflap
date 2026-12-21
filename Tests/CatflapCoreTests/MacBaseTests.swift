@@ -25,7 +25,9 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
     /// A clone runs, printing nothing, until it is stopped: a job that takes long.
     var cloneHangs = false
     /// The bake script's last step: the guest prints its exit line and stops.
-    let bakeDone = Latch()
+    private var _bakeDone = Latch()
+    /// The latest first start's; each first start gets its own.
+    var bakeDone: Latch { lock.withLock { _bakeDone } }
     private let lock = NSLock()
     private var _boots: [Boot] = []
     private var _installs: [Data] = []
@@ -54,7 +56,8 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
         }
         let console = spec.console
         if spec.setup != nil {
-            let done = bakeDone
+            let done = Latch()
+            lock.withLock { _bakeDone = done }
             Task {
                 await done.wait()
                 console.write(Data("catflap-exit 0\n".utf8))
@@ -156,6 +159,38 @@ final class FakeBaker: Baker, @unchecked Sendable {
     }
 }
 
+/// The Mac's Xcode: an archive of whole blocks, named by its version.
+final class FakeXcode: XcodeSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _version: String? = "27.3 (27C47)"
+    var version: String? {
+        get { lock.withLock { _version } }
+        set { lock.withLock { _version = newValue } }
+    }
+    var verifyFails = false
+    /// A name the archive holds and the bundle does not.
+    var addsAFile = false
+    private var _archives = 0
+    var archives: Int { lock.withLock { _archives } }
+
+    static let names: Set<String> = ["Xcode.app/", "Xcode.app/Contents/", "Xcode.app/Contents/Info.plist"]
+
+    func bytes() -> Data {
+        var d = Data("Xcode \(version ?? "")".utf8)
+        d.append(Data(count: 1024 - d.count))
+        return d
+    }
+
+    func installed() -> String? { version }
+    func verify() throws { if verifyFails { throw CatflapError("Xcode is not Apple's with its seal intact") } }
+    func files() throws -> Set<String> { Self.names }
+    func archive(to: FileHandle) async throws -> Set<String> {
+        lock.withLock { _archives += 1 }
+        try to.write(contentsOf: bytes())
+        return addsAFile ? Self.names.union(["Xcode.app/Contents/extra"]) : Self.names
+    }
+}
+
 /// A macOS base over the fake engine, behind the VM host's XPC as the app has it.
 struct Mac {
     let fixture: Fixture
@@ -165,6 +200,7 @@ struct Mac {
     let base: MacBase
     let supervisor: Supervisor
     let steps = Steps()
+    let xcode = FakeXcode()
     let store: URL
     let lines = Collected()
 
@@ -188,7 +224,7 @@ struct Mac {
         base = MacBase(
             MacBase.Parts(
                 supervisor: supervisor, source: source, baker: baker, script: "the bake script",
-                sleep: { try await Task.sleep(for: $0) })
+                sleep: { try await Task.sleep(for: $0) }, xcode: xcode)
         ) { lines.append(Data("\($0)\n".utf8)) }
         let steps = steps, base = base
         base.onProgress { steps.add(base.progress) }
@@ -343,6 +379,75 @@ extension VMSuites {
             #expect(try await m.state() == MacState())
             #expect(m.files.isEmpty)
             #expect(m.fixture.ourFiles().isEmpty)
+        }
+
+        @Test func withXcodeOffTheBaseHoldsNoXcode() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+            #expect(try await m.state().xcode.isEmpty)
+            #expect(m.engine.boots.first?.spec.config == nil, "the first start gets no Xcode disk")
+            #expect(m.xcode.archives == 0)
+        }
+
+        @Test func withXcodeOnTheFirstStartGetsTheArchiveAsAReadOnlyDiskAndTheBaseRecordsItsVersion() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.base.want(xcode: true)
+            #expect(await m.base.refresh())
+
+            let setup = try #require(m.engine.boots.first)
+            #expect(setup.spec.config?.readOnly == true)
+            let held = try #require(setup.config).readDataToEndOfFile()
+            #expect(held == m.xcode.bytes(), "the disk holds the archive and nothing else")
+            #expect(try await m.state().xcode == ["26C62": "27.3 (27C47)"])
+            #expect(m.steps.words == ["Downloading", "Installing", "Copying Xcode", "Setting up", "Baking", "none"])
+            let base = try FileManager.default.contentsOfDirectory(atPath: m.store.appending(path: "base-26C62").path)
+            #expect(!base.contains("xcode.tar"), "the archive goes once the base is sealed")
+        }
+
+        @Test func withXcodeOnAndNoXcodeOnTheMacTheBaseHoldsNone() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.xcode.version = nil
+            m.base.want(xcode: true)
+            #expect(await m.base.refresh())
+            #expect(try await m.state().xcode.isEmpty)
+            #expect(m.xcode.archives == 0)
+        }
+
+        @Test func aNewerXcodeOrTurningItOffBuildsTheBaseAgain() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.base.want(xcode: true)
+            #expect(await m.base.refresh())
+            #expect(await m.base.refresh())
+            #expect(m.xcode.archives == 1, "the same Xcode builds nothing")
+
+            m.xcode.version = "27.4 (27D10)"
+            #expect(await m.base.refresh())
+            #expect(try await m.state().xcode == ["26C62": "27.4 (27D10)"])
+            #expect(m.files == ["base-26C62"])
+
+            m.base.want(xcode: false)
+            #expect(await m.base.refresh())
+            #expect(try await m.state().xcode.isEmpty)
+            #expect(m.xcode.archives == 2)
+        }
+
+        @Test(arguments: [false, true])
+        func anXcodeWithABrokenSealOrAnArchiveThatDiffersFromItIsNotCopied(_ differs: Bool) async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            if differs { m.xcode.addsAFile = true } else { m.xcode.verifyFails = true }
+            m.base.want(xcode: true)
+
+            #expect(await !m.base.refresh())
+
+            #expect(!m.engine.boots.contains { $0.spec.setup != nil }, "no first start")
+            #expect(try await m.state().bases.isEmpty)
+            #expect(m.xcode.archives == (differs ? 1 : 0))
+            #expect(!m.files.contains { $0.hasPrefix("new-") })
         }
 
         @Test func theCatalogsNewestImageThisMacCanRunIsChosen() throws {
