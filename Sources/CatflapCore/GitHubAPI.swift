@@ -7,8 +7,9 @@ import os
 public struct GitHubTarget: Sendable, Equatable {
     /// A GitHub organization's name.
     public var organization: String
-    /// The scale set's name, which is the `runs-on` label.
+    /// This Mac's own name on GitHub: the scale set's name and one of its labels.
     public var name: String
+    public var guest: Guest
     /// Where its tokens may go.
     var hosts: GitHubHosts
     var api: URL { hosts.api }
@@ -19,7 +20,16 @@ public struct GitHubTarget: Sendable, Equatable {
     var registrationTokenPath: String { "orgs/\(organization)/actions/runners/registration-token" }
 
     public static func == (a: GitHubTarget, b: GitHubTarget) -> Bool {
-        a.organization == b.organization && a.name == b.name
+        a.organization == b.organization && a.name == b.name && a.guest == b.guest
+    }
+
+    /// The label every Mac's scale set for `guest` carries, so one `runs-on` reaches them all.
+    public static func sharedLabel(_ guest: Guest) -> String { guest == .linux ? "catflap-linux" : "catflap" + guest.suffix }
+
+    /// Its name, and the shared label unless the name is that label.
+    public var labels: [String] {
+        let shared = Self.sharedLabel(guest)
+        return name.lowercased() == shared ? [name] : [name, shared]
     }
 
     /// GitHub's rule for an organization's name.
@@ -29,7 +39,7 @@ public struct GitHubTarget: Sendable, Equatable {
 
     public static func isName(_ s: String) -> Bool { s.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil }
 
-    public init(options: [String: String]) throws {
+    public init(options: [String: String], guest: Guest) throws {
         guard let organization = options["organization"], let name = options["name"] else {
             throw CatflapError("the github scheduler needs \"organization\" and \"name\"")
         }
@@ -37,10 +47,10 @@ public struct GitHubTarget: Sendable, Equatable {
         guard unknown.isEmpty else {
             throw CatflapError("the github scheduler has no option \(Offer.cleanLabel(unknown.sorted()[0]))")
         }
-        try self.init(organization: organization, name: name, hosts: try .github())
+        try self.init(organization: organization, name: name, guest: guest, hosts: try .github())
     }
 
-    init(organization: String, name: String, hosts: GitHubHosts) throws {
+    init(organization: String, name: String, guest: Guest, hosts: GitHubHosts) throws {
         guard Self.isOrganization(organization) else {
             throw CatflapError("the github organization must be its name: letters, digits and single hyphens, at most 39")
         }
@@ -49,6 +59,7 @@ public struct GitHubTarget: Sendable, Equatable {
         }
         self.organization = organization
         self.name = name
+        self.guest = guest
         self.hosts = hosts
     }
 }
@@ -236,10 +247,13 @@ struct AdminConnection: Decodable {
     var token: String
 }
 
-struct ScaleSet: Decodable { var id: Int }
+struct ScaleSet: Decodable {
+    struct Label: Decodable { var name: String }
+    var id: Int
+    var labels: [Label]?
+}
 
-/// The label is the name. Runner updates are off: the runner in the image
-/// starts fresh for each job.
+/// Runner updates are off: the runner in the image starts fresh for each job.
 struct NewScaleSet: Encodable {
     struct Label: Encodable {
         var name: String
@@ -252,9 +266,9 @@ struct NewScaleSet: Encodable {
     var labels: [Label]
     var RunnerSetting = Setting()
 
-    init(name: String) {
-        self.name = name
-        labels = [Label(name: name)]
+    init(_ target: GitHubTarget) {
+        name = target.name
+        labels = target.labels.map { Label(name: $0) }
     }
 }
 

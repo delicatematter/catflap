@@ -15,16 +15,20 @@ struct GitHubServed {
     /// `pollGap` is zero unless a test is about pacing, so polls run without moving the clock.
     init(
         maxVMs: Int = 2, name: String = "catflap-test", engine: FakeEngine = FakeEngine(hang: true),
-        pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command
+        pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command,
+        before: (StandInGitHub) -> Void = { _ in }
     ) throws {
         github = try StandInGitHub()
         github.hold = hold
+        before(github)
         let clock = ManualClock()
         let logged = logged
+        let slots = FreeSlots()
         scheduler = GitHubScheduler(
-            target: try github.target(name: name), token: github.pat, cap: maxVMs, clock: clock, pollGap: pollGap,
-            log: { logged.add($0) })
-        served = try Served(maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command)
+            target: try github.target(name: name), token: github.pat, freeSlots: { slots.free(.linux) }, clock: clock,
+            pollGap: pollGap, log: { logged.add($0) })
+        served = try Served(
+            maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command, slots: slots)
     }
 
     var clock: ManualClock { served.clock }
@@ -712,14 +716,124 @@ extension VMSuites {
             g.github.stop()
         }
 
-        @Test func aScaleSetIsCreatedOnceUnderItsNameAsTheLabel() async throws {
+        @Test func aScaleSetIsCreatedOnceWithItsNameAndTheSharedLabel() async throws {
             let g = try GitHubServed(name: "catflap-mac")
             try await g.waitForPolls()
             let created = try #require(g.github.requests.first { $0.method == "POST" && $0.path.hasSuffix("runnerscalesets") })
             let body = try #require(try JSONSerialization.jsonObject(with: created.body) as? [String: Any])
             #expect(body["name"] as? String == "catflap-mac")
-            #expect((body["labels"] as? [[String: String]]) == [["name": "catflap-mac", "type": "System"]])
+            #expect(
+                (body["labels"] as? [[String: String]])
+                    == [["name": "catflap-mac", "type": "System"], ["name": "catflap-linux", "type": "System"]])
             #expect(g.github.requests.first { $0.method == "GET" && $0.path.hasSuffix("runnerscalesets") }?.query["name"] == "catflap-mac")
+            #expect(g.lines.contains("github: created the scale set catflap-mac with catflap-mac, catflap-linux"))
+            await g.served.shutDown()
+            #expect(g.github.createdLabels.count == 1)
+            g.github.stop()
+        }
+
+        @Test func aScaleSetWithOtherLabelsIsDeletedAndCreatedAgainBeforeTheSessionOpens() async throws {
+            let g = try GitHubServed(name: "catflap-mac") { $0.existingScaleSet(labels: ["catflap-mac"]) }
+            try await g.waitForPolls()
+            let calls = g.github.requests.map { "\($0.method) \($0.path)" }
+            let deleted = try #require(calls.firstIndex(of: "DELETE /as/_apis/runtime/runnerscalesets/7"))
+            let created = try #require(calls.firstIndex(of: "POST /as/_apis/runtime/runnerscalesets"))
+            let opened = try #require(calls.firstIndex(of: "POST /as/_apis/runtime/runnerscalesets/7/sessions"))
+            #expect(deleted < created && created < opened)
+            #expect(g.github.createdLabels == [["catflap-mac", "catflap-linux"]])
+            #expect(
+                g.lines.filter { $0.contains("scale set") }
+                    == [
+                        "github: the scale set catflap-mac has other labels; deleting it",
+                        "github: created the scale set catflap-mac with catflap-mac, catflap-linux",
+                    ])
+            await g.shutDown()
+        }
+
+        /// Gone already: someone deleted it after the find.
+        @Test func aScaleSetDeleteAnswered404CountsAsDeleted() async throws {
+            let g = try GitHubServed(name: "catflap-mac") {
+                $0.existingScaleSet(labels: ["catflap-mac"])
+                $0.deleteStatus = 404
+            }
+            try await g.waitForPolls()
+            #expect(g.github.createdLabels == [["catflap-mac", "catflap-linux"]])
+            await g.shutDown()
+        }
+
+        @Test func aScaleSetDeleteThatFailsFailsTheStartAndCreatesNothing() async throws {
+            let g = try GitHubServed(name: "catflap-mac") {
+                $0.existingScaleSet(labels: ["catflap-mac"])
+                $0.deleteStatus = 500
+            }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: HTTP 500")] }
+            #expect(g.github.createdLabels.isEmpty)
+            #expect(g.github.count("POST", "/sessions") == 0)
+            await g.shutDown()
+        }
+
+        @Test func aCreateThatFailsAfterADeleteLeavesTheNextStartToCreateTheSet() async throws {
+            let g = try GitHubServed(name: "catflap-mac") {
+                $0.existingScaleSet(labels: ["catflap-mac"])
+                $0.failedCreates = 1
+            }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: HTTP 500")] }
+            #expect(g.github.count("POST", "/sessions") == 0)
+            g.clock.advance(by: .seconds(120))
+            try await waitForAsync { await g.state().connections == [.connected] }
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 1)
+            #expect(g.github.createdLabels == [["catflap-mac", "catflap-linux"], ["catflap-mac", "catflap-linux"]])
+            await g.shutDown()
+        }
+
+        @Test(arguments: [["CATFLAP-LINUX", "catflap-mac"], [], nil])
+        func aScaleSetWithTheWantedLabelsOrNoneListedIsKept(labels: [String]?) async throws {
+            let g = try GitHubServed(name: "catflap-mac") { $0.existingScaleSet(labels: labels) }
+            try await g.waitForPolls()
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
+            #expect(g.github.createdLabels.isEmpty)
+            await g.shutDown()
+        }
+
+        /// The header is the jobs the set can hold now: GitHub holds the rest for other sets.
+        @Test func theCapacityHeaderIsTheSetsJobsAndTheFreeSlots() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            func header() -> String? { g.github.requests.last { $0.path == "/queue" }?.headers["x-scalesetmaxcapacity"] }
+            try await g.waitForPolls()
+            #expect(header() == "1")
+
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            try await g.waitForPolls()
+            #expect(header() == "1", "its own job")
+
+            // The job is over, and its VM holds the slot for the grace.
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 1, runner: runner), g.github.job("JobCompleted", 1, runner: runner)])
+            try await waitFor { g.clock.sleeping == 3 }
+            try await g.waitForPolls()
+            #expect(header() == "0")
+
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitForAsync { await g.state().vms.isEmpty }
+            try await g.waitForPolls()
+            #expect(header() == "1")
+
+            await g.served.dispatcher.setPaused(true)
+            try await g.waitForPolls()
+            #expect(header() == "0", "a paused Mac takes no job")
+            await g.shutDown()
+        }
+
+        @Test func aJobAssignedWithNoRunnerYetCountsInTheCapacityHeader() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            func header() -> String? { g.github.requests.last { $0.path == "/queue" }?.headers["x-scalesetmaxcapacity"] }
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            g.github.push([g.github.job("JobAssigned", 2)])
+            try await waitFor { g.lines.contains { $0.contains("job 2 waits") } }
+            try await g.waitForPolls()
+            #expect(header() == "2", "its runner's job and the one waiting for a slot")
             await g.shutDown()
         }
     }
@@ -733,7 +847,8 @@ extension VMSuites {
         github.push([github.job("JobAssigned", 101)])
         let clock = ManualClock(), logged = Logged()
         let scheduler = GitHubScheduler(
-            target: try github.target(), token: github.pat, cap: 2, clock: clock, pollGap: .zero, log: { logged.add($0) })
+            target: try github.target(), token: github.pat, freeSlots: { 2 }, clock: clock, pollGap: .zero,
+            log: { logged.add($0) })
         let run = Task { await scheduler.run { _ in } }
         _ = try await scheduler.nextOffer()
         run.cancel()
@@ -747,8 +862,19 @@ extension VMSuites {
         #expect(!github.isSessionOpen)
     }
 
+    @Test func eachGuestsScaleSetCarriesItsNameAndItsSharedLabelOnce() throws {
+        func labels(_ name: String, _ guest: Guest) throws -> [String] {
+            try GitHubTarget(options: ["organization": "acme", "name": name], guest: guest).labels
+        }
+        #expect(try labels("catflap", .linux) == ["catflap", "catflap-linux"])
+        #expect(try labels("second-macos", .macOS) == ["second-macos", "catflap-macos"])
+        #expect(try labels("second-macos-gpu", .macOSGPU) == ["second-macos-gpu", "catflap-macos-gpu"])
+        #expect(try labels("catflap-macos", .macOS) == ["catflap-macos"])
+        #expect(try labels("Catflap-Linux", .linux) == ["Catflap-Linux"])
+    }
+
     @Test func onlyAnOrganizationsNameAndAPlainNameAreTaken() throws {
-        let org = try GitHubTarget(options: ["organization": "acme", "name": "mac"])
+        let org = try GitHubTarget(options: ["organization": "acme", "name": "mac"], guest: .linux)
         #expect(org.registrationTokenPath == "orgs/acme/actions/runners/registration-token")
         #expect(org.url == "https://github.com/acme")
         for bad in [
@@ -758,7 +884,7 @@ extension VMSuites {
             ["organization": "acme"], ["organization": "acme", "name": "mac", "token": "x"],
             ["url": "https://github.com/acme", "name": "mac"],
         ] {
-            #expect(throws: CatflapError.self, "\(bad)") { try GitHubTarget(options: bad) }
+            #expect(throws: CatflapError.self, "\(bad)") { try GitHubTarget(options: bad, guest: .linux) }
         }
     }
 

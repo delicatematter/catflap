@@ -14,6 +14,7 @@ struct MacServed {
     let linux = FakeScheduler()
     let macOS = FakeScheduler()
     let gpu = FakeScheduler()
+    let slots = FreeSlots()
 
     init(mac: FakeMacEngine = FakeMacEngine()) throws {
         let fixture = try Fixture()
@@ -23,7 +24,7 @@ struct MacServed {
         served = try Served(
             engine: engine,
             schedulers: [linux, GuestScheduler(macOS, guest: .macOS), GuestScheduler(gpu, guest: .macOSGPU)],
-            fixture: fixture, supervisor: fixture.supervisor(engine, mac: mac))
+            fixture: fixture, supervisor: fixture.supervisor(engine, mac: mac), slots: slots)
     }
 
     var clones: [FakeMacEngine.Boot] { mac.boots }
@@ -106,6 +107,23 @@ extension VMSuites {
 
             await m.served.dispatcher.stop(try #require(await m.served.state().vms.first { $0.job.text == "job 1" }?.id))
             try await waitFor { m.clones.count == 3 }
+            await m.shutDown()
+        }
+
+        /// What each scale set's capacity header counts as free.
+        @Test func bothMacOSRunnersReadTheOneMacOSFreeCountAndAPauseReadsNone() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            let all = Dispatcher<ManualClock>.macVMs, linux = m.slots.free(.linux)
+            #expect(m.slots.free(.macOS) == all && m.slots.free(.macOSGPU) == all)
+            m.macOS.add("1")
+            try await waitFor { m.clones.count == 1 }
+            #expect(m.slots.free(.macOS) == all - 1 && m.slots.free(.macOSGPU) == all - 1)
+            #expect(m.slots.free(.linux) == linux)
+
+            await m.served.dispatcher.setPaused(true)
+            #expect(Guest.allCases.allSatisfy { m.slots.free($0) == 0 })
             await m.shutDown()
         }
 

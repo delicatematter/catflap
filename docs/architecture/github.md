@@ -13,18 +13,19 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 |---|---|---|---|---|
 | 1 | `POST api/orgs/{org}/actions/runners/registration-token` | A registration token | the owner's | REST docs; `client.go:907`, path `client.go:1078` |
 | 2 | `POST api/actions/runner-registration`, `{url, runner_event: register}` | The AS address and an admin token. Retried on 401 and 403 | `RemoteAuth` registration token | source only, `client.go:1008` |
-| 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=1&name=N` | Find the scale set | admin | source only, `client.go:431` |
-| 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, label = name, runner updates off | admin | source only, `client.go:585` |
+| 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=1&name=N` | Find the scale set and its labels | admin | source only, `client.go:431` |
+| 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, labels = name and shared label, runner updates off | admin | source only, `client.go:585` |
 | 5 | `POST AS/.../{id}/sessions`, `{ownerName}` | Open the message session: queue address and queue token | admin | source only, `session_client.go:44` |
-| 6 | `GET queue[?lastMessageId=N]`, header `X-ScaleSetMaxCapacity` | Long poll: held about 50 s (GitHub's behavior), 202 when nothing came | queue | source only, `session_client.go:147` |
+| 6 | `GET queue[?lastMessageId=N]`, header `X-ScaleSetMaxCapacity` | Long poll: held about 50 s (GitHub's behavior), 202 when nothing came. The header is the jobs the set can hold now | queue | source only, `session_client.go:147` |
 | 7 | `DELETE queue/{messageId}` | Acknowledge a handled message | queue | source only, `session_client.go:219` |
 | 8 | `POST AS/.../{id}/acquirejobs`, `[runnerRequestId]` | Claim one job | queue | source only, `session_client.go:282` |
 | 9 | `POST AS/.../{id}/generatejitconfig`, `{name, workFolder}` | A one-job config for a new runner name | admin | source only, `client.go:780` |
 | 10 | `PATCH AS/.../{id}/sessions/{sessionId}` | A new queue token after a 401 | admin | source only, `session_client.go:81` |
 | 11 | `DELETE AS/.../{id}/sessions/{sessionId}` | Close the session at shutdown | admin | source only, `session_client.go:74` |
 | 12 | `DELETE AS/_apis/distributedtask/pools/0/agents/{runnerId}` | Remove a runner that took no job; the id is `runner.id` in call 9's answer | admin | source only, `client.go:881` |
+| 13 | `DELETE AS/_apis/runtime/runnerscalesets/{id}` | Delete a scale set whose labels are not the wanted ones, before call 4 | admin | source only, `client.go:657` |
 
-Not used: runner groups (the default group is id 1, as in the client's example), deleting the scale set, GitHub App tokens.
+Not used: runner groups (the default group is id 1, as in the client's example), GitHub App tokens, and a PATCH of a scale set's labels: measured, it answers 200 and changes nothing.
 
 ### Most of it is public preview
 **Chose:** calls 2 to 11 although only call 1 is documented. The client's README says "Public Preview".
@@ -42,8 +43,22 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 ### A job is acquired only for a free slot
 **Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job acquired, or named by a `JobAssigned` message, gets a runner with its name on the row. A second assignment of a job that has a live runner adds nothing. `JobStarted` for one of our runner names tells the core it started, whatever job it names: GitHub gives any idle runner of the scale set any assigned job. `JobCompleted` tells it the job is over, with its `result`: only `succeeded`, `canceled`/`cancelled` and `failed` are read, any other word counts as unknown. A VM still running 30 s later is stopped. If its job had started, the result decides the ending: `succeeded` ends as a finished job, with a log line that the VM did not shut down by itself; cancelled ends as stopped; `failed` or unknown ends as runner lost: GitHub called the job failed and the VM had not ended by itself. A `JobCompleted` with no runner name means GitHub took the assignment back, so a runner kept for that job that has not started is stopped too. Jobs seen with no free slot are remembered, at most 100.
 **Over:** booting runners without a free slot.
-**Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. The capacity header sends the settings' cap, as advice to GitHub.
+**Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer.
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
+
+### Every Mac shares one label per guest
+**Chose:** each scale set carries two labels: its own name, and a fixed shared label for its guest. The Linux set `<name>` gets `catflap-linux`, `<name>-macos` gets `catflap-macos`, `<name>-macos-gpu` gets `catflap-macos-gpu`. A name equal to its shared label is sent once. The name in Settings is this Mac's own name on GitHub, so a second Mac in the organization needs another. A found set whose labels differ, case aside, is deleted (call 13) and created again before its session opens. A delete answered 404 counts as done. One listed with no labels, or an empty list, is kept. Another program's scale set, like an ARC server's, must not have a Mac's set name: Catflap finds its set by name, so it would recreate that set or fight over its session. Share through the label only.
+**Over:** one shared scale set name, or a setting for the shared label.
+**Because:** a job goes to a set whose labels hold all its `runs-on` labels, so `runs-on: catflap-linux` reaches every Mac and any ARC set with that name or label. Labels change only on create.
+**Measured** on 2026-12-21, at repository level: the name is a label only if the create lists it. With two sets sharing a label, each job goes to one session as `JobAssigned`, with no `JobAvailable`. A session gets at most its capacity header's count of jobs (headers of 1 and 0 got 1 job and none); the rest stay queued. A job assigned to a set with no runner is assigned again after 300 s, maybe to the same set. A label equal to another set's name shares its jobs, with no priority.
+**Not measured:** organization level; what happens to jobs queued for a set when it is deleted.
+**Logs:** `github: the scale set catflap has other labels; deleting it`, `github: created the scale set catflap with catflap, catflap-linux`.
+
+### The capacity header is what the set can hold now
+**Chose:** each poll sends `X-ScaleSetMaxCapacity` as the set's jobs not over (with a runner or waiting for one) plus the free slots of its guest. Linux sets share the settings' most VMs, the two macOS sets share the macOS limit. A paused or stopping Mac reads no free slot.
+**Over:** the settings' cap, or the macOS limit, sent as is.
+**Because:** GitHub gives a set at most that many jobs and holds the rest for the other sets (measured above). A fixed cap counted slots that another set, a VM in its grace or a pause held. GitHub could then give this Mac a job that waits while another Mac sits idle.
+**Given up:** the header is read when a poll starts, so a slot freed during the 50 s hold reaches GitHub with the next poll. Two organizations' entries each count the same free slots. The `<name>-macos` and `<name>-macos-gpu` sets each report the whole macOS free count, so with one slot free both can get a job; one then sits assigned with no runner for 5 minutes.
 
 ### A job is known by its `jobId`
 **Chose:** a message's job is its `jobId` (`JobMessageBase` in the client's `types.go` at f7a32d45), else its `runnerRequestId` if not 0. A message with neither is a job of its own: it matches no other job, so its `JobCompleted` with no runner name stops nothing.
@@ -75,7 +90,7 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 
 ### A stop ends running jobs, then closes the session
 **Chose:** Quit, and TERM or INT to the menu bar app, take one path; `serve` takes it on TERM, INT and HUP. The dispatcher asks for no more jobs and stops every VM. The scheduler waits up to 5 s for the VMs to end. Then it removes the runner of every job GitHub has not called over (call 12), so GitHub ends that job now, not when it misses the runner. Then it closes the session. The dispatcher gives the scheduler 10 s and the app quits after 15 s; what is left then is abandoned, with a log line. A VM that Stop Job or the time limit ends during its job loses its runner the same way.
-The scale set is kept and found by name at the next start. A session left open blocks the next start, so the close may pass the once-a-minute floor.
+The scale set is kept and found by name at the next start, unless its labels changed. A session left open blocks the next start, so the close may pass the once-a-minute floor.
 **Over:** a signal's default action, and deleting the scale set, as the client's example does.
 **Because:** TERM killed the app at once. The next start waited 80 s for the old session, and two jobs stayed in progress with no runner until someone cancelled them. Jobs queue while Catflap is off: it holds no runner and no VM. Decided in issue 57.
 **Logs:** `github: stopping: waiting for 2 VMs to end`, `github: removed runner 7: its VM was stopped during its job`, `github: closed the session`. Past a limit: `github: stopping: 1 VM has not ended after 5.0 seconds; removing their runners`, `a scheduler did not finish stopping within 10.0 seconds; left it`, `quit: 15.0 seconds passed; what has not stopped ends with the app`.

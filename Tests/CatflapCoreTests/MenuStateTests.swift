@@ -171,7 +171,7 @@ extension VMSuites {
             let b = try Bar(macOS: true)
             try await started(b)
             try await until { b.madeNames.count == 2 }
-            #expect(b.madeNames == ["cats 2", "cats-macos 2"], "the Linux runner first, before the base is sealed")
+            #expect(b.madeNames == ["cats linux", "cats-macos macos"], "the Linux runner first, before the base is sealed")
             let booted = b.macEngine.boots.count
             b.made[1].add("1")
             try await until { b.made[1].ending("1") != nil }
@@ -183,7 +183,7 @@ extension VMSuites {
             try await b.bar.save(form)
             #expect(try SettingsFile(url: b.file.url).load().macOSGPU)
             try await until { b.madeNames.count == 3 }
-            #expect(b.madeNames.last == "cats-macos-gpu 2")
+            #expect(b.madeNames.last == "cats-macos-gpu macos-gpu")
 
             form = SettingsForm(b.bar.settings)
             form.macOS = false

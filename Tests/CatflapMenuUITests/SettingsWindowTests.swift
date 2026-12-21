@@ -54,7 +54,7 @@ private struct NoNotifier: JobNotifier {
             .init(
                 supervisor: Supervisor(host: NoHost(), relay: root, hostBundle: root, grace: { try await Task.sleep(for: $0) }),
                 clock: ContinuousClock(), check: { throw CatflapError("no check here") },
-                makeScheduler: { _, _, _, _ in throw CatflapError("no scheduler here") },
+                makeScheduler: { _, _, _, _, _ in throw CatflapError("no scheduler here") },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: NoToken(),
                 login: NoLogin(), notifier: NoNotifier(), relaunch: { _ in }, hostCores: 16))
     }

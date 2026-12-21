@@ -31,6 +31,8 @@ final class StandInGitHub: @unchecked Sendable {
     private var adminTokens: [String] = []
     private var queueTokens: [String] = []
     private var scaleSetExists = false
+    /// Nil leaves `labels` out of the find answer.
+    private var scaleSetLabels: [String]?
     private var sessionOpen: String?
     private var messages: [(id: Int, body: Data)] = []
     private var nextMessageID = 1
@@ -72,6 +74,26 @@ final class StandInGitHub: @unchecked Sendable {
     var sessionStatistics: [String: Int]?
     /// False: `jobId` still counts in the statistics but is left out of the messages.
     var sendsJobIds = true
+    /// What a scale set's delete answers; the set is gone only on 204 or 404.
+    var deleteStatus = 204
+    /// Scale set creates answered with a 500.
+    var failedCreates = 0
+
+    /// A scale set there before the scheduler starts. Nil labels are left out of the find answer.
+    func existingScaleSet(labels: [String]?) {
+        lock.withLock {
+            scaleSetExists = true
+            scaleSetLabels = labels
+        }
+    }
+
+    /// The labels of each scale set created, in order.
+    var createdLabels: [[String]] {
+        requests.filter { $0.method == "POST" && $0.path.hasSuffix("/runnerscalesets") }.map {
+            ((try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any])?["labels"] as? [[String: String]] ?? [])
+                .compactMap { $0["name"] }
+        }
+    }
 
     /// Jobs GitHub assigned to the scale set with no message, as before a session opens.
     func assignWithoutMessage(_ ids: [Int64]) { lock.withLock { assignedIDs.formUnion(ids) } }
@@ -105,10 +127,10 @@ final class StandInGitHub: @unchecked Sendable {
 
     func stop() { listener?.cancel() }
 
-    func target(name: String = "catflap-test") throws -> GitHubTarget {
+    func target(name: String = "catflap-test", guest: Guest = .linux) throws -> GitHubTarget {
         let api = api
         return try GitHubTarget(
-            organization: "acme", name: name,
+            organization: "acme", name: name, guest: guest,
             hosts: GitHubHosts(api: api) { $0.scheme == "http" && $0.host() == "127.0.0.1" && $0.port == api.port })
     }
 
@@ -284,12 +306,36 @@ final class StandInGitHub: @unchecked Sendable {
             respond(c, 200, ["url": serviceAddress ?? "\(api.absoluteString)/as/", "token": token])
         case ("GET", set):
             guard auth == admin, r.query["api-version"] == "6.0-preview" else { return respond(c, 401) }
-            let exists = lock.withLock { scaleSetExists }
-            respond(c, 200, ["count": exists ? 1 : 0, "value": exists ? [["id": scaleSetID, "name": r.query["name"] ?? ""]] : []])
+            let (exists, labels) = lock.withLock { (scaleSetExists, scaleSetLabels) }
+            var found: [String: Any] = ["id": scaleSetID, "name": r.query["name"] ?? ""]
+            if let labels { found["labels"] = labels.map { ["name": $0, "type": "System"] } }
+            respond(c, 200, ["count": exists ? 1 : 0, "value": exists ? [found] : []])
         case ("POST", set):
             guard auth == admin else { return respond(c, 401) }
-            lock.withLock { scaleSetExists = true }
+            if lock.withLock({ () -> Bool in
+                if failedCreates > 0 {
+                    failedCreates -= 1
+                    return true
+                }
+                return false
+            }) { return respond(c, 500) }
+            let labels = ((try? JSONSerialization.jsonObject(with: r.body) as? [String: Any])?["labels"] as? [[String: String]])?
+                .compactMap { $0["name"] }
+            lock.withLock {
+                scaleSetExists = true
+                scaleSetLabels = labels
+            }
             respond(c, 200, ["id": scaleSetID, "name": "x"])
+        case ("DELETE", "\(set)/\(scaleSetID)"):
+            guard auth == admin else { return respond(c, 401) }
+            let status = lock.withLock { () -> Int in
+                if deleteStatus == 204 || deleteStatus == 404 {
+                    scaleSetExists = false
+                    scaleSetLabels = nil
+                }
+                return deleteStatus
+            }
+            respond(c, status)
         case ("POST", "\(set)/\(scaleSetID)/sessions"):
             guard auth == admin else { return respond(c, 401) }
             let conflict = lock.withLock { () -> Bool in

@@ -196,6 +196,7 @@ case "serve":
     let settings: Settings
     let setup: SetupScript?
     let schedulers: [any Scheduler]
+    let slots = FreeSlots()
     do {
         settings =
             path == "-"
@@ -205,7 +206,7 @@ case "serve":
         // A tool in a terminal may wait on the keychain prompt; the app never does.
         let token = try settings.schedulers.contains { $0.kind == "github" } ? GitHubCredential().token() : nil
         schedulers = try settings.schedulers.map {
-            try makeScheduler($0, cap: settings.maxVMs, token: token, log: log)
+            try makeScheduler($0, guest: .linux, slots: slots, token: token, log: log)
         }
     } catch {
         fail("\(error)")
@@ -216,7 +217,7 @@ case "serve":
         supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers, clock: ContinuousClock(),
         log: log,
         output: { id, data in try? FileHandle.standardOutput.write(contentsOf: shown.feed(id, data)) },
-        ended: { shown.end($0) })
+        ended: { shown.end($0) }, slots: slots)
     await runToEnd {
         // A signal cancels this; the dispatcher then stops every VM before it returns.
         do {

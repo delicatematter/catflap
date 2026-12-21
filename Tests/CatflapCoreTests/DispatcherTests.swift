@@ -229,7 +229,7 @@ struct Served {
         maxVMs: Int = 2, engine: FakeEngine = FakeEngine(hang: true), setup: SetupScript? = nil,
         schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true), clock: ManualClock = ManualClock(),
         output: VMOutput? = nil, fixture: Fixture? = nil, supervisor: Supervisor? = nil,
-        command: [String] = ["/usr/local/bin/catflap-with-docker", "run"]
+        command: [String] = ["/usr/local/bin/catflap-with-docker", "run"], slots: FreeSlots = FreeSlots()
     ) throws {
         self.clock = clock
         let fixture = try fixture ?? Fixture()
@@ -244,7 +244,7 @@ struct Served {
         dispatcher = Dispatcher(
             supervisor: supervisor ?? fixture.supervisor(engine), settings: settings, setup: setup, schedulers: schedulers ?? [fake],
             clock: clock, check: { check }, log: { logged.add($0) },
-            output: { id, data in _ = output?.feed(id, data) }, ended: { output?.end($0) })
+            output: { id, data in _ = output?.feed(id, data) }, ended: { output?.end($0) }, slots: slots)
         let d = dispatcher
         task = Task { try await d.run() }
     }

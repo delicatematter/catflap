@@ -15,7 +15,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     private let target: GitHubTarget
     private let token: String
-    private let cap: Int
+    /// The dispatcher's free slots for this guest, read at each poll.
+    private let freeSlots: @Sendable () -> Int
     private let clock: C
     private let log: @Sendable (String) -> Void
     private let http: GitHubHTTP
@@ -80,19 +81,20 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     }
 
     public init(
-        target: GitHubTarget, token: String, cap: Int, clock: C, log: @escaping @Sendable (String) -> Void
+        target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int, clock: C,
+        log: @escaping @Sendable (String) -> Void
     ) {
-        self.init(target: target, token: token, cap: cap, clock: clock, pollGap: .seconds(1), log: log)
+        self.init(target: target, token: token, freeSlots: freeSlots, clock: clock, pollGap: .seconds(1), log: log)
     }
 
     init(
-        target: GitHubTarget, token: String, cap: Int, clock: C, pollGap: Duration,
+        target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int, clock: C, pollGap: Duration,
         log: @escaping @Sendable (String) -> Void
     ) {
         self.pollGap = pollGap
         self.target = target
         self.token = token
-        self.cap = cap
+        self.freeSlots = freeSlots
         self.clock = clock
         self.log = { log("github: \($0)") }
         http = GitHubHTTP(hosts: target.hosts)
@@ -532,6 +534,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         loggedWaiting.formIntersection(waiting)
     }
 
+    /// GitHub sets labels only on create, so a set with other labels is
+    /// deleted and created again.
     private func findOrCreateScaleSet() async throws -> Int {
         let path = "_apis/runtime/runnerscalesets"
         let found = try await service(
@@ -539,14 +543,22 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             step: "find the scale set")
         guard found.status == 200 else { throw GitHubError(step: "find the scale set", status: found.status) }
         let list = try decodeGitHub(ScaleSetList.self, found.body, step: "find the scale set")
-        if list.count == 1, let set = list.value.first { return set.id }
-        guard list.count == 0 else { throw GitHubError(step: "find the scale set: more than one", status: nil) }
+        guard list.count <= 1 else { throw GitHubError(step: "find the scale set: more than one", status: nil) }
+        if list.count == 1, let set = list.value.first {
+            let wanted = Set(target.labels.map { $0.lowercased() })
+            guard let labels = set.labels, !labels.isEmpty, Set(labels.map { $0.name.lowercased() }) != wanted else {
+                return set.id
+            }
+            log("the scale set \(target.name) has other labels; deleting it")
+            let step = "delete the scale set"
+            let deleted = try await service("DELETE", "\(path)/\(set.id)", step: step)
+            guard deleted.status == 204 || deleted.status == 404 else { throw GitHubError(step: step, status: deleted.status) }
+        }
 
         let created = try await service(
-            "POST", path, body: try JSONEncoder().encode(NewScaleSet(name: target.name)),
-            step: "create the scale set")
+            "POST", path, body: try JSONEncoder().encode(NewScaleSet(target)), step: "create the scale set")
         guard created.status == 200 else { throw GitHubError(step: "create the scale set", status: created.status) }
-        log("created the scale set \(target.name)")
+        log("created the scale set \(target.name) with \(target.labels.joined(separator: ", "))")
         return try decodeGitHub(ScaleSet.self, created.body, step: "create the scale set").id
     }
 
@@ -606,7 +618,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                         "GET", url,
                         headers: [
                             "Authorization": "Bearer \(token)", "Accept": "application/json; api-version=\(Self.apiVersion)",
-                            "X-ScaleSetMaxCapacity": "\(cap)",
+                            "X-ScaleSetMaxCapacity": "\(capacity)",
                         ], timeout: 120, step: "read messages")
                 }
             } catch let e as GitHubError where e.status == nil {
@@ -637,6 +649,12 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             await pump()
             if answer.status == 200 { logWaiting() }
         }
+    }
+
+    /// GitHub gives the set at most this many jobs and holds the rest for
+    /// other sets with its label.
+    private var capacity: Int {
+        runners.values.filter { !$0.done }.count + assigned.count + freeSlots()
     }
 
     /// False when the envelope cannot be read.

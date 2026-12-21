@@ -274,7 +274,7 @@ public struct TokenField: Sendable, Equatable {
 
 public struct SettingsForm: Sendable, Equatable {
     public struct GitHub: Sendable, Equatable, Identifiable {
-        /// A new entry's runs-on label, as a workflow reads `runs-on: catflap`.
+        /// A new entry's name: this Mac's own name on GitHub.
         public static let defaultName = "catflap"
 
         public var id = UUID()
@@ -334,8 +334,7 @@ public struct SettingsForm: Sendable, Equatable {
 
     public var canRemove: Bool { github.count > 1 }
 
-    /// The runner name a workflow's `runs-on` gives for `guest`: the first
-    /// entry's, with the guest's suffix.
+    /// The scale set's name for `guest`: the first entry's, with the guest's suffix.
     public func runnerName(_ guest: Guest) -> String {
         let name = github.first?.name.trimmingCharacters(in: .whitespaces) ?? ""
         return (name.isEmpty ? GitHub.defaultName : name) + guest.suffix
@@ -383,7 +382,7 @@ public struct SettingsForm: Sendable, Equatable {
         s.macOSXcode = macOSXcode
         let github = try entries.map { e in
             let options = ["organization": e[0], "name": e[1]]
-            _ = try GitHubTarget(options: options)
+            _ = try GitHubTarget(options: options, guest: .linux)
             return SchedulerSettings(kind: "github", options: options)
         }
         s.schedulers = base.schedulers.filter { $0.kind != "github" } + github

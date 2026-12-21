@@ -32,7 +32,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
 | Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. |
 | `catflap-job` | `/usr/local/libexec/catflap-job` | The macOS base's LaunchDaemon: runs the config disk's script as the guest user, prints the exit line and shuts down. On the GPU runner it logs the guest user in, and `catflap-session` runs the script. |
-| Guest | `Guest` | What a job runs in: Linux, macOS, or macOS with a graphics device. Each is a runner name of its own: `<name>`, `<name>-macos`, `<name>-macos-gpu` ([guests.md](guests.md)). |
+| Guest | `Guest` | What a job runs in: Linux, macOS, or macOS with a graphics device. Each is a scale set of its own: `<name>`, `<name>-macos`, `<name>-macos-gpu` ([guests.md](guests.md)). |
 | Clone | `MacStore.clone` | A copy-on-write copy of the macOS base, with a fresh machine identifier, that one VM boots. |
 | Base store | `BaseStore`, `bases/` | The folder of base disks in the VM host's Application Support, with one lock for building them. |
 | Scratch disk | `scratch.img` | A sparse file a job VM formats and lays over the base. Unlinked once the VM has it open. |
@@ -54,14 +54,15 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Catflap.app | `build/Catflap.app` | The built bundle: the tool, the relay, and the VM host with the kernel and the initrd, signed ad hoc. |
 | Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). One kind is built: GitHub. |
 | GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
-| Scale set | `GitHubTarget.name` | GitHub's name for a group of runners Catflap provides. Its name is the `runs-on` label. |
+| Scale set | `GitHubTarget` | GitHub's name for a group of runners Catflap provides. Its name is this Mac's own name on GitHub, with the guest's suffix. Its labels are that name and the shared label. |
+| Shared label | `GitHubTarget.sharedLabel` | The label every Mac's scale set for one guest carries: `catflap-linux`, `catflap-macos`, `catflap-macos-gpu`. `runs-on` with it reaches any of them ([github.md](github.md)). |
 | Statistics | `Statistics` | The counts GitHub sends with the session and each message. Only logged: they start no VM. |
 | Message session | `GitHubScheduler.run` | The one long-polled queue on which GitHub sends job messages to a scale set. |
 | Credential | `Keychain`, `catflap credential` | The owner's GitHub token, in the login keychain. Never reaches a VM. |
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |
 | Job label | `JobLabel` | What a scheduler tells of a job, to show: repository, name, job ref and run. |
 | Job ref | `JobLabel.ref` | `#2903` when a job runs for a pull request, else its branch or tag. Shown after the name on a row ([menubar.md](menubar.md)). |
-| Slot | `Dispatcher` | Room for one VM under the settings' most VMs at once. An offer is taken only while one is free. |
+| Slot | `Dispatcher`, `FreeSlots` | Room for one VM under the settings' most VMs at once. An offer is taken only while one is free. `FreeSlots` is the copy of the free count that schedulers read. |
 | Dispatcher | `Dispatcher` | Asks schedulers for offers while a slot is free, runs each in a fresh VM, and publishes the state the menu shows. |
 | Settings | `Settings`, `SettingsFile`, `catflap serve --config` | What `catflap serve` and the menu bar app run: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
 | Ending | `Ending` | How an offer's VM ended, as its scheduler hears it: an outcome, stopped by Catflap, failed, or runner lost. |

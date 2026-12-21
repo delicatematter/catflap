@@ -23,8 +23,9 @@ public enum LoginState: Sendable {
         public var clock: C
         public var check: @Sendable () async throws -> CheckReport
         public var makeScheduler:
-            @Sendable (SchedulerSettings, _ cap: Int, _ token: String?, _ log: @escaping @Sendable (String) -> Void) throws
-                -> any Scheduler
+            @Sendable (
+                SchedulerSettings, Guest, FreeSlots, _ token: String?, _ log: @escaping @Sendable (String) -> Void
+            ) throws -> any Scheduler
         public var loadSetup: @Sendable (String) throws -> SetupScript
         public var settingsFile: SettingsFile
         public var token: any TokenStore
@@ -45,8 +46,8 @@ public enum LoginState: Sendable {
         public init(
             supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
             makeScheduler:
-                @escaping @Sendable (SchedulerSettings, Int, String?, @escaping @Sendable (String) -> Void) throws
-                -> any Scheduler,
+                @escaping @Sendable (SchedulerSettings, Guest, FreeSlots, String?, @escaping @Sendable (String) -> Void)
+                throws -> any Scheduler,
             loadSetup: @escaping @Sendable (String) throws -> SetupScript, settingsFile: SettingsFile,
             token: any TokenStore, login: any LoginSwitch, notifier: any JobNotifier,
             relaunch: @escaping @MainActor (Bool) -> Void, relaunchedAt: Date? = nil,
@@ -456,6 +457,9 @@ public enum LoginState: Sendable {
         changed()
     }
 
+    /// Every dispatcher's, so a scheduler made before it reads its slots.
+    private let slots = FreeSlots()
+
     /// Whether the dispatcher was last given the macOS runners.
     private var macRunning = false
 
@@ -521,8 +525,7 @@ public enum LoginState: Sendable {
             }
             if s.kind == "github", waits != nil { continue }
             do {
-                let cap = guest.isMac ? Dispatcher<C>.macVMs : settings.maxVMs
-                let scheduler = try parts.makeScheduler(s, cap, value) { logs.note($0) }
+                let scheduler = try parts.makeScheduler(s, guest, slots, value) { logs.note($0) }
                 made.append((s, guest.isMac ? GuestScheduler(scheduler, guest: guest) : scheduler))
             } catch {
                 log("a scheduler was left out: \(error)")
@@ -540,7 +543,7 @@ public enum LoginState: Sendable {
         let d = Dispatcher(
             supervisor: parts.supervisor, settings: settings, setup: setup, schedulers: schedulers,
             clock: parts.clock, check: { report }, log: { logs.note($0) },
-            output: { logs.feed($0, $1) }, ended: { logs.end($0) }, announce: { announcer.announce($0) })
+            output: { logs.feed($0, $1) }, ended: { logs.end($0) }, announce: { announcer.announce($0) }, slots: slots)
         dispatcher = d
         let paused = paused
         let loss = parts.supervisor.loss

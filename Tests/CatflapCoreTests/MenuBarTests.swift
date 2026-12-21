@@ -163,12 +163,12 @@ final class Checks: @unchecked Sendable {
         private var list: [FakeScheduler] = []
         private var _names: [String] = []
         var all: [FakeScheduler] { lock.withLock { list } }
-        /// Each made scheduler's runner name and cap, as "name cap".
+        /// Each made scheduler's runner name and guest, as "name guest".
         var names: [String] { lock.withLock { _names } }
-        func add(_ s: FakeScheduler, _ entry: SchedulerSettings, cap: Int) {
+        func add(_ s: FakeScheduler, _ entry: SchedulerSettings, guest: Guest) {
             lock.withLock {
                 list.append(s)
-                _names.append("\(entry.options["name"] ?? "") \(cap)")
+                _names.append("\(entry.options["name"] ?? "") \(guest.rawValue)")
             }
         }
     }
@@ -230,13 +230,14 @@ final class Checks: @unchecked Sendable {
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
                     return report
                 },
-                makeScheduler: { entry, cap, _, log in
+                makeScheduler: { entry, guest, slots, _, log in
                     if let github, let target {
                         return GitHubScheduler(
-                            target: target, token: github.pat, cap: cap, clock: clock, pollGap: .zero, log: log)
+                            target: target, token: github.pat, freeSlots: { slots.free(guest) }, clock: clock,
+                            pollGap: .zero, log: log)
                     }
                     let s = FakeScheduler(connects: connects)
-                    schedulers.add(s, entry, cap: cap)
+                    schedulers.add(s, entry, guest: guest)
                     return s
                 },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: token,

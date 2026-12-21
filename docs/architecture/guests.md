@@ -67,13 +67,13 @@ flowchart LR
 
 ## Runners
 
-| Runner | Guest | Needs |
-|---|---|---|
-| `<name>` | Linux | |
-| `<name>-macos` | macOS, no graphics device | `macOS guests` on and a sealed base |
-| `<name>-macos-gpu` | macOS, a graphics device, `runner` logged in | `GPU runner` on as well |
+| Runner | Shared label | Guest | Needs |
+|---|---|---|---|
+| `<name>` | `catflap-linux` | Linux | |
+| `<name>-macos` | `catflap-macos` | macOS, no graphics device | `macOS guests` on and a sealed base |
+| `<name>-macos-gpu` | `catflap-macos-gpu` | macOS, a graphics device, `runner` logged in | `GPU runner` on as well |
 
-`<name>` is the runner name in Settings, `catflap` by default.
+`<name>` is this Mac's own name on GitHub, from Settings, `catflap` by default. `runs-on` with the name reaches this Mac; with the shared label, any Mac ([github.md](github.md)).
 
 ## Security compared with a Linux guest
 

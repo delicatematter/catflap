@@ -89,8 +89,8 @@ How the two compare: [docs/architecture/guests.md](docs/architecture/guests.md).
 - Needs macOS 26 or later on Apple silicon.
 - Download `Catflap.zip` from Releases, move `Catflap.app` to Applications, open it.
 - macOS blocks the first open because the app is not notarized: System Settings, Privacy & Security, Open Anyway.
-- In Settings, fill in Org, Runner and a fine-grained token with "Self-hosted runners: Read and write" ([docs/github.md](docs/github.md)).
-- In a workflow: `runs-on: catflap`.
+- In Settings, fill in Org, Runner (this Mac's own name; each Mac needs its own) and a fine-grained token with "Self-hosted runners: Read and write" ([docs/github.md](docs/github.md)).
+- In a workflow: `runs-on: catflap-linux` for any Mac, or the Runner name for this one.
 - For macOS, turn on `macOS guests` in Settings. Once its base is built: `runs-on: catflap-macos`. With `GPU runner` on too: `runs-on: catflap-macos-gpu`.
 
 ## Docs

@@ -174,17 +174,19 @@ public enum Ending: Sendable, Equatable, CustomStringConvertible {
     }
 }
 
-/// The scheduler a settings entry names. `github` needs the token.
+/// The scheduler a settings entry names, for jobs in `guest`. `github` needs the token.
 public func makeScheduler(
-    _ settings: SchedulerSettings, cap: Int, token: String?, log: @escaping @Sendable (String) -> Void
+    _ settings: SchedulerSettings, guest: Guest, slots: FreeSlots, token: String?,
+    log: @escaping @Sendable (String) -> Void
 ) throws -> any Scheduler {
     switch settings.kind {
     case "github":
-        let target = try GitHubTarget(options: settings.options)
+        let target = try GitHubTarget(options: settings.options, guest: guest)
         guard let token else {
             throw CatflapError("no GitHub token: run 'catflap credential set github'")
         }
-        return GitHubScheduler(target: target, token: token, cap: cap, clock: ContinuousClock(), log: log)
+        return GitHubScheduler(
+            target: target, token: token, freeSlots: { slots.free(guest) }, clock: ContinuousClock(), log: log)
     default:
         throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
     }

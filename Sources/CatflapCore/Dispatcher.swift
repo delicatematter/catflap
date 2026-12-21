@@ -155,9 +155,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private let announce: @Sendable (JobEvent) -> Void
 
     /// Below zero after `apply` lowered the cap while more VMs ran.
-    private var free: Int
+    private var free: Int { didSet { publishSlots() } }
     /// macOS guests have slots of their own, over both macOS runners.
-    private var macFree = Dispatcher.macVMs
+    private var macFree = Dispatcher.macVMs { didSet { publishSlots() } }
+    private let slots: FreeSlots
     private var macVMs: Set<UUID> = []
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -199,8 +200,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         check: (@Sendable () async throws -> CheckReport)? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in },
         ended: @escaping @Sendable (UUID) -> Void = { _ in },
-        announce: @escaping @Sendable (JobEvent) -> Void = { _ in }
+        announce: @escaping @Sendable (JobEvent) -> Void = { _ in }, slots: FreeSlots
     ) {
+        self.slots = slots
+        slots.set(linux: settings.maxVMs, mac: Self.macVMs, taking: true)
         self.ended = ended
         self.announce = announce
         self.supervisor = supervisor
@@ -389,6 +392,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         guard state.paused != paused else { return }
         state.paused = paused
         publish.yield(state)
+        publishSlots()
         if paused {
             for task in asking.values { task.cancel() }
         }
@@ -422,6 +426,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     private func stopAll() {
         stopping = true
+        publishSlots()
         base?.cancel()
         for task in entryTasks.values { task.cancel() }
         for task in tasks.values { task.cancel() }
@@ -531,6 +536,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     }
 
     // MARK: Slots
+
+    private func publishSlots() {
+        slots.set(linux: free, mac: macFree, taking: !state.paused && !stopping)
+    }
 
     /// Returns at the next slot release, stop or deadline.
     private func waitForChange() async {
