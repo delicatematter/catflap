@@ -501,7 +501,8 @@ extension VMSuites {
             let engine = FakeEngine(hang: true)
             let s = f.supervisor(engine)
             let run = Task { try await s.run(job()) { _ in } }
-            try await waitFor { engine.machines.count == 1 && !s.liveRelays.withLock { $0.isEmpty } }
+            // The job VM, not the prep VM before it: between the two no relay runs.
+            try await waitFor { engine.machines.count == 2 }
             #expect(relayProcesses(running: f.relay)?.count == 1, "the relay is listed")
             #expect(try await s.leftovers().isEmpty)
             run.cancel()
