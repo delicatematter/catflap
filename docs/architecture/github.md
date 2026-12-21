@@ -14,7 +14,7 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 | 1 | `POST api/orgs/{org}/actions/runners/registration-token` | A registration token | the owner's | REST docs; `client.go:907`, path `client.go:1078` |
 | 2 | `POST api/actions/runner-registration`, `{url, runner_event: register}` | The AS address and an admin token. Retried on 401 and 403 | `RemoteAuth` registration token | source only, `client.go:1008` |
 | 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=1&name=N` | Find the scale set and its labels | admin | source only, `client.go:431` |
-| 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, labels = name and shared label, runner updates off | admin | source only, `client.go:585` |
+| 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, labels = name and guest labels, runner updates off | admin | source only, `client.go:585` |
 | 5 | `POST AS/.../{id}/sessions`, `{ownerName}` | Open the message session: queue address and queue token | admin | source only, `session_client.go:44` |
 | 6 | `GET queue[?lastMessageId=N]`, header `X-ScaleSetMaxCapacity` | Long poll: held about 50 s (GitHub's behavior), 202 when nothing came. The header is the jobs the set can hold now | queue | source only, `session_client.go:147` |
 | 7 | `DELETE queue/{messageId}` | Acknowledge a handled message | queue | source only, `session_client.go:219` |
@@ -46,13 +46,16 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer.
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
 
-### Every Mac shares one label per guest
-**Chose:** each scale set carries two labels: its own name, and a fixed shared label for its guest. The Linux set `<name>` gets `catflap-linux`, `<name>-macos` gets `catflap-macos`, `<name>-macos-gpu` gets `catflap-macos-gpu`. A name equal to its shared label is sent once. The name in Settings is this Mac's own name on GitHub, so a second Mac in the organization needs another. A found set whose labels differ, case aside, is deleted (call 13) and created again before its session opens. A delete answered 404 counts as done. One listed with no labels, or an empty list, is kept. Another program's scale set, like an ARC server's, must not have a Mac's set name: Catflap finds its set by name, so it would recreate that set or fight over its session. Share through the label only.
-**Over:** one shared scale set name, or a setting for the shared label.
-**Because:** a job goes to a set whose labels hold all its `runs-on` labels, so `runs-on: catflap-linux` reaches every Mac and any ARC set with that name or label. Labels change only on create.
+### Each guest accepts the labels Settings give it
+**Chose:** a scale set's labels are its own name, then its guest's labels from Settings, each once, case aside. They are per guest, not per entry; an empty list means the name only. The defaults are `catflap-linux`, `catflap-macos` and `catflap-macos-gpu`, so a file without labels reads as before.
+**The name** is this Mac's own. In the app, with no entry yet, it starts as the Mac's computer name, made valid and cut so `<name>-macos-gpu` stays within 64 characters. Two Macs then start with different names. Only the app reads the computer name: tests get `catflap`, and `catflap serve` takes the name from its file.
+**A found set** whose labels differ, case aside, is deleted (call 13) and created again before its session opens. A delete answered 404 counts as done. One listed with no labels, or an empty list, is kept. Another program's scale set, like an ARC server's, must not have a Mac's set name: Catflap finds its set by name, so it would recreate that set or fight over its session. Share through a label only.
+**Over:** a fixed shared label per guest.
+**Because:** a job goes to a set whose labels hold all its `runs-on` labels. Accepting a label that workflows already use takes their jobs with no change to them. Labels change only on create.
+**A label** is 1 to 255 bytes as ARC's chart checks (actions-runner-controller at 98a91128, `charts/gha-runner-scale-set/templates/autoscalingrunnerset.yaml`), with no space, since Settings split on it, and no control or format character, like a zero-width space or a bidi mark, since a reader cannot see one. ARC sets no count, character set or reserved word.
 **Measured** on 2026-12-21, at repository level: the name is a label only if the create lists it. With two sets sharing a label, each job goes to one session as `JobAssigned`, with no `JobAvailable`. A session gets at most its capacity header's count of jobs (headers of 1 and 0 got 1 job and none); the rest stay queued. A job assigned to a set with no runner is assigned again after 300 s, maybe to the same set. A label equal to another set's name shares its jobs, with no priority.
 **Not measured:** organization level; what happens to jobs queued for a set when it is deleted.
-**Logs:** `github: the scale set catflap has other labels; deleting it`, `github: created the scale set catflap with catflap, catflap-linux`.
+**Logs:** `github: the scale set my-mac has other labels; deleting it`, `github: created the scale set my-mac with my-mac, catflap-linux`.
 
 ### The capacity header is what the set can hold now
 **Chose:** each poll sends `X-ScaleSetMaxCapacity` as the set's jobs not over (with a runner or waiting for one) plus the free slots of its guest. Linux sets share the settings' most VMs, the two macOS sets share the macOS limit. A paused or stopping Mac reads no free slot.

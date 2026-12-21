@@ -24,7 +24,8 @@ public enum LoginState: Sendable {
         public var check: @Sendable () async throws -> CheckReport
         public var makeScheduler:
             @Sendable (
-                SchedulerSettings, Guest, FreeSlots, _ token: String?, _ log: @escaping @Sendable (String) -> Void
+                SchedulerSettings, Guest, _ accepts: [String], FreeSlots, _ token: String?,
+                _ log: @escaping @Sendable (String) -> Void
             ) throws -> any Scheduler
         public var loadSetup: @Sendable (String) throws -> SetupScript
         public var settingsFile: SettingsFile
@@ -42,20 +43,24 @@ public enum LoginState: Sendable {
         public var macBase: MacBase.Parts?
         /// The Linux guests' kernel version, from the app's Info.plist.
         public var kernel: String?
+        /// The Mac's computer name, for the Name a first entry starts with.
+        public var computerName: String?
 
         public init(
             supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
             makeScheduler:
-                @escaping @Sendable (SchedulerSettings, Guest, FreeSlots, String?, @escaping @Sendable (String) -> Void)
-                throws -> any Scheduler,
+                @escaping @Sendable (
+                    SchedulerSettings, Guest, [String], FreeSlots, String?, @escaping @Sendable (String) -> Void
+                ) throws -> any Scheduler,
             loadSetup: @escaping @Sendable (String) throws -> SetupScript, settingsFile: SettingsFile,
             token: any TokenStore, login: any LoginSwitch, notifier: any JobNotifier,
             relaunch: @escaping @MainActor (Bool) -> Void, relaunchedAt: Date? = nil,
             now: @escaping @Sendable () -> Date = { Date() },
             hostCores: Int = ProcessInfo.processInfo.activeProcessorCount, macBase: MacBase.Parts? = nil,
-            kernel: String? = nil
+            kernel: String? = nil, computerName: String? = nil
         ) {
             self.kernel = kernel
+            self.computerName = computerName
             self.macBase = macBase
             self.hostCores = hostCores
             self.relaunch = relaunch
@@ -106,8 +111,20 @@ public enum LoginState: Sendable {
     private var usage = UsageMeter()
     private var usageTask: Task<Void, Never>?
     private var usageAsked: C.Instant?
-    /// The schedulers the dispatcher runs, with the entry each was made from.
-    private var made: [(entry: SchedulerSettings, scheduler: any Scheduler)] = []
+    /// One scheduler to make: an entry, its guest and the guest's labels.
+    private struct Runner: Equatable {
+        var entry: SchedulerSettings
+        var guest: Guest
+        var accepts: [String]
+
+        /// Equal when GitHub would see the same scale set: labels match without case or order.
+        static func == (a: Runner, b: Runner) -> Bool { a.entry == b.entry && a.guest == b.guest && a.labels == b.labels }
+
+        private var labels: Set<String> { Set(([entry.options["name"] ?? ""] + accepts).map { $0.lowercased() }) }
+    }
+
+    /// The schedulers the dispatcher runs, with the runner each was made from.
+    private var made: [(runner: Runner, scheduler: any Scheduler)] = []
     /// Why an entry has no scheduler, like `example-org: no token`.
     private var unstarted: [String] = []
 
@@ -325,11 +342,13 @@ public enum LoginState: Sendable {
     private var configured: Bool { settings.schedulers.contains { $0.kind != "github" || token != .absent } }
 
     /// The Settings window's form for what is saved now.
-    public func form() -> SettingsForm { SettingsForm(settings, tokenStored: tokenIsSet) }
+    public func form() -> SettingsForm {
+        SettingsForm(settings, tokenStored: tokenIsSet, machine: GitHubTarget.machineName(parts.computerName))
+    }
 
     /// Checks and saves the form, and stores a typed token. Nothing is stored
     /// unless all of it passes. New VMs get the new settings; no VM that runs
-    /// or starts is stopped or resized. Only a scheduler whose entry changed
+    /// or starts is stopped or resized. Only a scheduler whose entry or labels changed
     /// starts again, or every one if the token changed. Returns once the
     /// dispatcher has them, so an offer taken after Save gets them, and only
     /// then asks the window to close.
@@ -353,7 +372,7 @@ public enum LoginState: Sendable {
         }
         let restart =
             new.schedulers != settings.schedulers || new.macOS != settings.macOS || new.macOSGPU != settings.macOSGPU
-            || !typed.isEmpty
+            || runners(new) != runners(settings) || !typed.isEmpty
         // Off at once; on only once the check has passed, as at start.
         macBase?.want(xcode: new.macOSXcode)
         if new.macOS != settings.macOS, !new.macOS || dispatcher != nil {
@@ -465,16 +484,16 @@ public enum LoginState: Sendable {
 
     /// Each entry, and while a macOS base is sealed each GitHub entry's
     /// macOS runners: `<name>-macos`, and `<name>-macos-gpu` if that is on.
-    private func runners(_ settings: Settings) -> [(entry: SchedulerSettings, guest: Guest)] {
+    private func runners(_ settings: Settings) -> [Runner] {
         let guests: [Guest] =
             settings.macOS && macBase?.ready == true ? (settings.macOSGPU ? [.macOS, .macOSGPU] : [.macOS]) : []
-        return settings.schedulers.flatMap { s -> [(entry: SchedulerSettings, guest: Guest)] in
-            guard s.kind == "github", let name = s.options["name"] else { return [(s, .linux)] }
-            return [(s, .linux)]
+        return settings.schedulers.flatMap { s -> [Runner] in
+            guard s.kind == "github", let name = s.options["name"] else { return [Runner(entry: s, guest: .linux, accepts: [])] }
+            return [Runner(entry: s, guest: .linux, accepts: settings.labels.linux)]
                 + guests.map { g in
                     var mac = s
                     mac.options["name"] = name + g.suffix
-                    return (mac, g)
+                    return Runner(entry: mac, guest: g, accepts: settings.labels[g])
                 }
         }
     }
@@ -489,7 +508,7 @@ public enum LoginState: Sendable {
     /// are made. One that cannot be made is left out, with a log line and
     /// its problem in `unstarted`.
     private func build(
-        _ settings: Settings, keeping: [(entry: SchedulerSettings, scheduler: any Scheduler)] = []
+        _ settings: Settings, keeping: [(runner: Runner, scheduler: any Scheduler)] = []
     ) -> (SetupScript?, [any Scheduler]) {
         made = []
         let setup: SetupScript?
@@ -518,15 +537,16 @@ public enum LoginState: Sendable {
         let value: String? = if case .stored(let t) = token { t } else { nil }
         let runners = runners(settings)
         macRunning = runners.contains { $0.guest.isMac }
-        for (s, guest) in runners {
-            if let i = keeping.firstIndex(where: { $0.entry == s }) {
+        for runner in runners {
+            let (s, guest) = (runner.entry, runner.guest)
+            if let i = keeping.firstIndex(where: { $0.runner == runner }) {
                 made.append(keeping.remove(at: i))
                 continue
             }
             if s.kind == "github", waits != nil { continue }
             do {
-                let scheduler = try parts.makeScheduler(s, guest, slots, value) { logs.note($0) }
-                made.append((s, guest.isMac ? GuestScheduler(scheduler, guest: guest) : scheduler))
+                let scheduler = try parts.makeScheduler(s, guest, runner.accepts, slots, value) { logs.note($0) }
+                made.append((runner, guest.isMac ? GuestScheduler(scheduler, guest: guest) : scheduler))
             } catch {
                 log("a scheduler was left out: \(error)")
                 unstarted.append("\(s.entryName): \(s.kind == "github" && value == nil ? "no token" : "cannot start")")

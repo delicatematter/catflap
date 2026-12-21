@@ -29,21 +29,20 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             Form {
                 Section("GitHub") {
-                    // One grid, so the Org and Token labels share a column and their fields start at one x.
                     Grid(alignment: .leading) {
                         ForEach($form.github) { $g in
                             GridRow {
-                                Text("Org")
+                                title("Org")
                                 EntryFields {
                                     TextField("Org", text: $g.organization)
                                         .focused($focus, equals: .organization(g.id))
-                                    Text("Runner")
-                                    TextField("Runner", text: $g.name)
+                                    Text("Name")
+                                    TextField("Name", text: $g.name)
                                 }
                             }
                         }
                         GridRow {
-                            Text("Token")
+                            title("Token")
                             HStack {
                                 SecureField("Token", text: $form.token.text, prompt: Text("Paste token"))
                                     .focused($focus, equals: .token)
@@ -75,14 +74,29 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Section("Linux") {
+                    Grid(alignment: .leading) { accepts(.linux) }
+                }
                 Section("macOS") {
-                    HStack {
-                        Toggle("macOS guests", isOn: $form.macOS).toggleStyle(.checkbox)
-                        Text(form.runnerName(.macOS))
+                    Grid(alignment: .leading) {
+                        GridRow {
+                            HStack {
+                                Toggle("macOS guests", isOn: $form.macOS).toggleStyle(.checkbox)
+                                Text(form.runnerName(.macOS))
+                            }
+                            .gridCellColumns(2)
+                        }
+                        accepts(.macOS)
                     }
-                    HStack {
-                        Toggle("GPU runner", isOn: $form.macOSGPU).toggleStyle(.checkbox).disabled(!form.macOS)
-                        Text(form.runnerName(.macOSGPU))
+                    Grid(alignment: .leading) {
+                        GridRow {
+                            HStack {
+                                Toggle("GPU runner", isOn: $form.macOSGPU).toggleStyle(.checkbox).disabled(!form.macOS)
+                                Text(form.runnerName(.macOSGPU))
+                            }
+                            .gridCellColumns(2)
+                        }
+                        accepts(.macOSGPU)
                     }
                     Toggle("Xcode", isOn: $form.macOSXcode).toggleStyle(.checkbox).disabled(!form.macOS || !hasXcode)
                 }
@@ -159,6 +173,29 @@ struct SettingsView: View {
         }
     }
 
+    /// Every field title in the form, so each takes the widest one's width
+    /// and every field starts at one x.
+    private static let titles = ["Org", "Token", "Accepts"]
+
+    private func title(_ text: String) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(Self.titles, id: \.self) { Text($0).hidden() }
+            Text(text)
+        }
+    }
+
+    /// The labels `guest`'s scale sets accept, apart by spaces.
+    private func accepts(_ guest: Guest) -> some View {
+        let on = form.runs(guest)
+        return GridRow {
+            title("Accepts").foregroundStyle(on ? .primary : .secondary)
+            HStack {
+                TextField("Accepts", text: $form[labels: guest]).labelsHidden().disabled(!on)
+                if !form.labelsAreValid(guest) { Text("Not a label").fixedSize() }
+            }
+        }
+    }
+
     /// Two equal halves of the section's box, so Caps and Isolation share one middle line.
     private func halves(@ViewBuilder _ left: () -> some View, @ViewBuilder right: () -> some View) -> some View {
         HStack(alignment: .top, spacing: 20) {
@@ -192,7 +229,7 @@ struct SettingsView: View {
     }
 }
 
-/// Org field, Runner label, Runner field across the whole width: the two
+/// Org field, Name label, Name field across the whole width: the two
 /// fields share what the label leaves, three fifths to Org.
 private struct EntryFields: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

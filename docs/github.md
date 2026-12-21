@@ -22,7 +22,7 @@ Paste the token and press Return; it is not shown. `catflap credential remove gi
 
 ## 3. Run Catflap
 
-Write a settings file, here `github.json`. Put your organization's name in `organization`. `name` is this Mac's own name on GitHub. Give each Mac in the organization its own:
+Write a settings file, here `github.json`. Put your organization's name in `organization`. `name` is this Mac's own name on GitHub. Give each Mac in the organization its own. `labels` is optional: the labels this Mac accepts besides its name, `catflap-linux` if left out.
 
 ```json
 {
@@ -30,8 +30,9 @@ Write a settings file, here `github.json`. Put your organization's name in `orga
   "setup": "actions-runner",
   "command": ["/usr/local/bin/catflap-with-docker", "/home/runner/run.sh"],
   "schedulers": [
-    {"kind": "github", "options": {"organization": "ORG", "name": "catflap"}}
-  ]
+    {"kind": "github", "options": {"organization": "ORG", "name": "my-mac"}}
+  ],
+  "labels": {"linux": ["catflap-linux", "docker"]}
 }
 ```
 
@@ -47,8 +48,8 @@ It runs the isolation check, builds the runner image's base disk, and registers 
 runs-on: catflap-linux
 ```
 
-`catflap-linux` reaches every Mac that runs Catflap in the organization, and any other runner with that label. `runs-on: catflap`, the `name` from the settings, reaches only this Mac.
+`catflap-linux` reaches every Mac that accepts that label, and any other runner with it. `runs-on: my-mac`, the `name` from the settings, reaches only this Mac. To take jobs from workflows that already exist, accept their `runs-on` labels. In the menu bar app, Accepts under Linux lists them.
 
 A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the settings say otherwise. It can use Docker. Like a container, it has `localhost`, `/dev/fd` and `/dev/shm`, and `/tmp` is on its disk. It reaches the internet, and nothing on your Mac or your local network.
 
-The menu bar app also takes macOS jobs. Turn on `macOS guests` in its Settings, and once the base is built, `runs-on: catflap-macos` works on any such Mac. `GPU runner` adds `catflap-macos-gpu`, whose guest has a graphics device. A macOS guest has the Command Line Tools and no Xcode: [ci.md](architecture/ci.md) gives the `swift test` command line that works there.
+The menu bar app also takes macOS jobs. Turn on `macOS guests` in its Settings, and once the base is built, `runs-on: catflap-macos` works on any such Mac. `GPU runner` adds `catflap-macos-gpu`, whose guest has a graphics device. Each has its own Accepts field. A macOS guest has the Command Line Tools and no Xcode: [ci.md](architecture/ci.md) gives the `swift test` command line that works there.

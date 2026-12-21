@@ -127,10 +127,10 @@ final class StandInGitHub: @unchecked Sendable {
 
     func stop() { listener?.cancel() }
 
-    func target(name: String = "catflap-test", guest: Guest = .linux) throws -> GitHubTarget {
+    func target(name: String = "catflap-test", guest: Guest = .linux, accepts: [String]? = nil) throws -> GitHubTarget {
         let api = api
         return try GitHubTarget(
-            organization: "acme", name: name, guest: guest,
+            organization: "acme", name: name, guest: guest, accepts: accepts ?? GuestLabels.standard[guest],
             hosts: GitHubHosts(api: api) { $0.scheme == "http" && $0.host() == "127.0.0.1" && $0.port == api.port })
     }
 

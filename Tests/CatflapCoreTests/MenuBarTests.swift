@@ -162,12 +162,16 @@ final class Checks: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [FakeScheduler] = []
         private var _names: [String] = []
+        private var _accepts: [[String]] = []
         var all: [FakeScheduler] { lock.withLock { list } }
+        /// Each made scheduler's labels besides its name.
+        var accepts: [[String]] { lock.withLock { _accepts } }
         /// Each made scheduler's runner name and guest, as "name guest".
         var names: [String] { lock.withLock { _names } }
-        func add(_ s: FakeScheduler, _ entry: SchedulerSettings, guest: Guest) {
+        func add(_ s: FakeScheduler, _ entry: SchedulerSettings, guest: Guest, accepts: [String]) {
             lock.withLock {
                 list.append(s)
+                _accepts.append(accepts)
                 _names.append("\(entry.options["name"] ?? "") \(guest.rawValue)")
             }
         }
@@ -195,6 +199,7 @@ final class Checks: @unchecked Sendable {
     private let schedulers = Made()
     var made: [FakeScheduler] { schedulers.all }
     var madeNames: [String] { schedulers.names }
+    var madeAccepts: [[String]] { schedulers.accepts }
     var scheduler: FakeScheduler { made.last! }
 
     init(
@@ -202,7 +207,7 @@ final class Checks: @unchecked Sendable {
         grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         relaunchedAt: Date? = nil, hostNow: @escaping @Sendable () -> Duration = Deadlines.uptime,
         host: (any VMHost)? = nil, checkLeftovers: Bool = false, connects: Bool = true, github: StandInGitHub? = nil,
-        macOS: Bool = false
+        macOS: Bool = false, computerName: String? = nil
     ) throws {
         let fixture = try Fixture()
         self.fixture = fixture
@@ -230,21 +235,21 @@ final class Checks: @unchecked Sendable {
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
                     return report
                 },
-                makeScheduler: { entry, guest, slots, _, log in
+                makeScheduler: { entry, guest, accepts, slots, _, log in
                     if let github, let target {
                         return GitHubScheduler(
                             target: target, token: github.pat, freeSlots: { slots.free(guest) }, clock: clock,
                             pollGap: .zero, log: log)
                     }
                     let s = FakeScheduler(connects: connects)
-                    schedulers.add(s, entry, guest: guest)
+                    schedulers.add(s, entry, guest: guest, accepts: accepts)
                     return s
                 },
                 loadSetup: { _ in throw CatflapError("no setup scripts here") }, settingsFile: file, token: token,
                 login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt, hostCores: 16,
                 macBase: MacBase.Parts(
                     supervisor: supervisor, source: macSource, baker: baker, script: "bake",
-                    sleep: { try await Task.sleep(for: $0) }, xcode: xcode)))
+                    sleep: { try await Task.sleep(for: $0) }, xcode: xcode), computerName: computerName))
     }
 
     func model() -> MenuModel { bar.model() }
@@ -515,6 +520,67 @@ extension VMSuites {
             b.bar.stop(b.model().vms[0].id)
             try await until { first.ending("1") != nil }
             #expect(first.ending("1") == .stopped, "a VM's ending goes to the scheduler that offered it")
+            await b.shutDown()
+        }
+
+        @Test func changedLinuxLabelsRemakeTheRunnerAndAnEmptyFieldMeansTheNameOnly() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            #expect(b.madeAccepts == [["catflap-linux"]])
+
+            var form = b.bar.form()
+            #expect(form[labels: .linux] == "catflap-linux")
+            form[labels: .linux] = "fast catflap"
+            #expect(b.bar.canSave(form))
+            try await b.bar.save(form)
+            try await until { b.made.count == 2 }
+            #expect(b.madeAccepts.last == ["fast", "catflap"])
+
+            form = b.bar.form()
+            form[labels: .linux] = ""
+            try await b.bar.save(form)
+            try await until { b.made.count == 3 }
+            #expect(b.madeAccepts.last == [])
+            #expect(try b.file.load().labels.linux == [])
+            await b.shutDown()
+        }
+
+        @Test func aLabelEditGitHubWouldNotSeeRestartsNothing() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+
+            for (guest, field) in [
+                (Guest.linux, "Catflap-Linux"), (.linux, "catflap-linux catflap-linux CATFLAP-LINUX"), (.linux, "cats catflap-linux"),
+                (.macOS, "fast"), (.macOSGPU, "metal"),
+            ] {
+                var form = b.bar.form()
+                form[labels: guest] = field
+                try await b.bar.save(form)
+                #expect(b.made.count == 1, "\(guest): \(field)")
+                #expect(b.bar.settings.labels[guest] == form.labels(guest), "saved all the same")
+            }
+
+            var form = b.bar.form()
+            form[labels: .linux] = "catflap-linux fast"
+            try await b.bar.save(form)
+            try await until { b.made.count == 2 }
+            await b.shutDown()
+        }
+
+        @Test func withNoEntryTheNameStartsAsTheMacsName() async throws {
+            let b = try Bar(computerName: "My Mac")
+            var form = b.bar.form()
+            #expect(form.github.map(\.name) == ["cats"], "a saved name is kept")
+            form.github.removeAll()
+            try await b.bar.save(form)
+            form = b.bar.form()
+            #expect(form.github.map { [$0.organization, $0.name] } == [["", "my-mac"]])
+            #expect(form.runnerName(.macOS) == "my-mac-macos")
+            #expect(!b.bar.canSave(form), "only the default does not enable Save")
             await b.shutDown()
         }
 
@@ -1559,13 +1625,103 @@ extension VMSuites {
         #expect(form.isComplete)
     }
 
-    @Test func plusAddsAnEntryAtTheEndWithTheDefault() {
-        var form = SettingsForm(settings)
+    @Test func plusAddsAnEntryAtTheEndWithTheFirstEntrysName() {
+        var form = SettingsForm(settings, machine: "my-mac")
         form.github.append(.init(organization: "last", name: "x"))
         let new = form.add()
         #expect(form.github.last?.id == new)
-        #expect(form.github.last?.organization == "" && form.github.last?.name == "catflap")
+        #expect(form.github.last?.organization == "" && form.github.last?.name == "cats")
         #expect(form.github.map(\.organization).dropLast() == ["example", "last"])
+        form.github[0].name = " "
+        form.add()
+        #expect(form.github.last?.name == "my-mac", "with no first name, the Mac's")
+    }
+
+    @Test func aComputerNameBecomesAValidName() {
+        #expect(GitHubTarget.machineName("My Mac") == "my-mac")
+        #expect(GitHubTarget.machineName("my-mac") == "my-mac")
+        #expect(GitHubTarget.machineName("Cat's  Mac (2)") == "cat-s-mac-2")
+        #expect(GitHubTarget.machineName("-.Mac_mini.-") == "mac_mini")
+        #expect(GitHubTarget.machineName(String(repeating: "a", count: 63) + " b") == String(repeating: "a", count: 54))
+        for nothing in [nil, "", "  ", "™™", "---"] {
+            #expect(GitHubTarget.machineName(nothing) == "catflap", "\(nothing ?? "nil")")
+        }
+    }
+
+    @Test func aLongComputerNameIsCutSoItsMacOSGPUScaleSetNameFits() {
+        let name = GitHubTarget.machineName(String(repeating: "a", count: 52) + "-bcdef")
+        #expect(name == String(repeating: "a", count: 52) + "-b")
+        #expect(GitHubTarget.isName(name + "-macos-gpu"))
+        #expect(GitHubTarget.machineName(String(repeating: "a", count: 53) + "--b") == String(repeating: "a", count: 53))
+    }
+
+    @Test func aNameWhoseMacOSGPUScaleSetNameIsTooLongCannotBeSaved() {
+        var form = SettingsForm(settings)
+        form.github[0].name = String(repeating: "a", count: 54)
+        #expect(form.isComplete, "54 and -macos-gpu make 64")
+        form.github[0].name = String(repeating: "a", count: 55)
+        #expect(GitHubTarget.isName(form.github[0].name))
+        #expect(!form.isComplete)
+        form.github.append(.init(organization: "second", name: String(repeating: "b", count: 55)))
+        form.github[0].name = "cats"
+        #expect(!form.isComplete, "every entry's name")
+    }
+
+    @Test func anOffGuestsLabelsAreKeptUncheckedAndDoNotBlockSave() throws {
+        var form = SettingsForm(settings)
+        form[labels: .macOS] = "a\u{200B}b"
+        form[labels: .macOSGPU] = String(repeating: "g", count: 256)
+        #expect(form.labelsAreValid(.macOS) && form.labelsAreValid(.macOSGPU) && form.isComplete)
+        let saved = try form.settings(over: settings)
+        #expect(saved.labels.macOS == ["a\u{200B}b"])
+        #expect(try Settings.parse(saved.json()) == saved)
+        form.macOS = true
+        #expect(!form.labelsAreValid(.macOS) && form.labelsAreValid(.macOSGPU) && !form.isComplete)
+        form[labels: .macOS] = "ok"
+        #expect(form.isComplete, "GPU runner is still off")
+        form.macOSGPU = true
+        #expect(!form.labelsAreValid(.macOSGPU) && !form.isComplete)
+    }
+
+    @Test func aFileWithoutLabelsGetsTheDefaultsAndLabelsRoundTrip() throws {
+        let old = #"{"image": "alpine:3", "command": ["true"]}"#
+        #expect(try Settings.parse(Data(old.utf8)).labels == .standard)
+        #expect(GuestLabels.standard == GuestLabels(linux: ["catflap-linux"], macOS: ["catflap-macos"], macOSGPU: ["catflap-macos-gpu"]))
+        let some = #"{"image": "alpine:3", "command": ["true"], "labels": {"linux": ["fast", "catflap"], "macos": []}}"#
+        let parsed = try Settings.parse(Data(some.utf8))
+        #expect(parsed.labels == GuestLabels(linux: ["fast", "catflap"], macOS: [], macOSGPU: ["catflap-macos-gpu"]))
+        #expect(try Settings.parse(parsed.json()) == parsed)
+    }
+
+    @Test func aFileWithABadLabelOrGuestIsRefused() {
+        for labels in [#"{"windows": ["x"]}"#, #"{"linux": ["a b"]}"#, #"{"macos": [""]}"#, #"{"linux": "x"}"#] {
+            let file = #"{"image": "alpine:3", "command": ["true"], "macOS": true, "labels": "# + labels + "}"
+            #expect(throws: CatflapError.self, "\(labels)") { try Settings.parse(Data(file.utf8)) }
+        }
+    }
+
+    @Test func theFormSplitsLabelsOnSpacesAndMarksABadOne() throws {
+        var form = SettingsForm(settings)
+        #expect(form[labels: .macOSGPU] == "catflap-macos-gpu")
+        #expect(!form.differs(from: settings))
+        form[labels: .macOSGPU] = "  gpu\tmetal "
+        #expect(form.differs(from: settings) && form.isComplete)
+        #expect(try form.settings(over: settings).labels.macOSGPU == ["gpu", "metal"])
+        form.macOS = true
+        form.macOSGPU = true
+        form[labels: .macOSGPU] = String(repeating: "a", count: 256)
+        #expect(!form.labelsAreValid(.macOSGPU) && form.labelsAreValid(.linux))
+        #expect(!form.isComplete)
+    }
+
+    @Test func theFormSplitsOnEveryCharacterALabelMayNotHold() {
+        var form = SettingsForm(settings)
+        let spaces: [Unicode.Scalar] = [" ", "\t", "\n", "\r", "\u{A0}", "\u{2003}", "\u{2028}", "\u{3000}", "\u{85}"]
+        form[labels: .linux] = spaces.map { "x\($0)" }.joined()
+        #expect(form.labels(.linux) == Array(repeating: "x", count: spaces.count))
+        form[labels: .linux] = "a\r\nb e\u{301} \u{301}c"
+        #expect(form.labels(.linux) == ["a", "b", "e\u{301}", "\u{301}c"], "split by scalar, not by character")
+        #expect(form.labelsAreValid(.linux))
     }
 
     @Test func minusIsOffWithOneEntryAndTheWindowKeepsIt() {

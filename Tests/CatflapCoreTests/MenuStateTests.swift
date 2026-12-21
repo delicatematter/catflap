@@ -194,6 +194,23 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        @Test func changedMacOSLabelsRemakeOnlyTheMacOSRunner() async throws {
+            let b = try Bar(macOS: true)
+            try await started(b)
+            try await until { b.madeNames.count == 2 }
+            #expect(b.madeAccepts == [["catflap-linux"], ["catflap-macos"]], "a file without labels gets the defaults")
+
+            var form = SettingsForm(b.bar.settings)
+            form[labels: .macOS] = " fast  catflap-macos "
+            try await b.bar.save(form)
+            try await until { b.madeNames.count == 3 }
+            #expect(b.madeNames.last == "cats-macos macos")
+            #expect(b.madeAccepts.last == ["fast", "catflap-macos"])
+            #expect(try b.file.load().labels.macOS == ["fast", "catflap-macos"])
+            #expect(b.madeNames.filter { $0 == "cats linux" }.count == 1, "the Linux runner goes on")
+            await b.shutDown()
+        }
+
         @Test func aJobThatWaitsForASlotIsARowReadingQueuedAndCounts() async throws {
             let b = try Bar(maxVMs: 2)
             try await started(b)

@@ -3,6 +3,7 @@ import CoreServices
 import CatflapCore
 import CatflapMenu
 import ServiceManagement
+import SystemConfiguration
 import SwiftUI
 
 /// Start at Login, by `SMAppService.mainApp`.
@@ -63,10 +64,11 @@ struct LoginItem: LoginSwitch {
         let bar = MenuBar(
             .init(
                 supervisor: supervisor, clock: ContinuousClock(), check: { try await supervisor.check() },
-                makeScheduler: { try makeScheduler($0, guest: $1, slots: $2, token: $3, log: $4) },
+                makeScheduler: { try makeScheduler($0, guest: $1, accepts: $2, slots: $3, token: $4, log: $5) },
                 loadSetup: { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) },
                 settingsFile: .inContainer(), token: GitHubCredential(), login: LoginItem(), notifier: SystemNotifier(), relaunch: { [weak self] in self?.relaunch(afterLoss: $0) },
-                relaunchedAt: relaunchedAt, macBase: .bundled(supervisor), kernel: Supervisor.bundledKernel))
+                relaunchedAt: relaunchedAt, macBase: .bundled(supervisor), kernel: Supervisor.bundledKernel,
+                computerName: SCDynamicStoreCopyComputerName(nil, nil) as String?))
         let status = StatusMenu(model: { bar.model() }, logs: { bar.logs.entries }) { [weak self] in self?.handle($0) }
         bar.changed = { status.refresh() }
         self.bar = bar

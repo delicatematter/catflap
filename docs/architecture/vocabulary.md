@@ -54,8 +54,8 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Catflap.app | `build/Catflap.app` | The built bundle: the tool, the relay, and the VM host with the kernel and the initrd, signed ad hoc. |
 | Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). One kind is built: GitHub. |
 | GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
-| Scale set | `GitHubTarget` | GitHub's name for a group of runners Catflap provides. Its name is this Mac's own name on GitHub, with the guest's suffix. Its labels are that name and the shared label. |
-| Shared label | `GitHubTarget.sharedLabel` | The label every Mac's scale set for one guest carries: `catflap-linux`, `catflap-macos`, `catflap-macos-gpu`. `runs-on` with it reaches any of them ([github.md](github.md)). |
+| Scale set | `GitHubTarget` | GitHub's name for a group of runners Catflap provides. Its name is this Mac's own name on GitHub, with the guest's suffix. Its labels are that name and its guest's labels. |
+| Guest labels | `GuestLabels`, `GitHubTarget.accepts`, Accepts | The labels a guest's scale sets accept besides their name, set per guest in Settings. `catflap-linux`, `catflap-macos`, `catflap-macos-gpu` by default ([github.md](github.md)). |
 | Statistics | `Statistics` | The counts GitHub sends with the session and each message. Only logged: they start no VM. |
 | Message session | `GitHubScheduler.run` | The one long-polled queue on which GitHub sends job messages to a scale set. |
 | Credential | `Keychain`, `catflap credential` | The owner's GitHub token, in the login keychain. Never reaches a VM. |

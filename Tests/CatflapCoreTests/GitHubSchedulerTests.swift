@@ -14,7 +14,8 @@ struct GitHubServed {
 
     /// `pollGap` is zero unless a test is about pacing, so polls run without moving the clock.
     init(
-        maxVMs: Int = 2, name: String = "catflap-test", engine: FakeEngine = FakeEngine(hang: true),
+        maxVMs: Int = 2, name: String = "catflap-test", accepts: [String]? = nil,
+        engine: FakeEngine = FakeEngine(hang: true),
         pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command,
         before: (StandInGitHub) -> Void = { _ in }
     ) throws {
@@ -25,7 +26,7 @@ struct GitHubServed {
         let logged = logged
         let slots = FreeSlots()
         scheduler = GitHubScheduler(
-            target: try github.target(name: name), token: github.pat, freeSlots: { slots.free(.linux) }, clock: clock,
+            target: try github.target(name: name, accepts: accepts), token: github.pat, freeSlots: { slots.free(.linux) }, clock: clock,
             pollGap: pollGap, log: { logged.add($0) })
         served = try Served(
             maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command, slots: slots)
@@ -762,6 +763,14 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        @Test func aScaleSetIsCreatedWithTheLabelsItAccepts() async throws {
+            let g = try GitHubServed(name: "my-mac", accepts: ["fast", "catflap", "Fast"])
+            try await g.waitForPolls()
+            #expect(g.github.createdLabels == [["my-mac", "fast", "catflap"]])
+            #expect(g.lines.contains("github: created the scale set my-mac with my-mac, fast, catflap"))
+            await g.shutDown()
+        }
+
         /// Gone already: someone deleted it after the find.
         @Test func aScaleSetDeleteAnswered404CountsAsDeleted() async throws {
             let g = try GitHubServed(name: "catflap-mac") {
@@ -874,19 +883,34 @@ extension VMSuites {
         #expect(!github.isSessionOpen)
     }
 
-    @Test func eachGuestsScaleSetCarriesItsNameAndItsSharedLabelOnce() throws {
-        func labels(_ name: String, _ guest: Guest) throws -> [String] {
-            try GitHubTarget(options: ["organization": "acme", "name": name], guest: guest).labels
+    @Test func aScaleSetCarriesItsNameThenWhatItAcceptsEachOnceCaseAside() throws {
+        func labels(_ name: String, _ accepts: [String]) throws -> [String] {
+            try GitHubTarget(options: ["organization": "acme", "name": name], guest: .linux, accepts: accepts).labels
         }
-        #expect(try labels("catflap", .linux) == ["catflap", "catflap-linux"])
-        #expect(try labels("second-macos", .macOS) == ["second-macos", "catflap-macos"])
-        #expect(try labels("second-macos-gpu", .macOSGPU) == ["second-macos-gpu", "catflap-macos-gpu"])
-        #expect(try labels("catflap-macos", .macOS) == ["catflap-macos"])
-        #expect(try labels("Catflap-Linux", .linux) == ["Catflap-Linux"])
+        #expect(try labels("my-mac", ["catflap-linux"]) == ["my-mac", "catflap-linux"])
+        #expect(try labels("my-mac", ["fast", "catflap"]) == ["my-mac", "fast", "catflap"])
+        #expect(try labels("my-mac", []) == ["my-mac"], "an empty field means the name only")
+        #expect(try labels("Catflap-Linux", ["catflap-linux"]) == ["Catflap-Linux"])
+        #expect(try labels("my-mac", ["fast", "Fast", "My-Mac"]) == ["my-mac", "fast"])
+    }
+
+    @Test func aLabelIsWhatARCsChartTakesWithNoSpace() throws {
+        for good in ["self-hosted", "a", "ünïcode", String(repeating: "a", count: 255), "x/y:z,1"] {
+            #expect(GitHubTarget.isLabel(good), "\(good)")
+        }
+        for bad in [
+            "", String(repeating: "a", count: 256), String(repeating: "é", count: 128), "a b", "a\tb", "a\u{7}",
+            "a\u{200B}b", "\u{200E}x", "a\u{202E}b", "\u{FEFF}x", "a\u{2060}", "a\u{A0}b", "a\u{2028}b",
+        ] {
+            #expect(!GitHubTarget.isLabel(bad), "\(bad)")
+            #expect(throws: CatflapError.self, "\(bad)") {
+                try GitHubTarget(options: ["organization": "acme", "name": "mac"], guest: .linux, accepts: ["ok", bad])
+            }
+        }
     }
 
     @Test func onlyAnOrganizationsNameAndAPlainNameAreTaken() throws {
-        let org = try GitHubTarget(options: ["organization": "acme", "name": "mac"], guest: .linux)
+        let org = try GitHubTarget(options: ["organization": "acme", "name": "mac"], guest: .linux, accepts: [])
         #expect(org.registrationTokenPath == "orgs/acme/actions/runners/registration-token")
         #expect(org.url == "https://github.com/acme")
         for bad in [
@@ -896,7 +920,7 @@ extension VMSuites {
             ["organization": "acme"], ["organization": "acme", "name": "mac", "token": "x"],
             ["url": "https://github.com/acme", "name": "mac"],
         ] {
-            #expect(throws: CatflapError.self, "\(bad)") { try GitHubTarget(options: bad, guest: .linux) }
+            #expect(throws: CatflapError.self, "\(bad)") { try GitHubTarget(options: bad, guest: .linux, accepts: []) }
         }
     }
 

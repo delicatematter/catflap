@@ -10,6 +10,8 @@ public struct GitHubTarget: Sendable, Equatable {
     /// This Mac's own name on GitHub: the scale set's name and one of its labels.
     public var name: String
     public var guest: Guest
+    /// The guest's labels from Settings, sent with the name.
+    public var accepts: [String]
     /// Where its tokens may go.
     var hosts: GitHubHosts
     var api: URL { hosts.api }
@@ -20,26 +22,54 @@ public struct GitHubTarget: Sendable, Equatable {
     var registrationTokenPath: String { "orgs/\(organization)/actions/runners/registration-token" }
 
     public static func == (a: GitHubTarget, b: GitHubTarget) -> Bool {
-        a.organization == b.organization && a.name == b.name && a.guest == b.guest
+        a.organization == b.organization && a.name == b.name && a.guest == b.guest && a.accepts == b.accepts
     }
 
-    /// The label every Mac's scale set for `guest` carries, so one `runs-on` reaches them all.
-    public static func sharedLabel(_ guest: Guest) -> String { guest == .linux ? "catflap-linux" : "catflap" + guest.suffix }
-
-    /// Its name, and the shared label unless the name is that label.
+    /// Its name, then each label it accepts, each once, case aside: GitHub matches labels without case.
     public var labels: [String] {
-        let shared = Self.sharedLabel(guest)
-        return name.lowercased() == shared ? [name] : [name, shared]
+        var seen = Set<String>()
+        return ([name] + accepts).filter { seen.insert($0.lowercased()).inserted }
     }
+
+    /// ARC's chart's limits, and nothing Settings split on or a reader cannot see (docs/architecture/github.md).
+    public static func isLabel(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count < 256
+            && !s.unicodeScalars.contains {
+                separates($0) || [.control, .format].contains($0.properties.generalCategory)
+            }
+    }
+
+    /// A field's labels: the runs between whitespace, by the test `isLabel` refuses.
+    public static func labels(in field: String) -> [String] {
+        field.unicodeScalars.split(whereSeparator: separates).map { String(String.UnicodeScalarView($0)) }
+    }
+
+    private static func separates(_ c: Unicode.Scalar) -> Bool { c.properties.isWhitespace }
 
     /// GitHub's rule for an organization's name.
     public static func isOrganization(_ s: String) -> Bool {
         s.count <= 39 && s.wholeMatch(of: /[A-Za-z0-9]+(-[A-Za-z0-9]+)*/) != nil
     }
 
+    static let labelRule = "a github label must be 1 to 255 bytes, with no space, control or invisible character"
+
     public static func isName(_ s: String) -> Bool { s.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil }
 
-    public init(options: [String: String], guest: Guest) throws {
+    /// A Name in Settings: every scale set name made from it, up to `<name>-macos-gpu`, is a name.
+    public static func isOwnName(_ s: String) -> Bool { Guest.allCases.allSatisfy { isName(s + $0.suffix) } }
+
+    /// A computer name as a valid Name: lowercased, each run of other
+    /// characters one `-`, cut so `isOwnName` holds. `catflap` if nothing is left.
+    public static func machineName(_ computer: String?) -> String {
+        let longest = Guest.allCases.map(\.suffix.count).max() ?? 0
+        let name = (computer ?? "").lowercased()
+            .replacing(/[^a-z0-9._-]+/, with: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-._"))
+        let cut = String(name.prefix(64 - longest)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return isOwnName(cut) ? cut : SettingsForm.GitHub.defaultName
+    }
+
+    public init(options: [String: String], guest: Guest, accepts: [String]) throws {
         guard let organization = options["organization"], let name = options["name"] else {
             throw CatflapError("the github scheduler needs \"organization\" and \"name\"")
         }
@@ -47,19 +77,21 @@ public struct GitHubTarget: Sendable, Equatable {
         guard unknown.isEmpty else {
             throw CatflapError("the github scheduler has no option \(Offer.cleanLabel(unknown.sorted()[0]))")
         }
-        try self.init(organization: organization, name: name, guest: guest, hosts: try .github())
+        try self.init(organization: organization, name: name, guest: guest, accepts: accepts, hosts: try .github())
     }
 
-    init(organization: String, name: String, guest: Guest, hosts: GitHubHosts) throws {
+    init(organization: String, name: String, guest: Guest, accepts: [String], hosts: GitHubHosts) throws {
         guard Self.isOrganization(organization) else {
             throw CatflapError("the github organization must be its name: letters, digits and single hyphens, at most 39")
         }
         guard Self.isName(name) else {
             throw CatflapError("the github name must be 1 to 64 letters, digits, '.', '_' or '-'")
         }
+        guard accepts.allSatisfy(Self.isLabel) else { throw CatflapError(Self.labelRule) }
         self.organization = organization
         self.name = name
         self.guest = guest
+        self.accepts = accepts
         self.hosts = hosts
     }
 }
