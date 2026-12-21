@@ -40,7 +40,7 @@ public protocol Baker: Sendable {
 /// for a newer image at once and then once a day; off, it deletes the base
 /// and the image.
 public actor MacBase {
-    public enum Step: String, Sendable {
+    public enum Step: String, Sendable, CaseIterable {
         case downloading = "Downloading", installing = "Installing", copyingXcode = "Copying Xcode"
         case settingUp = "Setting up", baking = "Baking"
     }

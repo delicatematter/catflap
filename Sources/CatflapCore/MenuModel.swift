@@ -92,7 +92,20 @@ public struct MenuModel: Sendable, Equatable {
     /// A row that is not yet a running VM shows this word in place of its values.
     public enum RowWord: String, Sendable {
         case queued = "Queued", starting = "Starting", building = "Building"
-        case downloading = "Downloading", installing = "Installing", settingUp = "Setting up", baking = "Baking"
+        case downloading = "Downloading", installing = "Installing", copyingXcode = "Copying Xcode"
+        case settingUp = "Setting up", baking = "Baking"
+
+        /// A switch, so a new step does not compile without a word: a row with no word draws as a running VM.
+        init(_ step: MacBase.Step) {
+            self =
+                switch step {
+                case .downloading: .downloading
+                case .installing: .installing
+                case .copyingXcode: .copyingXcode
+                case .settingUp: .settingUp
+                case .baking: .baking
+                }
+        }
     }
 
     public struct VMRow: Sendable, Equatable, Identifiable {
@@ -199,7 +212,7 @@ public struct MenuModel: Sendable, Equatable {
             ] : []
         let mac = macBase.map { p in
             VMRow(
-                id: Self.macBaseID, label: "macOS base", word: RowWord(rawValue: p.step.rawValue),
+                id: Self.macBaseID, label: "macOS base", word: RowWord(p.step),
                 time: p.percent.map { "\($0)%" } ?? "", cpu: Amount(text: "", fraction: nil),
                 memory: Amount(text: "", fraction: nil), stoppable: false)
         }

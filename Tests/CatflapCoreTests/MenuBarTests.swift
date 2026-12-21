@@ -1356,6 +1356,16 @@ extension VMSuites {
         #expect(m.checkLines.first?.count == 80)
     }
 
+    @Test func theMacOSBaseRowReadsEveryStepOfItsBuild() {
+        for step in MacBase.Step.allCases {
+            let m = MenuModel(
+                state: Dispatcher<ContinuousClock>.State(), running: true, check: .passed, checkLines: [],
+                settings: Settings(image: "a", command: ["b"]), startsAtLogin: false,
+                macBase: MacBase.Progress(step: step, percent: nil), now: now)
+            #expect(m.vms.first { $0.id == MenuModel.macBaseID }?.word?.rawValue == step.rawValue)
+        }
+    }
+
     @Test func onlyAPersonsQuitWaitsForTheVMs() {
         #expect(quitWaits(reason: nil), "menu, Command-Q, osascript, the install script")
         for code in ["logo", "rlgo", "rrst", "rest", "rsdn", "shut"] {
