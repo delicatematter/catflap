@@ -14,7 +14,8 @@ extension VMSuites {
             try b.token.set(Data(fakeToken.utf8))
             b.checks.add(.fake(passing: true))
             b.bar.start()
-            try await until { b.made.count == 1 }
+            // Not a count of one: with macOS on, a quick base adds its runner before the first look.
+            try await until { !b.made.isEmpty }
         }
 
         @Test func anEntryAndATokenReadConnectingUntilTheSessionOpensThenWaitingForJobs() async throws {

@@ -273,12 +273,12 @@ final class Checks: @unchecked Sendable {
     }
 }
 
-@MainActor func until(_ condition: () -> Bool) async throws {
+@MainActor func until(sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async throws {
     for _ in 0..<150 {
         if condition() { return }
         try await Task.sleep(for: .milliseconds(100))
     }
-    Issue.record("condition not met in 15s")
+    Issue.record("condition not met in 15s", sourceLocation: sourceLocation)
 }
 
 extension VMSuites {
