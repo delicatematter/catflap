@@ -59,6 +59,16 @@ system_line() { # root
 	printf '%s\n' "$(printf 'catflap-system %s %s' "$name" "$version" | head -c 200)"
 }
 
+# Runs SCRIPT as root with ROOT moved onto / in a mount namespace of its own,
+# as switch_root does. In a plain chroot, the namespace's root stays the
+# initramfs, so a process that joins it, like docker exec, lands there.
+# Replaces the calling shell, so the job keeps its pid: run it in the background.
+job_root() { # root script
+	export HOME=/root
+	# shellcheck disable=SC2016 # the inner shell expands its own arguments
+	exec unshare -m sh -c 'cd "$1" && mount --move . / && exec chroot . /bin/sh "$2"' sh "$1" "$2"
+}
+
 ip link set lo up
 ip link set eth0 up
 ip addr add 192.168.127.2/24 dev eth0
@@ -142,7 +152,7 @@ run)
 	) || finish 125
 	# A stop the Mac marks in the config disk's last block sends the job TERM;
 	# the VM ends when the job does.
-	HOME=/root chroot /mnt /bin/sh /dev/shm/.catflap-job 0<&0 &
+	job_root /mnt /dev/shm/.catflap-job 0<&0 &
 	job=$!
 	(
 		until [ "$(blockdev --flushbufs /dev/vdc && tail -c 4096 /dev/vdc | head -c 12)" = catflap-stop ]; do

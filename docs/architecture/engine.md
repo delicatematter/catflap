@@ -20,9 +20,14 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 **Because:** nothing of ours is hosted, and a job downloads nothing before its command. The script is ours, so it is trusted like the guest init; no scheduler or job can supply one. Decided while building (issue 6).
 
 ### A job VM layers a scratch disk over the base
-**Chose:** the base is `vda`, attached read-only. A fresh scratch disk, `vdb`, is formatted in the guest and laid over the base with overlayfs. The job runs in a chroot of the overlay.
+**Chose:** the base is `vda`, attached read-only. A fresh scratch disk, `vdb`, is formatted in the guest and laid over the base with overlayfs. The overlay is the job's root.
 **Over:** a copy of the base per job, or one writable disk per image.
 **Because:** a job sees a whole writable image but cannot change the base. Decided while building.
+
+### The overlay is the root of the job's mount namespace
+**Chose:** the job gets a mount namespace of its own. There the init moves the overlay onto `/` and chroots into it, as `switch_root` does. PID 1 keeps its own namespace.
+**Over:** a plain chroot of the overlay; and `switch_root` or `pivot_root` in PID 1, which would replace the init that watches for the stop and reports the exit code, and `pivot_root` does not work on an initramfs root.
+**Because:** a process that joins a mount namespace starts at its root. In a plain chroot that root is the initramfs. So `docker exec` started there, and a job with `container:` failed at its first step with `chdir to cwd … no such file or directory`; `docker run` passed. Measured with the move: `docker exec` runs in its working folder under the runner's `/__w` bind mount. The move needs the namespace's mounts to be private, which an initramfs with no systemd leaves them; were they shared, the move would fail and no job would run. Decided while building.
 
 ### A job root gets what a container runtime gives
 **Chose:** before the job starts, the init writes `/etc/hosts` with `localhost`, links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr` into `/proc/self/fd`, and mounts a tmpfs on `/dev/shm`. `/tmp` is a fresh folder on the scratch disk's ext4, mode 1777. The job's own script goes in `/dev/shm`, readable by root only, so the config stays in VM memory.

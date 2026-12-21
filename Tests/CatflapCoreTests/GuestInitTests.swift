@@ -190,3 +190,73 @@ struct ImageRoot {
         #expect(line.utf8.count == 201 && line.hasPrefix("catflap-system xxx") && line.hasSuffix("x\n"))
     }
 }
+
+/// The guest init's `job_root` on a job root in a temporary folder. Stand-ins:
+/// `unshare`, `mount` and `chroot` record what they were asked and from which
+/// folder. That docker exec then lands in the job root was measured in a real
+/// VM (engine.md).
+struct NamespaceRoot {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "catflap-jobroot-\(UUID().uuidString)")
+    var root: URL { dir.appending(path: "root") }
+
+    init(mountFails: Bool = false) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir.appending(path: "bin"), withIntermediateDirectories: true)
+        let log = dir.appending(path: "asked").path
+        let stands = [
+            "unshare": "echo \"unshare $1\" >>'\(log)'\nshift\nexec \"$@\"\n",
+            "mount": "echo \"mount $* in $(pwd)\" >>'\(log)'\n" + (mountFails ? "exit 32\n" : ""),
+            "chroot": "echo \"chroot $* in $(pwd) HOME=$HOME\" >>'\(log)'\n",
+        ]
+        for (name, body) in stands {
+            let url = dir.appending(path: "bin/\(name)")
+            try ("#!/bin/sh\n" + body).write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+    }
+
+    /// Its exit status, and each stand-in's line, with the root as `<root>`.
+    func run() throws -> (status: Int32, asked: [String]) {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let initScript = try String(contentsOf: repo.appending(path: "guest/init"), encoding: .utf8)
+        guard let start = initScript.range(of: "job_root() {"),
+            let end = initScript.range(of: "\n}\n", range: start.upperBound..<initScript.endIndex)
+        else { throw CatflapError("no job_root in the guest init") }
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+        sh.arguments = ["-c", String(initScript[start.lowerBound..<end.upperBound]) + "job_root '\(root.path)' /dev/shm/job\n"]
+        sh.environment = ["PATH": "\(dir.path)/bin:/usr/bin:/bin", "HOME": "/"]
+        try sh.run()
+        sh.waitUntilExit()
+        let asked = ((try? String(contentsOf: dir.appending(path: "asked"), encoding: .utf8)) ?? "")
+            .split(separator: "\n").map { $0.replacingOccurrences(of: root.path, with: "<root>") }
+        return (sh.terminationStatus, asked)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: dir) }
+}
+
+@Suite struct GuestJobRootTests {
+    /// As switch_root does, so a process that joins the namespace lands in the job root.
+    @Test func theJobRootIsMovedOntoSlashInANamespaceOfItsOwn() throws {
+        let r = try NamespaceRoot()
+        defer { r.remove() }
+        let (status, asked) = try r.run()
+        #expect(status == 0)
+        #expect(
+            asked == [
+                "unshare -m",
+                "mount --move . / in <root>",
+                "chroot . /bin/sh /dev/shm/job in <root> HOME=/root",
+            ])
+    }
+
+    @Test func aMoveThatFailsRunsNoJob() throws {
+        let r = try NamespaceRoot(mountFails: true)
+        defer { r.remove() }
+        let (status, asked) = try r.run()
+        #expect(status != 0)
+        #expect(asked.last?.hasPrefix("mount") == true)
+    }
+}
