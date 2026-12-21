@@ -992,6 +992,22 @@ extension VMSuites {
             await b.shutDown()
         }
 
+        /// Issue 59: a VM no message has named yet raises nothing; the job's name does.
+        @Test func aVMStartedWithNoJobSendsItsStartedNotificationWhenTheJobIsNamed() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", job: .counted)
+            try await until { b.jobBoots.count == 1 && b.model().vms.first?.word == nil }
+            for _ in 0..<10 { await Task.yield() }
+            #expect(b.notifier.posted.isEmpty, "nothing is named yet")
+            b.scheduler.markStarted("1", naming: JobLabel(repository: "acme/app", name: "build", ref: "#2903"))
+            try await until { b.notifier.posted.count == 1 }
+            #expect(b.notifier.posted == ["app: build (#2903) started"])
+            await b.shutDown()
+        }
+
         @Test func aJobThatStartsAndEndsPostsTwoNotificationsAndNoneWhenTheItemIsOff() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))

@@ -316,10 +316,33 @@ struct Session: Decodable {
     var statistics: Statistics?
 }
 
-/// Read only for the log when a session opens.
-struct Statistics: Decodable {
+/// GitHub's counts for the scale set. `totalAssignedJobs` counts running jobs too.
+/// Each is read into 0...`most`; one that is not a number reads as none.
+struct Statistics: Decodable, Equatable {
+    static let most = 1000
     var totalAvailableJobs: Int?
     var totalAssignedJobs: Int?
+    var totalRunningJobs: Int?
+    var totalRegisteredRunners: Int?
+    var totalIdleRunners: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case totalAvailableJobs, totalAssignedJobs, totalRunningJobs, totalRegisteredRunners, totalIdleRunners
+    }
+}
+
+extension Statistics {
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // As a Double, so a number past Int's range still reads.
+        func count(_ key: CodingKeys) -> Int? {
+            (try? c.decodeIfPresent(Double.self, forKey: key)).flatMap { $0 }.map { Int(min(max($0, 0), Double(Self.most))) }
+        }
+        self.init(
+            totalAvailableJobs: count(.totalAvailableJobs), totalAssignedJobs: count(.totalAssignedJobs),
+            totalRunningJobs: count(.totalRunningJobs), totalRegisteredRunners: count(.totalRegisteredRunners),
+            totalIdleRunners: count(.totalIdleRunners))
+    }
 }
 
 struct AcquiredJobs: Decodable { var value: [Int64] }
@@ -335,6 +358,7 @@ struct MessageEnvelope: Decodable {
     var messageId: Int
     var messageType: String
     var body: String?
+    var statistics: Statistics?
 }
 
 /// Every field is optional, so a message missing one is still read.
@@ -347,9 +371,15 @@ struct JobMessage: Decodable {
     var jobDisplayName: String?
     /// `owner/repo/.github/workflows/ci.yml@refs/pull/2903/merge`
     var jobWorkflowRef: Lenient<String>?
+    /// Read through `runner`: GitHub sends "" for none.
     var runnerName: String?
     /// Only on `JobCompleted`. Read through `JobResult`, never shown.
     var result: String?
+}
+
+extension JobMessage {
+    /// The runner's name; nil when GitHub sends none or "".
+    var runner: String? { runnerName.flatMap { $0.isEmpty ? nil : $0 } }
 }
 
 /// Nil for a malformed element, so one bad message does not spoil the batch.

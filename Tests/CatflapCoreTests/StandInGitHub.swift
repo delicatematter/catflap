@@ -43,6 +43,8 @@ final class StandInGitHub: @unchecked Sendable {
     private var assignedIDs: Set<Int64> = []
     /// Assigned jobs named by `jobId`.
     private var assignedJobIDs: Set<String> = []
+    /// Assigned jobs a runner started, by either id.
+    private var runningIDs: Set<String> = []
     private var nextRunnerID: Int64 = 1
 
     // Set by a test before or while the scheduler runs.
@@ -137,34 +139,40 @@ final class StandInGitHub: @unchecked Sendable {
     // MARK: What a test sends
 
     /// One message holding `jobs`, as GitHub batches them. Its statistics
-    /// count the assignments and completions it holds.
-    func push(_ jobs: [[String: Any]]) {
+    /// count the assignments, starts and completions it holds, unless
+    /// `statistics` gives them.
+    func push(_ jobs: [[String: Any]], statistics: [String: Int]? = nil) {
         lock.withLock {
             for m in jobs {
                 let type = m["messageType"] as? String
+                let key: String
                 if let job = m["jobId"] as? String {
+                    key = "job " + job
                     if type == "JobAssigned" { assignedJobIDs.insert(job) }
                     if type == "JobCompleted" { assignedJobIDs.remove(job) }
-                    continue
+                } else {
+                    guard let id = m["runnerRequestId"] as? Int64 else { continue }
+                    key = "request \(id)"
+                    switch type {
+                    case "JobAssigned": assignedIDs.insert(id)
+                    case "JobCompleted": assignedIDs.remove(id)
+                    default: break
+                    }
                 }
-                guard let id = m["runnerRequestId"] as? Int64 else { continue }
-                switch type {
-                case "JobAssigned": assignedIDs.insert(id)
-                case "JobCompleted": assignedIDs.remove(id)
-                default: break
-                }
+                if type == "JobStarted" { runningIDs.insert(key) }
+                if type == "JobCompleted" { runningIDs.remove(key) }
             }
         }
         let sent = sendsJobIds ? jobs : jobs.map { $0.filter { $0.key != "jobId" } }
         let text = String(decoding: (try? JSONSerialization.data(withJSONObject: sent)) ?? Data(), as: UTF8.self)
-        pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": text])
+        pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": text], statistics: statistics)
     }
 
-    func pushEnvelope(_ fields: [String: Any]) {
+    func pushEnvelope(_ fields: [String: Any], statistics given: [String: Int]? = nil) {
         lock.withLock {
             var envelope = fields
             envelope["messageId"] = nextMessageID
-            envelope["statistics"] = statistics
+            envelope["statistics"] = given ?? statistics
             messages.append((nextMessageID, (try? JSONSerialization.data(withJSONObject: envelope)) ?? Data()))
             nextMessageID += 1
         }
@@ -217,8 +225,14 @@ final class StandInGitHub: @unchecked Sendable {
 
     /// Called with the lock held.
     private var statistics: [String: Int] {
-        ["totalAssignedJobs": assignedIDs.count + assignedJobIDs.count, "totalAvailableJobs": available.count]
+        [
+            "totalAssignedJobs": assignedIDs.count + assignedJobIDs.count, "totalAvailableJobs": available.count,
+            "totalRunningJobs": runningIDs.count,
+        ]
     }
+
+    /// The capacity header of each poll, in order.
+    var headers: [String] { requests.filter { $0.path == "/queue" }.compactMap { $0.headers["x-scalesetmaxcapacity"] } }
 
     // MARK: HTTP
 

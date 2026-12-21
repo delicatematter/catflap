@@ -292,15 +292,82 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        /// GitHub lists a batch by type, so a take-back can come after the assignment that followed it.
-        @Test func aJobAssignedAndTakenBackInOneBatchGetsItsVM() async throws {
+        /// Measured: a take-back is `JobCompleted` with `runnerName` "" and result `canceled`.
+        static func takeBack(_ github: StandInGitHub, _ jobId: String, name: String = "build") -> [String: Any] {
+            var m = github.job("JobCompleted", 0, name: name, jobId: jobId)
+            m["runnerName"] = ""
+            m["result"] = "canceled"
+            return m
+        }
+
+        /// Measured: a session opened within 300 s of the jobs' assignment
+        /// gets just the assignments, and the count holds them.
+        @Test func jobsAssignedJustBeforeTheSessionGetOneNamedVMEach() async throws {
+            let g = try GitHubServed(maxVMs: 4) {
+                $0.push([
+                    $0.job("JobAssigned", 0, name: "one", jobId: "aaaaaaaa-1111"),
+                    $0.job("JobAssigned", 0, name: "two", jobId: "bbbbbbbb-1111"),
+                ])
+            }
+            try await waitFor { g.jobBoots.count == 2 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2)
+            #expect(Set(await g.state().vms.map(\.label)) == ["app: one", "app: two"])
+            #expect(g.logged.lines.contains("github: statistics at start: 0 available, 2 assigned, 0 running, ? runners, ? idle"))
+            #expect(!g.logged.lines.contains { $0.contains("no runner here") }, "\(g.logged.lines)")
+            await g.shutDown()
+        }
+
+        /// Measured: after 300 s the first batch replays the assignments and
+        /// their take-backs, with the same dead ids. GitHub then assigns the
+        /// jobs again with new ids.
+        @Test func jobsTakenBackBeforeTheSessionGetVMsOnlyWhenAssignedAgain() async throws {
+            let h = try GitHubServed(maxVMs: 4) {
+                $0.push([
+                    $0.job("JobAssigned", 0, name: "one", jobId: "aaaaaaaa-1111"),
+                    $0.job("JobAssigned", 0, name: "two", jobId: "bbbbbbbb-1111"),
+                    Self.takeBack($0, "aaaaaaaa-1111", name: "one"), Self.takeBack($0, "bbbbbbbb-1111", name: "two"),
+                ])
+            }
+            try await h.waitForPolls(3)
+            #expect(h.jobBoots.isEmpty, "the ids are dead")
+            #expect(h.github.headers.allSatisfy { $0 == "4" }, "\(h.github.headers)")
+            #expect(
+                h.logged.lines.contains(
+                    "github: 4 messages: JobAssigned aaaaaaaa, JobAssigned bbbbbbbb, "
+                        + "JobCompleted aaaaaaaa canceled, no runner, JobCompleted bbbbbbbb canceled, no runner"),
+                "\(h.logged.lines)")
+
+            h.github.push([
+                h.github.job("JobAssigned", 0, name: "one", jobId: "cccccccc-2222"),
+                h.github.job("JobAssigned", 0, name: "two", jobId: "dddddddd-2222"),
+            ])
+            try await waitFor { h.jobBoots.count == 2 }
+            try await h.waitForPolls(3)
+            #expect(h.jobBoots.count == 2)
+            #expect(Set(await h.state().vms.map(\.label)) == ["app: one", "app: two"])
+            await h.shutDown()
+        }
+
+        /// Measured: 300 s after an assignment no runner took, the take-back
+        /// and the next assignment come in one message, the take-back with `runnerName` "".
+        @Test func aTakeBackWithAnEmptyRunnerNameStopsTheJobsVMAndTheNewAssignmentGetsOne() async throws {
             let g = try GitHubServed()
             try await g.waitForPolls()
-            var cancelled = g.github.job("JobCompleted", 0, name: "image", jobId: "j1")
-            cancelled["result"] = "canceled"
-            g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "j1"), cancelled])
-            try await waitFor { g.jobBoots.count == 1 }
+            g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-1111")])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            g.github.push([
+                g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-2222"),
+                Self.takeBack(g.github, "aaaaaaaa-1111", name: "image"),
+            ])
+            try await waitFor { g.jobBoots.count == 2 }
+            try await Task.sleep(for: .milliseconds(300))
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.ending == .stopped, "the first VM's assignment was taken back")
             #expect(await g.state().vms.map(\.label) == ["app: image"])
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2)
             await g.shutDown()
         }
 
@@ -312,7 +379,7 @@ extension VMSuites {
             try await waitFor { g.jobBoots.count == 1 }
             try await g.waitForPolls(2)
             let lines = g.logged.lines
-            #expect(lines.contains("github: 1 job available at start, 0 assigned"))
+            #expect(lines.contains("github: statistics at start: 1 available, 0 assigned, ? running, ? runners, ? idle"))
             #expect(lines.contains("github: 2 messages: JobAvailable 1, JobAvailable 2"))
             #expect(lines.contains("github: 1 message: JobAssigned 1"))
             #expect(lines.contains("github: job 1 acquired"))
@@ -539,7 +606,7 @@ extension VMSuites {
             let labels = await g.state().vms.map(\.label)
             #expect(!labels.contains("Waiting for a job"))
             #expect(Set(labels) == ["app: one", "app: two", "app: lint"], "\(labels)")
-            #expect(!g.logged.lines.contains { $0.contains("assigned, starting") }, "\(g.logged.lines)")
+            #expect(!g.logged.lines.contains { $0.contains("no runner here") }, "\(g.logged.lines)")
             await g.shutDown()
         }
 
@@ -562,24 +629,269 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        /// No VM starts until a message names its job: the statistics' count
-        /// starts none, and every row carries its job's name.
-        @Test func jobsAssignedBeforeTheSessionOpenedStartNoVMUntilAMessageNamesOne() async throws {
-            let g = try GitHubServed(maxVMs: 4)
-            g.github.assignWithoutMessage([101, 102, 103, 104])
+        /// Measured: after its third assignment GitHub keeps a job assigned to
+        /// the set and no message names it again. A runner of the set takes it.
+        @Test func jobsGitHubHoldsWithNoMessageGetARunnerEachWithinTheSlots() async throws {
+            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101, 102, 103]) }
+            try await waitFor { g.jobBoots.count == 2 }
             try await g.waitForPolls(3)
-            g.github.push([])
-            try await g.waitForPolls(3)
-            #expect(g.jobBoots.isEmpty)
-            #expect(g.github.count("POST", "/generatejitconfig") == 0)
-            #expect(g.logged.lines.contains("github: 0 jobs available at start, 4 assigned"), "\(g.logged.lines)")
-            #expect(g.logged.lines.contains("github: a job assigned before this session gets no VM until a message names it"))
+            #expect(g.jobBoots.count == 2, "two slots")
+            #expect(await g.state().vms.map(\.label) == ["Waiting for a job", "Waiting for a job"])
+            #expect(g.logged.lines.contains("github: statistics at start: 0 available, 3 assigned, 0 running, ? runners, ? idle"))
+            #expect(g.logged.lines.filter { $0 == "github: a job assigned to the set has no runner here; starting a counted runner" }.count == 2)
+            #expect(g.github.headers.allSatisfy { $0 == "3" }, "never below what GitHub counts: \(g.github.headers)")
+            await g.shutDown()
+        }
 
-            g.github.push([g.github.job("JobAssigned", 105, repo: "acme/web", name: "lint")])
-            try await waitFor { g.jobBoots.count == 1 }
+        /// Measured: a real idle runner of the set takes a job no message named.
+        @Test func aRunnerStartedForTheCountTakesTheNameOfTheJobItStarts() async throws {
+            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            #expect(await g.state().vms.map(\.label) == ["Waiting for a job"])
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 101, runner: runner, repo: "acme/web", name: "lint")])
+            try await waitForAsync { await g.state().vms.first?.label == "web: lint" }
+            var completed = g.github.job("JobCompleted", 101, runner: runner, repo: "acme/web", name: "lint")
+            completed["result"] = "succeeded"
+            g.github.push([completed])
+            try await waitFor { g.clock.sleeping == 3 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.label == "web: lint")
             try await g.waitForPolls(3)
             #expect(g.jobBoots.count == 1)
-            #expect(await g.state().vms.map(\.label) == ["web: lint"])
+            #expect(g.github.removedRunners.isEmpty)
+            #expect(g.logged.lines.contains("github: 1 message: JobCompleted 101 succeeded, runner"))
+            await g.shutDown()
+        }
+
+        /// The count and a message can name the same job: it gets one runner.
+        @Test func aJobTheCountStartedARunnerForGetsNoSecondWhenAMessageNamesIt() async throws {
+            let g = try GitHubServed(maxVMs: 4) { $0.assignWithoutMessage([101, 102]) }
+            try await waitFor { g.jobBoots.count == 2 }
+            g.github.push(
+                [
+                    g.github.job("JobAssigned", 0, name: "one", jobId: "aaaaaaaa-1111"),
+                    g.github.job("JobAssigned", 0, name: "two", jobId: "bbbbbbbb-1111"),
+                ], statistics: ["totalAssignedJobs": 2, "totalRunningJobs": 0])
+            try await waitFor { g.github.count("DELETE", "/queue/1") == 1 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2)
+            #expect(g.github.runnerNames.count == 2)
+            await g.shutDown()
+        }
+
+        /// Measured: cancelling a held run sends a take-back with an id no
+        /// message named here, and the count drops.
+        @Test func aHeldJobCancelledWhileNoSlotIsFreeStartsNothingForIt() async throws {
+            let g = try GitHubServed(maxVMs: 1) {
+                $0.assignWithoutMessage([101, 102])
+                $0.push([$0.job("JobAssigned", 0, name: "deploy", jobId: "aaaaaaaa-1111")])
+            }
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            try await g.waitForPolls(2)
+            #expect(g.github.headers.last == "3", "the held jobs and the named one")
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobStarted", 0, runner: runner, name: "deploy", jobId: "aaaaaaaa-1111")])
+            g.github.push([Self.takeBack(g.github, "eeeeeeee-3333")], statistics: ["totalAssignedJobs": 2, "totalRunningJobs": 1])
+            try await waitFor { g.github.count("DELETE", "/queue/3") == 1 }
+            try await g.waitForPolls(2)
+            #expect(g.jobBoots.count == 1, "no slot")
+            #expect(g.github.headers.last == "2")
+
+            var completed = g.github.job("JobCompleted", 0, runner: runner, name: "deploy", jobId: "aaaaaaaa-1111")
+            completed["result"] = "succeeded"
+            g.github.push([completed], statistics: ["totalAssignedJobs": 1, "totalRunningJobs": 0])
+            try await waitFor { g.clock.sleeping == 3 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { g.jobBoots.count == 2 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2, "one held job is left")
+            #expect(await g.state().vms.map(\.label) == ["Waiting for a job"])
+
+            await g.served.dispatcher.setPaused(true)
+            try await g.waitForPolls(2)
+            #expect(g.github.headers.last == "1", "paused: what GitHub counts, no more")
+            await g.shutDown()
+        }
+
+        @Test func aCountedRunnerGivenNoJobByTheStartLimitStartsNoneAgainUntilTheCountChanges() async throws {
+            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            g.clock.advance(by: .seconds(5 * 60))
+            try await waitFor { g.github.removedRunners == [1] }
+            g.github.push([])
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1, "the same count")
+
+            g.github.assignWithoutMessage([102])
+            g.github.push([])
+            try await waitFor { g.jobBoots.count == 3 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 3, "one per job the new count holds")
+            await g.shutDown()
+        }
+
+        /// GitHub's running count can lag the `JobStarted` in its own message.
+        @Test func aJobStartedOnACountedRunnerStartsNoSecondWhileTheStatisticsLag() async throws {
+            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push(
+                [g.github.job("JobStarted", 101, runner: runner, name: "lint")],
+                statistics: ["totalAssignedJobs": 1, "totalRunningJobs": 0])
+            try await waitForAsync { await g.state().vms.first?.label == "app: lint" }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            #expect(g.github.runnerNames.count == 1)
+            await g.shutDown()
+        }
+
+        @Test func aJobAssignedAfterACountedRunnerBootedTakesThatRunner() async throws {
+            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            g.github.push(
+                [g.github.job("JobAssigned", 0, repo: "acme/web", name: "deploy", jobId: "aaaaaaaa-1111")],
+                statistics: ["totalAssignedJobs": 1, "totalRunningJobs": 0])
+            try await waitFor { g.github.count("DELETE", "/queue/1") == 1 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            #expect(g.github.runnerNames.count == 1)
+
+            let runner = try #require(g.github.runnerNames.first)
+            var started = g.github.job("JobStarted", 0, runner: runner, jobId: "aaaaaaaa-1111")
+            started["repositoryName"] = nil
+            started["jobDisplayName"] = nil
+            g.github.push([started], statistics: ["totalAssignedJobs": 1, "totalRunningJobs": 1])
+            try await waitForAsync { await g.state().vms.first?.label == "web: deploy" }
+            await g.shutDown()
+        }
+
+        @Test func aCountedRunnerWhoseJobStartsWithNoNameStopsReadingWaitingForAJob() async throws {
+            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let runner = try #require(g.github.runnerNames.first)
+            var started = g.github.job("JobStarted", 101, runner: runner)
+            started["repositoryName"] = nil
+            started["jobDisplayName"] = nil
+            g.github.push([started])
+            try await waitForAsync { await g.state().vms.first?.label == "?: ?" }
+            await g.shutDown()
+        }
+
+        /// Measured: after 300 s the first batch replays the assignments and
+        /// their take-backs while GitHub still counts the jobs.
+        @Test func jobsTakenBackBeforeTheSessionButStillCountedGetCountedRunnersTheNewAssignmentsTake() async throws {
+            let counts = ["totalAssignedJobs": 2, "totalRunningJobs": 0]
+            let h = try GitHubServed(maxVMs: 4) {
+                $0.sessionStatistics = counts
+                $0.push(
+                    [
+                        $0.job("JobAssigned", 0, name: "one", jobId: "aaaaaaaa-1111"),
+                        $0.job("JobAssigned", 0, name: "two", jobId: "bbbbbbbb-1111"),
+                        Self.takeBack($0, "aaaaaaaa-1111", name: "one"), Self.takeBack($0, "bbbbbbbb-1111", name: "two"),
+                    ], statistics: counts)
+            }
+            try await waitFor { h.jobBoots.count == 2 }
+            try await h.waitForPolls(3)
+            #expect(h.jobBoots.count == 2)
+            #expect(await h.state().vms.map(\.label) == ["Waiting for a job", "Waiting for a job"])
+
+            h.github.push(
+                [
+                    h.github.job("JobAssigned", 0, name: "one", jobId: "cccccccc-2222"),
+                    h.github.job("JobAssigned", 0, name: "two", jobId: "dddddddd-2222"),
+                ], statistics: counts)
+            try await waitFor { h.github.count("DELETE", "/queue/2") == 1 }
+            try await h.waitForPolls(3)
+            #expect(h.jobBoots.count == 2)
+            #expect(h.github.runnerNames.count == 2)
+            await h.shutDown()
+        }
+
+        /// A count can be stale; an available job is really there.
+        @Test func anAvailableJobGetsTheLastSlotBeforeACountedRunner() async throws {
+            let g = try GitHubServed(maxVMs: 1) {
+                $0.sessionStatistics = ["totalAssignedJobs": 1, "totalRunningJobs": 0]
+                $0.push([$0.job("JobAvailable", 7, name: "lint")], statistics: ["totalAssignedJobs": 1, "totalRunningJobs": 0])
+            }
+            try await waitFor { g.jobBoots.count == 1 }
+            try await g.waitForPolls(3)
+            #expect(await g.state().vms.map(\.label) == ["app: lint"])
+            #expect(g.github.runnerNames.count == 1)
+            await g.shutDown()
+        }
+
+        @Test func twoScaleSetsWithCountedJobsShareTheSlots() async throws {
+            let a = try StandInGitHub(), b = try StandInGitHub()
+            a.assignWithoutMessage([101, 102])
+            b.assignWithoutMessage([201, 202])
+            let clock = ManualClock(), slots = FreeSlots(), logged = Logged()
+            let schedulers = try [(a, "catflap-a"), (b, "catflap-b")].map { github, name in
+                GitHubScheduler(
+                    target: try github.target(name: name), token: github.pat, freeSlots: { slots.free(.linux) },
+                    clock: clock, pollGap: .zero, log: { logged.add($0) })
+            }
+            let served = try Served(maxVMs: 2, schedulers: schedulers, clock: clock, slots: slots)
+            try await waitFor { served.jobBoots.count == 2 }
+            let (pa, pb) = (a.polls, b.polls)
+            try await waitFor { a.polls >= pa + 3 && b.polls >= pb + 3 }
+            #expect(served.jobBoots.count == 2)
+            #expect(await served.state().vms.count == 2)
+            await served.shutDown()
+            a.stop()
+            b.stop()
+        }
+
+        @Test func countsOutsideTheirRangeReadAsTheNearestBound() async throws {
+            let g = try GitHubServed(maxVMs: 2)
+            try await g.waitForPolls()
+            g.github.push(
+                [],
+                statistics: [
+                    "totalAssignedJobs": Int.max, "totalRunningJobs": -5, "totalAvailableJobs": Int.min,
+                    "totalRegisteredRunners": 3, "totalIdleRunners": -1,
+                ])
+            try await waitFor { g.jobBoots.count == 2 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2)
+            #expect(g.logged.lines.contains("github: statistics: 0 available, 1000 assigned, 0 running, 3 runners, 0 idle"))
+            #expect(g.github.headers.last == "1000")
+
+            let past = #"{"messageId":2,"messageType":"RunnerScaleSetJobMessages","body":"[]","statistics":{"totalAssignedJobs":1e30}}"#
+            g.github.pushRaw(Data(past.utf8))
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
+            #expect(g.logged.lines.contains("github: statistics: ? available, 1000 assigned, ? running, ? runners, ? idle"))
+            await g.shutDown()
+        }
+
+        /// Not at once, so a VM that cannot boot is not booted in a loop.
+        @Test func aCountedJobWhoseVMFailsToBootGetsAnotherAfterAPauseThatGrows() async throws {
+            let g = try GitHubServed(engine: FakeEngine(hang: true, failBoots: [1, 2])) { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 && g.github.removedRunners == [1] }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.jobBoots.count == 2 && g.github.removedRunners == [1, 2] }
+            g.clock.advance(by: .seconds(5))
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2, "the second pause is twice the first")
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.jobBoots.count == 3 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 3, "booted: it waits for a job")
+            await g.shutDown()
+        }
+
+        @Test func aCountedRunnerWhoseVMEndsWithNoJobIsStartedAgainAfterAPause() async throws {
+            let g = try GitHubServed { $0.assignWithoutMessage([101]) }
+            try await waitFor { g.jobBoots.count == 1 }
+            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await waitFor { g.github.removedRunners == [1] }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.jobBoots.count == 2 }
             await g.shutDown()
         }
 

@@ -17,7 +17,7 @@ Defaults and ranges: 4 CPUs (1-64), 8 GiB memory (1-512), 32 GiB disk (1-2048), 
 ### A job gets 30 minutes from VM start
 **Chose:** under `catflap serve`, a VM is destroyed 30 minutes after it starts, on Catflap's own clock. `jobLimitMinutes` in settings changes it.
 **Over:** counting from when the scheduler says the job started.
-**Because:** a scheduler is not trusted, so its word cannot move the limit later. Without warm VMs, VM start and job start are seconds apart. Decided while building.
+**Because:** a scheduler is not trusted, so its word cannot move the limit later. VM start and job start are seconds apart, but a counted runner's job may start up to the start limit later and loses that time. Decided while building.
 
 ### A job that never starts goes at 5 minutes
 **Chose:** a job whose scheduler has not said it started is ended 5 minutes after its offer was taken. The time covers the wait for the base store and the boot: a VM not running by then fails, and its slot frees. A base built for the job has its own limit, and the 5 minutes start again once it is built. `startLimitMinutes` in settings changes it.

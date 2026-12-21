@@ -56,7 +56,8 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
 | Scale set | `GitHubTarget` | GitHub's name for a group of runners Catflap provides. Its name is this Mac's own name on GitHub, with the guest's suffix. Its labels are that name and its guest's labels. |
 | Guest labels | `GuestLabels`, `GitHubTarget.accepts`, Accepts | The labels a guest's scale sets accept besides their name, set per guest in Settings. `catflap-linux`, `catflap-macos`, `catflap-macos-gpu` by default ([github.md](github.md)). |
-| Statistics | `Statistics` | The counts GitHub sends with the session and each message. Only logged: they start no VM. |
+| Statistics | `Statistics` | The counts GitHub sends with the session and each message. They start counted runners. |
+| Counted runner | `countedRunnersWanted`, `JobLabel.counted` | A runner started for a job the statistics count as assigned to the scale set, before any message names it. Its row reads `Waiting for a job` ([github.md](github.md)). |
 | Message session | `GitHubScheduler.run` | The one long-polled queue on which GitHub sends job messages to a scale set. |
 | Credential | `Keychain`, `catflap credential` | The owner's GitHub token, in the login keychain. Never reaches a VM. |
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |

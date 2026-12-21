@@ -66,7 +66,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 **Because:** a click on the row gave no sign of whether it stops the job. AppKit draws no submenu arrow on an item with a view, so the row draws the system's `chevron.right` where key equivalents sit, and its values end 16 points further left.
 
 ### A row says what it is
-**Chose:** a job's row reads `<repository>: <job name>` from the job's message. Every VM starts for a named job ([github.md](github.md)). GitHub may give its runner another job; the row takes that job's name when `JobStarted` names it.
+**Chose:** a job's row reads `<repository>: <job name>` from the job's message. A counted runner reads `Waiting for a job` until a message names its job ([github.md](github.md)). GitHub may give any runner another job; the row takes that job's name when `JobStarted` names it.
 **Over:** the runner's or scale set's name, which read only `catflap`.
 
 ### A job's line shows its pull request or branch
