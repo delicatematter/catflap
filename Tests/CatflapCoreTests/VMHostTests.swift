@@ -492,6 +492,24 @@ extension VMSuites {
             }
         }
 
+        @Test func stoppingABootingVMLeavesTheHostServing() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let gate = Latch()
+            let engine = FakeEngine(hang: true, jobBootGate: gate)
+            let host = XPCHost(f.host(engine))
+            let s = Supervisor(host: host.connection(), relay: f.relay, hostBundle: f.root, grace: { try await Task.sleep(for: $0) })
+            let run = Task { try await s.run(job()) { _ in } }
+            try await waitFor { engine.modes.contains("run") }
+
+            run.cancel()
+            gate.open()
+            await #expect(throws: CancellationError.self) { try await run.value }
+            // Answered after the boot's cancel, which travels on the same connection.
+            #expect(try await s.leftovers().isEmpty)
+            #expect(host.gone == 0, "the host ended every VM, as if the app were gone")
+        }
+
         @Test func aFinishThatOvertakesItsBootLeavesNoVM() async throws {
             let f = try Fixture()
             defer { f.remove() }

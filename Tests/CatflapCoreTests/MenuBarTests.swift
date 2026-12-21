@@ -302,7 +302,6 @@ extension VMSuites {
             #expect(m.totals?.cpu == .init(text: "0.0 of 6 cores", fraction: 0), "no reading yet: zero used, empty meter")
             #expect(m.totals?.memory == .init(text: "0.0 of 10 GB", fraction: 0))
 
-            // In a macOS guest this stop can take over 15 s (#82).
             b.bar.stop(m.vms[0].id)
             try await until { b.model().vms.count == 1 }
             m = b.model()

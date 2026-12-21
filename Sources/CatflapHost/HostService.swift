@@ -38,10 +38,14 @@ public enum HostService {
     static func accept(_ peer: xpc_connection_t, core: VMHostCore, gone: @escaping @Sendable (VMHostCore) -> Void) {
         let p = XPCObject(raw: peer)
         xpc_connection_set_event_handler(peer) { event in
-            guard xpc_get_type(event) == XPC_TYPE_DICTIONARY, let reply = xpc_dictionary_create_reply(event) else {
-                return gone(core)
+            guard xpc_get_type(event) == XPC_TYPE_DICTIONARY else { return gone(core) }
+            let request = XPCObject(raw: event)
+            // A cancelled boot's `finish` asks for no answer.
+            guard let reply = xpc_dictionary_create_reply(event) else {
+                Task { try? await handle(request.raw, xpc_dictionary_create(nil, nil, 0), core) }
+                return
             }
-            let request = XPCObject(raw: event), answer = XPCObject(raw: reply)
+            let answer = XPCObject(raw: reply)
             Task {
                 do {
                     try await handle(request.raw, answer.raw, core)
