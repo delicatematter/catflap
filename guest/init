@@ -128,7 +128,17 @@ run)
 			config /dev/vdc
 		} >/mnt/dev/shm/.catflap-job
 	) || finish 125
-	HOME=/root chroot /mnt /bin/sh /dev/shm/.catflap-job
+	# A stop the Mac marks in the config disk's last block sends the job TERM;
+	# the VM ends when the job does.
+	HOME=/root chroot /mnt /bin/sh /dev/shm/.catflap-job 0<&0 &
+	job=$!
+	(
+		until [ "$(blockdev --flushbufs /dev/vdc && tail -c 4096 /dev/vdc | head -c 12)" = catflap-stop ]; do
+			sleep 1
+		done
+		kill -TERM $job
+	) &
+	wait $job
 	finish $?
 	;;
 check)

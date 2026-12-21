@@ -131,6 +131,9 @@ package protocol VMHost: Sendable {
     /// True once the VM has stopped; false if it still runs after
     /// `VMHostCore.waitSlice`. Throws if the host is gone.
     func wait(_ id: UUID) async throws -> Bool
+    /// Asks a running job VM's guest to end its job; it may then stop by
+    /// itself. False when the VM has no such ask, as a macOS VM.
+    func requestStop(_ id: UUID) async throws -> Bool
     /// Stops the VM and removes its files. With `keepBase`, a prep VM's disk
     /// becomes its image's base. True when the job filled its scratch disk.
     @discardableResult func finish(_ id: UUID, keepBase: Bool) async throws -> Bool

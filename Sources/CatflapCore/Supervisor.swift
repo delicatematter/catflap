@@ -125,6 +125,10 @@ public struct Supervisor: Sendable {
     var grace: @Sendable (Duration) async throws -> Void
     /// This bundle's relays; nil if the processes could not be listed. Tests give their own.
     var listRelays: @Sendable () -> [RelayProcess]?
+    /// How long a stopped run waits for its job VM to end by itself once its
+    /// guest was asked to end the job. A runner given TERM ends its job on
+    /// GitHub; one powered off leaves it in progress for minutes. Zero: no ask.
+    var stopGrace: Duration = .zero
     let loss = HostLoss()
     /// The relays of the runs going on now: not leftovers.
     let liveRelays = OSAllocatedUnfairLock(initialState: Set<pid_t>())
@@ -155,13 +159,16 @@ public struct Supervisor: Sendable {
     /// The supervisor for the signed app, with the VM host's XPC service in its bundle.
     public static func bundled() -> Supervisor {
         let contents = Bundle.main.bundleURL.appending(path: "Contents")
-        return Supervisor(
+        var s = Supervisor(
             host: HostConnection(service: vmHostService),
             relay: contents.appending(path: "MacOS/\(Relay.processName)"),
             hostBundle: contents.appending(path: "XPCServices/\(vmHostService).xpc"),
             // Not counting time asleep: a wait is always out during a job, and a
             // grace that ran through the Mac's sleep would be over at wake.
             grace: { try await SuspendingClock().sleep(for: $0) })
+        // A runner's steps get SIGINT, then SIGTERM 7.5 s later; then it reports the job.
+        s.stopGrace = .seconds(10)
+        return s
     }
 
     /// Runs `job` in a fresh VM over the image's base disk, building that first
@@ -371,9 +378,26 @@ public struct Supervisor: Sendable {
         case .failure(let error):
             // A dead host took its VMs with it; a cancelled run still stops its VM.
             if !Task.isCancelled { throw error }
+            await endByItself(id)
             if try await ask(.ignore, { try await host.finish(id, keepBase: false) }) { filled() }
             throw CancellationError()
         }
+    }
+
+    /// Asks the guest to end its job, then waits up to `stopGrace` for the VM to stop.
+    private func endByItself(_ id: UUID) async {
+        guard stopGrace > .zero else { return }
+        let host = host, grace = grace, wait = stopGrace
+        guard (try? await ask(.ignore, { try await host.requestStop(id) })) == true else { return }
+        // Detached: the run is cancelled, so a sleep in its task would end at once.
+        await Task.detached {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { while (try? await self.ask(.giveUp, { try await host.wait(id) })) == false {} }
+                group.addTask { try? await grace(wait) }
+                await group.next()
+                group.cancelAll()
+            }
+        }.value
     }
 
     /// Runs `body`, an ask that may rightly take minutes, and pings the host

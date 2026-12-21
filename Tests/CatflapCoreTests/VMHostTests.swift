@@ -114,6 +114,7 @@ final class StuckHost: VMHost, @unchecked Sendable {
         return false
     }
 
+    func requestStop(_ id: UUID) async throws -> Bool { false }
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         lock.withLock { _finishes += 1 }
         if stuck.contains(.finish) { try await hang() }
@@ -163,6 +164,7 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
         try await inner.boot(id, request, network: network, console: console)
     }
     func wait(_ id: UUID) async throws -> Bool { try await inner.wait(id) }
+    func requestStop(_ id: UUID) async throws -> Bool { try await inner.requestStop(id) }
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         if keepBase {
             lock.withLock { _keeping += 1 }

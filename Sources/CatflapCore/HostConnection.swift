@@ -88,6 +88,10 @@ final class HostConnection: VMHost, @unchecked Sendable {
         xpc_dictionary_get_bool(try await ask(message("wait", id)).raw, "stopped")
     }
 
+    func requestStop(_ id: UUID) async throws -> Bool {
+        xpc_dictionary_get_bool(try await ask(message("requestStop", id)).raw, "asked")
+    }
+
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         let m = message("finish", id)
         xpc_dictionary_set_bool(m, "keep", keepBase)

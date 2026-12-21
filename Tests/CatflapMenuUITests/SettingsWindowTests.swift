@@ -12,6 +12,7 @@ private struct NoHost: VMHost {
         throw CatflapError("no host here")
     }
     func wait(_ id: UUID) async throws -> Bool { true }
+    func requestStop(_ id: UUID) async throws -> Bool { false }
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool { false }
     func leftovers() async throws -> [String] { [] }
     func probe() async throws -> [Probe] { [] }

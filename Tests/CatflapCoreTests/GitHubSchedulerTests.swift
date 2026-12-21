@@ -612,6 +612,8 @@ extension VMSuites {
             #expect(seen.status == 0)
             #expect(seen.runner.contains("ACTIONS_RUNNER_INPUT_JITCONFIG=\(jit)\n"), "\(seen.runner)")
             #expect(!seen.runner.contains("CATFLAP_OFFER"))
+            // run.sh then passes a stop's TERM to the runner, which ends its job on GitHub.
+            #expect(seen.runner.contains("RUNNER_MANUALLY_TRAP_SIG=1\n"))
             #expect(!seen.dockerd.contains("CATFLAP_OFFER") && !seen.dockerd.contains("ACTIONS_RUNNER_INPUT_JITCONFIG"))
             await g.shutDown()
         }
@@ -871,8 +873,8 @@ func runGuest(_ command: String, in root: URL) throws -> (
             .replacingOccurrences(of: "cd /home/runner", with: "cd '\(d)'"),
         "bin/dockerd": "#!/bin/sh\nenv >'\(d)/dockerd.env'\n",
         "bin/docker": "#!/bin/sh\n[ -f '\(d)/dockerd.env' ]\n",
-        // runuser -u runner -- COMMAND...
-        "bin/runuser": "#!/bin/sh\nshift 3\nexec \"$@\"\n",
+        // setpriv --reuid=runner --regid=runner --init-groups -- COMMAND...
+        "bin/setpriv": "#!/bin/sh\nshift 4\nexec \"$@\"\n",
         "run.sh": "#!/bin/sh\nenv >'\(d)/runner.env'\n",
         "command": command.replacingOccurrences(of: "/usr/local/bin/", with: "\(d)/bin/")
             .replacingOccurrences(of: "/home/runner/run.sh", with: "\(d)/run.sh"),

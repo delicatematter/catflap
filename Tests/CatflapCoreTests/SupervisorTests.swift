@@ -54,6 +54,8 @@ final class FakeEngine: Engine, @unchecked Sendable {
     let jobBootGate: Latch?
     /// Prep VMs end only once this opens.
     let prepGate: Latch?
+    /// A job VM's guest ends its job when the config disk's last block marks a stop, as the init does.
+    let answersStop: Bool
     /// What this engine's prep VMs write, so two engines' bases differ.
     let baseBytes = Data("base \(UUID().uuidString)".utf8)
     private let lock = NSLock()
@@ -66,8 +68,9 @@ final class FakeEngine: Engine, @unchecked Sendable {
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
         prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false,
-        jobStopHangs: Bool = false, jobBootGate: Latch? = nil, prepGate: Latch? = nil
+        jobStopHangs: Bool = false, jobBootGate: Latch? = nil, prepGate: Latch? = nil, answersStop: Bool = false
     ) {
+        self.answersStop = answersStop
         self.jobBootGate = jobBootGate
         self.prepGate = prepGate
         self.jobStopHangs = jobStopHangs
@@ -110,6 +113,21 @@ final class FakeEngine: Engine, @unchecked Sendable {
             return machine
         }
         if mode == "run", let jobBootGate { await jobBootGate.wait() }
+        if mode == "run" && answersStop {
+            let config = handles[handles.count - 1].fileDescriptor, console = spec.console
+            Task {
+                var mark = [UInt8](repeating: 0, count: 12)
+                for _ in 0..<1500 {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    let end = lseek(config, 0, SEEK_END)
+                    guard pread(config, &mark, mark.count, end - 4096) == mark.count, mark == Array("catflap-stop".utf8)
+                    else { continue }
+                    console.write(Data("catflap-exit 143\n".utf8))
+                    machine.stopped.open()
+                    return
+                }
+            }
+        }
         spec.console.write(Data(console.utf8))
         if !hang { machine.stopped.open() }
         return machine
@@ -530,6 +548,38 @@ extension VMSuites {
             #expect(engine.machines.last?.stopCalls ?? 0 >= 1)
             #expect(f.ourFiles().isEmpty)
             #expect(try await s.leftovers().isEmpty)
+        }
+
+        /// Issue 88: a runner given TERM ends its job on GitHub; one powered off leaves it in progress.
+        @Test func aStoppedRunAsksTheGuestToEndItsJobAndTheVMEndsByItself() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(hang: true, answersStop: true)
+            var s = f.supervisor(engine)
+            s.stopGrace = .seconds(30)
+            let run = Task { try await s.run(job()) { _ in } }
+            try await waitFor { engine.machines.count == 2 }
+            let clock = ContinuousClock(), asked = clock.now
+            run.cancel()
+            await #expect(throws: CancellationError.self) { try await run.value }
+            #expect(clock.now - asked < .seconds(10), "it ended before the wait was over")
+            #expect(f.ourFiles().isEmpty)
+        }
+
+        @Test func aGuestThatIgnoresTheAskIsStoppedOnceTheWaitIsOver() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(hang: true)
+            var s = f.supervisor(engine)
+            s.stopGrace = .seconds(1)
+            let run = Task { try await s.run(job()) { _ in } }
+            try await waitFor { engine.machines.count == 2 }
+            let clock = ContinuousClock(), asked = clock.now
+            run.cancel()
+            await #expect(throws: CancellationError.self) { try await run.value }
+            #expect(clock.now - asked >= .seconds(1))
+            #expect(engine.machines.last?.stopCalls ?? 0 >= 1)
+            #expect(f.ourFiles().isEmpty)
         }
 
         @Test func aVMThatStopsWithoutAnExitLineHasNoExitCode() async throws {

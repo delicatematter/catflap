@@ -19,6 +19,9 @@ echo /var/lib/docker >/etc/catflap/scratch-paths
 # A one-job config in CATFLAP_OFFER reaches the runner only as its environment
 # input, which the runner clears once read: never argv, a log or a file.
 # dockerd gets neither.
+# The runner keeps the job's pid, so the TERM the init sends on a stop reaches
+# run.sh, which passes it to the runner: the runner then ends its job on GitHub.
+# runuser would SIGKILL it 2 s after passing a signal on.
 cat >/usr/local/bin/catflap-with-docker <<'SCRIPT'
 #!/bin/sh
 [ -n "${CATFLAP_OFFER:-}" ] || { echo "catflap: no CATFLAP_OFFER"; exit 125; }
@@ -34,6 +37,7 @@ until docker info >/dev/null 2>&1; do
 	sleep 0.1
 done
 cd /home/runner
-exec runuser -u runner -- "$@"
+export RUNNER_MANUALLY_TRAP_SIG=1 HOME=/home/runner USER=runner LOGNAME=runner
+exec setpriv --reuid=runner --regid=runner --init-groups -- "$@"
 SCRIPT
 chmod 755 /usr/local/bin/catflap-with-docker

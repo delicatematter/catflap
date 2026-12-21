@@ -71,8 +71,11 @@ final class ScratchDisk: Sendable {
 
 /// The config disk: a `catflap-config` line, a line with the byte count, then
 /// the bytes, padded to 4 KiB, since a macOS guest sees a disk of less as
-/// empty. The guest init waits for the first line.
+/// empty. The guest init waits for the first line. A last block of zeros is
+/// where the Mac marks a stop, which a job VM's init watches for.
 final class ConfigDisk: Sendable {
+    static let stopMark = Data("catflap-stop\n".utf8)
+
     let url: URL
     let bytes: Data
     private let fd: Int32
@@ -82,7 +85,7 @@ final class ConfigDisk: Sendable {
         self.fd = fd
         var bytes = Data("catflap-config\n\(payload.count)\n".utf8)
         bytes.append(payload)
-        bytes.append(Data(count: (4096 - bytes.count % 4096) % 4096))
+        bytes.append(Data(count: (4096 - bytes.count % 4096) % 4096 + 4096))
         self.bytes = bytes
     }
 
@@ -91,6 +94,13 @@ final class ConfigDisk: Sendable {
     func fill() throws {
         let written = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
         guard written == bytes.count, fsync(fd) == 0 else { throw CatflapError.errno("writing the config disk") }
+    }
+
+    /// Asks the guest to end its job: the guest only reads it.
+    func markStop() throws {
+        let mark = Self.stopMark
+        let written = mark.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, off_t(bytes.count - 4096)) }
+        guard written == mark.count, fsync(fd) == 0 else { throw CatflapError.errno("marking the config disk") }
     }
 
     deinit { close(fd) }

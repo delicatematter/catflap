@@ -40,6 +40,8 @@ actor VMHostCore: VMHost {
         /// A prep VM's disk, and where it goes if the prep succeeds.
         var store: (disk: URL, base: URL)?
         var scratch: ScratchDisk?
+        /// A job VM's, whose init watches it for a stop.
+        var config: ConfigDisk?
         /// Keeps or removes a macOS base being built, once its VM has stopped.
         var ending: (@Sendable (_ keep: Bool) throws -> Void)?
     }
@@ -130,6 +132,7 @@ actor VMHostCore: VMHost {
         } else {
             let scratch = try folder.makeDisk(name: "scratch.img", gib: request.diskGiB)
             sessions[id]?.scratch = try ScratchDisk(url: scratch)
+            if request.mode == .run { sessions[id]?.config = config }
             disks = [
                 Disk(url: base, readOnly: true), Disk(url: scratch, readOnly: false), Disk(url: config.url, readOnly: true),
             ]
@@ -169,6 +172,12 @@ actor VMHostCore: VMHost {
             group.cancelAll()
             return stopped
         }
+    }
+
+    func requestStop(_ id: UUID) throws -> Bool {
+        guard let config = sessions[id]?.config, sessions[id]?.machine != nil else { return false }
+        try config.markStop()
+        return true
     }
 
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {

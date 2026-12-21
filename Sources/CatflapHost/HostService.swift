@@ -89,6 +89,9 @@ public enum HostService {
         case "wait":
             guard let id else { throw CatflapError("no id") }
             xpc_dictionary_set_bool(reply, "stopped", try await core.wait(id))
+        case "requestStop":
+            guard let id else { throw CatflapError("no id") }
+            xpc_dictionary_set_bool(reply, "asked", try await core.requestStop(id))
         case "finish":
             guard let id else { throw CatflapError("no id") }
             // Before the actor: the dead-man must see it even if the actor is stuck.
