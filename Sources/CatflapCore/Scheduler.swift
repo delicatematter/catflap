@@ -88,7 +88,6 @@ public struct Offer: Sendable {
 /// What a scheduler tells of a job. Shown, never acted on.
 public struct JobLabel: Sendable, Equatable {
     public var repository: String?
-    /// The job's name, or `Waiting for a job` until a message names it.
     public var name: String
     /// What the job runs for: `#2903`, or a branch or tag like `main`.
     public var ref: String?
@@ -103,9 +102,6 @@ public struct JobLabel: Sendable, Equatable {
     }
 
     public static let maxShortRef = 18
-
-    /// A runner started for a job no message has named yet.
-    public static let unnamed = JobLabel(name: "Waiting for a job")
 
     /// The row's words without the ref: `app: build`. The owner is left out
     /// so the name fits; the details show `acme/app`.

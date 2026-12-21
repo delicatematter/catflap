@@ -54,7 +54,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). One kind is built: GitHub. |
 | GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
 | Scale set | `GitHubTarget.name` | GitHub's name for a group of runners Catflap provides. Its name is the `runs-on` label. |
-| Statistics | `Statistics` | The counts GitHub sends with the session and each message. Jobs assigned to the scale set are the GitHub scheduler's demand. |
+| Statistics | `Statistics` | The counts GitHub sends with the session and each message. Only logged: they start no VM. |
 | Message session | `GitHubScheduler.run` | The one long-polled queue on which GitHub sends job messages to a scale set. |
 | Credential | `Keychain`, `catflap credential` | The owner's GitHub token, in the login keychain. Never reaches a VM. |
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |

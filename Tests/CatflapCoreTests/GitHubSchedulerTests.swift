@@ -491,36 +491,13 @@ extension VMSuites {
             #expect(GitHubScheduler<ManualClock>.label(m).ref == shown)
         }
 
-        @Test func aRunnerNamedOnlyWhenItsJobStartsGetsItsRefThen() async throws {
+        @Test func aRunnerThatStartsAnotherJobTakesItsRef() async throws {
             let g = try GitHubServed(maxVMs: 1)
-            g.github.assignWithoutMessage([101])
-            try await waitFor { g.jobBoots.count == 1 }
-            #expect(await g.state().vms.first?.job.ref == nil)
+            g.github.push([g.github.job("JobAssigned", 101)])
+            try await waitForAsync { await g.state().vms.first?.job.ref == "main" }
             let runner = try #require(g.github.runnerNames.first)
-            g.github.push([g.github.job("JobStarted", 101, runner: runner, ref: "refs/pull/12/merge")])
+            g.github.push([g.github.job("JobStarted", 102, runner: runner, ref: "refs/pull/12/merge")])
             try await waitForAsync { await g.state().vms.first?.job.ref == "#12" }
-            await g.shutDown()
-        }
-
-        /// Issue 55: never the runner's bare name.
-        @Test func aVMStartedFromTheAssignedCountReadsWaitingForAJobUntilItsJobIsNamed() async throws {
-            let g = try GitHubServed(maxVMs: 1)
-            g.github.assignWithoutMessage([101])
-            try await waitFor { g.jobBoots.count == 1 }
-            func row() async -> MenuModel.VMRow? {
-                MenuModel(
-                    state: await g.state(), running: true, check: .passed, checkLines: [],
-                    settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date()
-                ).vms.first
-            }
-            #expect(await row()?.label == "Waiting for a job")
-            #expect(await row()?.ref == nil)
-            let runner = try #require(g.github.runnerNames.first)
-            g.github.push([
-                g.github.job("JobStarted", 101, runner: runner, repo: "acme/web", name: "lint", ref: "refs/pull/12/merge")
-            ])
-            try await waitForAsync { await row()?.label == "web: lint" }
-            #expect(await row()?.ref == "#12")
             await g.shutDown()
         }
 
@@ -549,7 +526,7 @@ extension VMSuites {
             try await g.waitForPolls(3)
             #expect(g.jobBoots.count == 3)
             let labels = await g.state().vms.map(\.label)
-            #expect(!labels.contains(JobLabel.unnamed.text))
+            #expect(!labels.contains("Waiting for a job"))
             #expect(Set(labels) == ["app: one", "app: two", "app: lint"], "\(labels)")
             #expect(!g.logged.lines.contains { $0.contains("assigned, starting") }, "\(g.logged.lines)")
             await g.shutDown()
@@ -574,68 +551,53 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        @Test func jobsAssignedBeforeTheSessionOpenedStartVMs() async throws {
+        /// No VM starts until a message names its job: the statistics' count
+        /// starts none, and every row carries its job's name.
+        @Test func jobsAssignedBeforeTheSessionOpenedStartNoVMUntilAMessageNamesOne() async throws {
             let g = try GitHubServed(maxVMs: 4)
             g.github.assignWithoutMessage([101, 102, 103, 104])
-            try await waitFor { g.jobBoots.count == 4 }
-            #expect(g.logged.lines.contains("github: 4 assigned, starting 4"), "\(g.logged.lines)")
-            #expect(Set(g.github.runnerNames).count == 4)
-            #expect(g.github.count("POST", "/acquirejobs") == 0)
-            #expect(await g.state().vms.allSatisfy { $0.label == "Waiting for a job" }, "no message has named a job yet")
-
-            let runner = try #require(g.github.runnerNames.first)
-            g.github.push([g.github.job("JobStarted", 102, runner: runner, repo: "acme/web", name: "lint")])
-            try await waitForAsync { await g.state().vms.contains { $0.label == "web: lint" } }
-            try await g.waitForPolls()
-            #expect(g.jobBoots.count == 4)
-            await g.shutDown()
-        }
-
-        @Test func moreAssignedJobsThanTheVMLimitStartTheNextAsOneEnds() async throws {
-            let g = try GitHubServed(maxVMs: 2)
-            g.github.assignWithoutMessage([101, 102, 103, 104])
-            try await waitFor { g.jobBoots.count == 2 }
             try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 2)
-            #expect(g.logged.lines.contains("github: 4 assigned, starting 2: VM limit 2"), "\(g.logged.lines)")
-
-            let runner = try #require(g.github.runnerNames.first)
-            g.github.push([g.github.job("JobStarted", 101, runner: runner), g.github.job("JobCompleted", 101, runner: runner)])
-            try await waitFor { g.logged.lines.contains("github: 3 assigned, starting 1: VM limit 2") }
-            try await waitFor { g.clock.sleeping == 5 }
-            #expect(g.jobBoots.count == 2, "the next waits for a free slot")
-            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
-            try await waitFor { g.jobBoots.count == 3 }
-            try await g.waitForPolls()
-            #expect(g.jobBoots.count == 3)
-            await g.shutDown()
-        }
-
-        @Test func statisticsThatRepeatTheCountStartNothingMore() async throws {
-            let g = try GitHubServed(maxVMs: 4)
-            g.github.assignWithoutMessage([101, 102])
-            try await waitFor { g.jobBoots.count == 2 }
-            // A job both in the count and named by a message is one VM.
-            g.github.push([g.github.job("JobAssigned", 101)])
             g.github.push([])
-            g.github.push([g.github.job("JobAssigned", 102)])
-            try await waitFor { g.github.count("DELETE", "/queue/3") == 1 }
             try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 2)
-            #expect(g.github.runnerNames.count == 2)
-            #expect(g.logged.lines.filter { $0.contains("assigned, starting") }.count == 1)
+            #expect(g.jobBoots.isEmpty)
+            #expect(g.github.count("POST", "/generatejitconfig") == 0)
+            #expect(g.logged.lines.contains("github: 0 jobs available at start, 4 assigned"), "\(g.logged.lines)")
+            #expect(g.logged.lines.contains("github: a job assigned before this session gets no VM until a message names it"))
+
+            g.github.push([g.github.job("JobAssigned", 105, repo: "acme/web", name: "lint")])
+            try await waitFor { g.jobBoots.count == 1 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            #expect(await g.state().vms.map(\.label) == ["web: lint"])
             await g.shutDown()
         }
 
-        @Test func aVMWhoseRunnerGetsNoJobIsStoppedAtTheStartLimitAndItsRunnerRemoved() async throws {
+        /// A VM once waited 5 minutes for no job and ended as Timeout.
+        @Test func aVMWhoseRunnerGetsNoJobIsStoppedAtTheStartLimitAndNoneStartsInItsPlace() async throws {
             let g = try GitHubServed()
-            g.github.assignWithoutMessage([101])
+            g.github.push([g.github.job("JobAssigned", 101)])
             try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
             g.clock.advance(by: .seconds(5 * 60))
             try await waitForAsync { await g.state().recent.count == 1 }
             #expect(await g.state().recent.first?.ending == .outcome(.timedOut))
             try await waitFor { g.github.removedRunners == [1] }
             #expect(g.logged.lines.contains("github: removed runner 1: it took no job"))
+            g.github.push([])
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1, "the job is still in the statistics, but no message names it again")
+            await g.shutDown()
+        }
+
+        @Test func aRunnerThatEndsWithoutItsJobStartsNoVMInItsPlace() async throws {
+            let g = try GitHubServed()
+            g.github.push([g.github.job("JobAssigned", 101)])
+            try await waitFor { g.jobBoots.count == 1 }
+            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await waitFor { g.github.removedRunners == [1] }
+            try await g.waitForPolls(3)
+            g.github.push([])
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
             await g.shutDown()
         }
 
@@ -654,78 +616,13 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        @Test func aJobWhoseRunnerEndedWithoutItGetsANewVMWithNoMessage() async throws {
-            let g = try GitHubServed()
-            g.github.assignWithoutMessage([101])
-            try await waitFor { g.jobBoots.count == 1 }
-            let boot = try #require(g.served.engine.boots.firstIndex { $0.mode == "run" })
-            // The runner exits without taking its job; GitHub sends nothing more.
-            g.served.engine.exit(boot)
-            try await waitFor { g.github.removedRunners == [1] }
-            try await waitFor { g.jobBoots.count == 2 }
-            #expect(g.logged.lines.contains("github: 1 assigned, starting 1 (a runner ended without a job)"), "\(g.logged.lines)")
-            await g.shutDown()
-        }
-
-        @Test func runnersThatNeverTakeTheirJobStartVMsAtMostThreeTimesUntilAMessage() async throws {
-            let g = try GitHubServed()
-            g.github.assignWithoutMessage([101])
-            // The first VM comes from the session's statistics; three recounts follow.
-            for n in 1...4 {
-                try await waitFor { g.jobBoots.count == n }
-                g.served.engine.exit(try #require(g.served.engine.boots.lastIndex { $0.mode == "run" }))
-                try await waitFor { g.github.removedRunners.count == n }
-            }
-            try await waitFor {
-                g.logged.lines.contains(
-                    "github: runners ended without a job 3 times in a row; no new runner until GitHub sends a message")
-            }
-            try await g.waitForPolls(5)
-            #expect(g.jobBoots.count == 4)
-
-            g.github.push([])
-            try await waitFor { g.jobBoots.count == 5 }
-            g.served.engine.exit(try #require(g.served.engine.boots.lastIndex { $0.mode == "run" }))
-            try await waitFor { g.jobBoots.count == 6 }
-            await g.shutDown()
-        }
-
-        /// Issue 57, as logged: a stop by signal left two jobs in progress on
-        /// GitHub with no runner. The next start counted them, with one more, as
-        /// assigned. Its three runners took no job and timed out, and were
-        /// started again in a loop.
-        @Test func jobsNoRunnerCanTakeStartTheirVMsOnceNotInALoop() async throws {
-            let g = try GitHubServed(maxVMs: 3)
-            g.github.assignWithoutMessage([101, 102, 103])
-            try await waitFor { g.jobBoots.count == 3 && g.clock.sleeping == 6 }
-            #expect(g.logged.lines.contains("github: 0 jobs available at start, 3 assigned"), "\(g.logged.lines)")
-            #expect(g.logged.lines.contains("github: 3 assigned, starting 3"))
-            g.clock.advance(by: .seconds(5 * 60))
-            try await waitForAsync { await g.state().recent.count == 3 }
-            #expect(await g.state().recent.allSatisfy { $0.ending == .outcome(.timedOut) })
-            try await waitFor { g.github.removedRunners.count == 3 }
-            #expect(g.logged.lines.filter { $0.hasSuffix(": it took no job") }.count == 3)
-            #expect(
-                g.logged.lines.filter {
-                    $0 == "github: a runner took no job before its start limit; no new runner until GitHub sends a message"
-                }.count == 1)
-            try await g.waitForPolls(5)
-            #expect(g.jobBoots.count == 3)
-            #expect(!g.logged.lines.contains { $0.contains("(a runner ended without a job)") })
-
-            // A message starts runners for the count as before.
-            g.github.push([])
-            try await waitFor { g.jobBoots.count == 6 }
-            await g.shutDown()
-        }
-
         @Test func stoppingRemovesTheRunnersOfRunningJobsThenClosesTheSession() async throws {
             let g = try GitHubServed()
-            g.github.assignWithoutMessage([101, 102])
+            g.github.push([g.github.job("JobAssigned", 101), g.github.job("JobAssigned", 102)])
             try await waitFor { g.jobBoots.count == 2 }
             let runners = g.github.runnerNames
             g.github.push(zip([Int64(101), 102], runners).map { g.github.job("JobStarted", $0, runner: $1) })
-            try await waitForAsync { await g.state().vms.allSatisfy { $0.label == "app: build" } }
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
 
             await g.served.shutDown()
             #expect(Set(g.github.removedRunners) == [1, 2])
@@ -740,11 +637,11 @@ extension VMSuites {
 
         @Test func stopJobRemovesTheRunnerSoGitHubEndsTheJob() async throws {
             let g = try GitHubServed()
-            g.github.assignWithoutMessage([101])
+            g.github.push([g.github.job("JobAssigned", 101)])
             try await waitFor { g.jobBoots.count == 1 }
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 101, runner: runner)])
-            try await waitForAsync { await g.state().vms.first?.label == "app: build" }
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
             let vm = try #require(await g.state().vms.first?.id)
             await g.served.dispatcher.stop(vm)
             try await waitFor { g.github.removedRunners == [1] }
@@ -755,11 +652,11 @@ extension VMSuites {
 
         @Test func aRunnerWhoseJobCompletedIsNotRemovedAtStop() async throws {
             let g = try GitHubServed()
-            g.github.assignWithoutMessage([101])
+            g.github.push([g.github.job("JobAssigned", 101)])
             try await waitFor { g.jobBoots.count == 1 }
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 101, runner: runner), g.github.job("JobCompleted", 101, runner: runner)])
-            try await waitFor { g.github.count("DELETE", "/queue/1") == 1 }
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
             await g.served.shutDown()
             #expect(g.github.removedRunners.isEmpty)
             #expect(!g.github.isSessionOpen)
@@ -768,12 +665,12 @@ extension VMSuites {
 
         @Test func aRunnerThatStartedAJobAndEndedStartsNoNewVM() async throws {
             let g = try GitHubServed()
-            g.github.assignWithoutMessage([101])
+            g.github.push([g.github.job("JobAssigned", 101)])
             try await waitFor { g.jobBoots.count == 1 }
             let runner = try #require(g.github.runnerNames.first)
             g.github.push([g.github.job("JobStarted", 101, runner: runner)])
-            try await waitForAsync { await g.state().vms.first?.label == "app: build" }
-            // It ends before GitHub says the job completed: the count still holds it.
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
+            // It ends before GitHub says the job completed.
             g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
             try await waitForAsync { await g.state().recent.count == 1 }
             try await g.waitForPolls(3)
@@ -792,13 +689,6 @@ extension VMSuites {
             #expect(seen.output.contains("catflap: ") && seen.output.contains("CATFLAP_OFFER"), "\(seen.output)")
             #expect(!seen.output.contains("@@"))
             #expect(seen.runner.isEmpty && seen.dockerd.isEmpty)
-        }
-
-        @Test func jobsAssignedBeforeTheSessionOpenedStartBeforeTheFirstPollAnswers() async throws {
-            let g = try GitHubServed(hold: 30)
-            g.github.assignWithoutMessage([101])
-            try await waitFor { g.jobBoots.count == 1 }
-            await g.shutDown()
         }
 
         @Test func stoppingServeClosesTheSessionAndKeepsTheScaleSet() async throws {
@@ -844,7 +734,7 @@ extension VMSuites {
     @Test func aStopRemovesTheRunnersOfVMsThatDoNotEndInTimeAndClosesTheSession() async throws {
         let github = try StandInGitHub()
         defer { github.stop() }
-        github.assignWithoutMessage([101])
+        github.push([github.job("JobAssigned", 101)])
         let clock = ManualClock(), logged = Logged()
         let scheduler = GitHubScheduler(
             target: try github.target(), token: github.pat, cap: 2, clock: clock, pollGap: .zero, log: { logged.add($0) })

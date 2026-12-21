@@ -32,41 +32,15 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Because:** Catflap does not poll GitHub every few seconds for job updates. GitHub's ARC uses this client as its only API client.
 **Given up:** if GitHub changes a path, a field or the version string, the scheduler logs the failing step with its HTTP status and retries with backoff. No job runs until the code follows. The VM, relay and check do not use these calls.
 
-### The statistics are the demand
-**Chose:** Catflap wants one runner per job assigned to the scale set, capped by the settings' most VMs. It reads `statistics.totalAssignedJobs` from the session when it opens and from each message. A runner of ours counts until its job completes, whether or not it has a job yet. So does a job a message named that waits for its runner, and the job being acquired. When the count is above them, Catflap starts the difference. Each runner gets a fresh name and its own one-job config, but only while the dispatcher has a free slot. A runner started this way has no job name: its row reads `Waiting for a job` until `JobStarted` names its job.
-**Over:** starting a VM only when a message names a job. A job GitHub assigned before the session opened never gets such a message, so four real runs stayed queued for hours. Decided in issue 36.
-**Because:** this is what GitHub's client does, checked against github.com/actions/scaleset at f7a32d45:
-
-| | GitHub's client | Catflap |
-|---|---|---|
-| Field | `statistics.totalAssignedJobs`; its README says it counts running jobs too | the same |
-| When read | the session's statistics before the first poll, then each message's (`listener.go:140`, `listener.go:169`) | the same; a session refresh keeps the last count |
-| Cap | `min(maxRunners, minRunners + assigned)` (`examples/dockerscaleset/scaler.go:70`) | `min(most VMs, assigned)`; no idle runners |
-| Counted as covered | every runner it started, idle or busy, until `JobCompleted` names it | the same, plus a named job that waits for its runner and the job being acquired |
-| Too many runners | ignored: `JobCompleted` removes runners | the extra runners not yet asked for are dropped |
-| Runner that gets no job | kept, idle; one that dies is never replaced; an empty poll starts nothing (`listener.go`, the `Scaler` doc) | stopped at the start limit, its registration removed (call 12). One that ended sooner gets a new runner at the next empty poll; one idle until the start limit gets none until a message |
-
-**Logs:** `github: 4 assigned, starting 4`, or `github: 4 assigned, starting 2: VM limit 2`. A count that asks for nothing logs nothing.
-**Not confirmed without a live call:** that a message always carries statistics. One without them leaves the count as it was.
-
-### A job whose runner ended without it is counted again
-**Chose:** when a runner ends without starting a job, the next poll that answers 202 runs the last statistics again, so the job, still assigned, gets a new runner. The session's statistics also start their runners at once, not after the first poll.
-**Over:** counting only when a message comes.
-**Because:** measured on 2026-12-19: GitHub sends no message while the jobs assigned to the scale set fill the capacity header. Four runners that exited without their jobs left four assigned jobs and a cap of 4, and a new run got no message and no VM for as long as Catflap ran. Cancelling one old run brought a message at once. The next empty poll, not the runner's end, so a runner that cannot take a job starts a VM about once a long poll, not once a second.
-After 3 such counts with no message between, it stops until GitHub sends one, so a runner that can never take a job, as on a broken image, does not boot VMs all night.
-A runner that sat idle until its start limit is not counted again. See the next entry.
-**Logs:** `github: 1 assigned, starting 1 (a runner ended without a job)`, and once the bound is hit `github: runners ended without a job 3 times in a row; no new runner until GitHub sends a message`.
-**Not confirmed:** in these batches every `runnerRequestId` was 0, so the log names no job; the statistics, not the ids, start the runners.
-
-### A runner idle until its start limit holds the count
-**Chose:** after a runner of ours sat idle until its start limit, the count starts no runner until GitHub sends a message. A message, or a new session, counts again.
-**Over:** counting again at the next empty poll. After a stop by signal, two jobs stayed in progress on GitHub with no runner, and stayed in the count. At the next start, three runners timed out every 5 minutes and were started again, in a loop.
-**Because:** GitHub gives any idle runner of the scale set any assigned job. A runner idle for 5 minutes means no job in the count could be taken. GitHub's client starts no more than this: it keeps an idle runner in its count, and an empty poll starts nothing. A job that a runner can take comes with a message, and that message starts runners.
-**Given up:** while such jobs fill the VM cap, GitHub sends no message for a new job (measured 2026-12-19), so the new job waits until they end. GitHub's client waits the same way: its idle runners fill the same cap.
-**Logs:** once, `github: a runner took no job before its start limit; no new runner until GitHub sends a message`.
+### A VM starts only for a job a message names
+**Chose:** a VM starts only for a job GitHub has given Catflap by name: one it acquired, or one a `JobAssigned` message names. Its row carries that job's name from the start. The session's and each message's `statistics` start nothing; the count of assigned jobs is only logged when the session opens. A runner that ends without a job, or sits idle until the start limit, has its registration removed (call 12), and nothing starts in its place.
+**Over:** GitHub's own client, which wants one runner per job in `statistics.totalAssignedJobs` (github.com/actions/scaleset at f7a32d45, `listener.go:140`). Catflap did this from issue 36. A job counted as assigned that no runner could take, such as one whose runner Catflap had stopped, started a VM that read `Waiting for a job` for 5 minutes and ended as Timeout.
+**Because:** no VM starts until GitHub has given Catflap a job, and no VM is kept warm.
+**Given up:** a job assigned to the scale set before the session opened gets no VM until a message names it. On 19 Dec four such jobs waited for hours. They are left to GitHub: cancel and re-run them. While such jobs fill the VM cap, GitHub sends no message for a new job (measured 2026-12-19), so the new job waits until they end.
+**Logs:** `github: 0 jobs available at start, 4 assigned`, then `github: a job assigned before this session gets no VM until a message names it`.
 
 ### A job is acquired only for a free slot
-**Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job acquired, or named by a `JobAssigned` message, gets a runner with its name on the row. A `JobAssigned` for a job that may already be in the count takes a runner the count wanted; while one of ours waits with no job, it starts none. A second assignment of a job that has a live runner adds nothing. `JobStarted` for one of our runner names tells the core it started, whatever job it names: GitHub gives any idle runner of the scale set any assigned job. `JobCompleted` tells it the job is over, with its `result`: only `succeeded`, `canceled`/`cancelled` and `failed` are read, any other word counts as unknown. A VM still running 30 s later is stopped. If its job had started, the result decides the ending: `succeeded` ends as a finished job, with a log line that the VM did not shut down by itself; cancelled ends as stopped; `failed` or unknown ends as runner lost: GitHub called the job failed and the VM had not ended by itself. A `JobCompleted` with no runner name means GitHub took the assignment back, so a runner kept for that job that has not started is stopped too. Jobs seen with no free slot are remembered, at most 100.
+**Chose:** an available job is acquired only while the dispatcher waits for an offer and no assigned job waits for its runner. A job acquired, or named by a `JobAssigned` message, gets a runner with its name on the row. A second assignment of a job that has a live runner adds nothing. `JobStarted` for one of our runner names tells the core it started, whatever job it names: GitHub gives any idle runner of the scale set any assigned job. `JobCompleted` tells it the job is over, with its `result`: only `succeeded`, `canceled`/`cancelled` and `failed` are read, any other word counts as unknown. A VM still running 30 s later is stopped. If its job had started, the result decides the ending: `succeeded` ends as a finished job, with a log line that the VM did not shut down by itself; cancelled ends as stopped; `failed` or unknown ends as runner lost: GitHub called the job failed and the VM had not ended by itself. A `JobCompleted` with no runner name means GitHub took the assignment back, so a runner kept for that job that has not started is stopped too. Jobs seen with no free slot are remembered, at most 100.
 **Over:** booting runners without a free slot.
 **Because:** nothing GitHub sends may raise the cap ([invariant 5](../../INVARIANTS.md)); the dispatcher's slots bound every offer. The capacity header sends the settings' cap, as advice to GitHub.
 **Logs:** one line per batch (`github: 2 messages: JobAvailable 123, JobAssigned 123`), one per acquire and its result, one when a job waits and why (`github: job 123 waits: no VM slot`), and the session's statistics when it opens (`github: 1 job available at start, 0 assigned`).
@@ -78,7 +52,7 @@ A runner that sat idle until its start limit is not counted again. See the next 
 **Not confirmed without a live call:** that GitHub sends `jobId`.
 
 ### A job's ref and run come from its messages
-**Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner the statistics started gets its facts with `JobStarted`.
+**Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner that starts another job than its own takes that job's facts with `JobStarted`.
 **Over:** a REST call per job for the run or its pull request.
 **Because:** Catflap does not poll GitHub for a job's details; its messages already carry the ref.
 **Given up:** a job of a reusable workflow carries that workflow's own ref. `workflowRunId` is the run's id, as in its address, not the run's number in its workflow.

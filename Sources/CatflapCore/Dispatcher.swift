@@ -709,17 +709,14 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private func relabel(_ id: UUID, _ job: JobLabel) {
         let job = job.cleaned
         guard let i = state.vms.firstIndex(where: { $0.id == id }), state.vms[i].job != job else { return }
-        let wasUnnamed = state.vms[i].job == .unnamed
         state.vms[i].job = job
-        // The start was held back until the job had a name.
-        if wasUnnamed, job != .unnamed, state.vms[i].startedAt != nil { announce(.started(label: job.titled)) }
         publish.yield(state)
     }
 
     private func markStarted(_ id: UUID) {
         guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
         state.vms[i].startedAt = Date()
-        if state.vms[i].job != .unnamed { announce(.started(label: state.vms[i].job.titled)) }
+        announce(.started(label: state.vms[i].job.titled))
         publish.yield(state)
     }
 

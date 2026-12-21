@@ -270,7 +270,7 @@ struct Session: Decodable {
     var statistics: Statistics?
 }
 
-/// `totalAssignedJobs` is the scale set's demand; it counts running jobs too.
+/// Read only for the log when a session opens.
 struct Statistics: Decodable {
     var totalAvailableJobs: Int?
     var totalAssignedJobs: Int?
@@ -289,7 +289,6 @@ struct MessageEnvelope: Decodable {
     var messageId: Int
     var messageType: String
     var body: String?
-    var statistics: Statistics?
 }
 
 /// Every field is optional, so a message missing one is still read.

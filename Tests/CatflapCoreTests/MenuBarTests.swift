@@ -904,22 +904,6 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        /// Issue 59: a VM no message has named yet raises nothing; the job's name does.
-        @Test func aVMStartedWithNoJobSendsItsStartedNotificationWhenTheJobIsNamed() async throws {
-            let b = try Bar()
-            b.checks.add(.fake(passing: true))
-            b.bar.start()
-            try await until { b.made.count == 1 }
-            b.scheduler.add("1", job: .unnamed)
-            try await until { b.jobBoots.count == 1 && b.model().vms.first?.word == nil }
-            for _ in 0..<10 { await Task.yield() }
-            #expect(b.notifier.posted.isEmpty, "nothing is named yet")
-            b.scheduler.markStarted("1", naming: JobLabel(repository: "acme/app", name: "build", ref: "#2903"))
-            try await until { b.notifier.posted.count == 1 }
-            #expect(b.notifier.posted == ["app: build (#2903) started"])
-            await b.shutDown()
-        }
-
         @Test func aJobThatStartsAndEndsPostsTwoNotificationsAndNoneWhenTheItemIsOff() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))
@@ -1112,7 +1096,7 @@ extension VMSuites {
             let github = try StandInGitHub()
             defer { github.stop() }
             github.oneSession = true
-            github.assignWithoutMessage([101, 102])
+            github.push([github.job("JobAssigned", 101), github.job("JobAssigned", 102)])
             let b = try Bar(github: github)
             try b.token.set(Data(fakeToken.utf8))
             b.checks.add(.fake(passing: true))
@@ -1120,7 +1104,7 @@ extension VMSuites {
             try await until { b.jobBoots.count == 2 }
             let runners = github.runnerNames
             github.push(zip([Int64(101), 102], runners).map { github.job("JobStarted", $0, runner: $1) })
-            try await until { b.model().vms.count == 2 && b.model().vms.allSatisfy { $0.label == "app: build" } }
+            try await until { b.model().vms.count == 2 && github.count("DELETE", "/queue/2") == 1 }
 
             let quit = Flag()
             let signals = sig == 0 ? nil : StopSignals([sig]) {

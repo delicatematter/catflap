@@ -52,7 +52,7 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Given up:** `Time limit in` counts the job limit only; the start limit or a scheduler's end can stop a job sooner.
 
 ### A row says what it is
-**Chose:** a job's row reads `<repository>: <job name>` from the job's message. A VM started for a job no message has named yet reads `Waiting for a job`. GitHub starts these for jobs counted as assigned when the session opens ([github.md](github.md)). The row takes the job's name when `JobStarted` names it.
+**Chose:** a job's row reads `<repository>: <job name>` from the job's message. Every VM starts for a named job ([github.md](github.md)). GitHub may give its runner another job; the row takes that job's name when `JobStarted` names it.
 **Over:** the runner's or scale set's name, which read only `catflap`.
 
 ### A job's line shows its pull request or branch
