@@ -325,7 +325,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         assigned.append(job)
     }
 
-    private func handle(_ m: JobMessage) async {
+    /// `assignedHere`: the jobs a `JobAssigned` earlier in the batch named.
+    private func handle(_ m: JobMessage, assignedHere: inout Set<String>) async {
         let label = Self.label(m)
         let id = Self.key(m)
         switch m.messageType {
@@ -340,6 +341,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             // assigned by itself, or requeued after a runner did not take it.
             available.removeAll { $0.job == id }
             assign(Waiting(job: id, request: m.runnerRequestId ?? 0, label: label))
+            assignedHere.insert(id)
         case "JobStarted":
             forget(id)
             guard let name = m.runnerName, runners[name] != nil else { return }
@@ -350,6 +352,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             runners[name]?.started = true
             fire(Signal(runner: name, done: false))
         case "JobCompleted":
+            // GitHub lists a batch by type, not by time, so this take-back
+            // may be older than the assignment above it.
+            if m.runnerName == nil, assignedHere.contains(id) { return }
             forget(id)
             // With no runner name, GitHub took the assignment back before a runner of ours took it.
             let names =
@@ -665,8 +670,13 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         } else if let text = envelope.body {
             if let list = try? JSONDecoder().decode([Lenient<JobMessage>].self, from: Data(text.utf8)) {
                 log(Self.summary(list.compactMap(\.value)))
+                var assignedHere: Set<String> = []
                 for item in list {
-                    if let m = item.value { await handle(m) } else { log("a job message could not be read; skipped") }
+                    if let m = item.value {
+                        await handle(m, assignedHere: &assignedHere)
+                    } else {
+                        log("a job message could not be read; skipped")
+                    }
                 }
             } else {
                 log("a message could not be read; skipped")

@@ -66,6 +66,13 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Because:** GitHub sends `runnerRequestId` 0 in every message (measured 2026-12-20). All jobs were one job: a `JobAssigned` while another job ran was dropped as a repeat, and the count started a VM for it that read `Waiting for a job` until its runner started. A `JobCompleted` with no runner name stopped every runner not yet started.
 **Not confirmed without a live call:** that GitHub sends `jobId`.
 
+### A take-back after an assignment in the same batch is skipped
+**Chose:** a `JobCompleted` with no runner name is skipped if a `JobAssigned` earlier in the same batch named its job. The job keeps its place, and gets its runner.
+**Over:** reading the batch in list order.
+**Because:** a batch is listed by type, not by time. GitHub's client reads it by type too (`RunnerScaleSetMessage` in `types.go` at f7a32d45). On 21 Dec two jobs were queued while Catflap restarted. The new session's first batch read `JobAssigned 0, JobAssigned 0, JobCompleted 0, JobCompleted 0`, and Catflap dropped both jobs. GitHub still held them for the set: it sent nothing more for 41 minutes, until someone cancelled them. Decided while building.
+**Given up:** a job assigned and then really taken back within one batch also gets a runner. GitHub may give that runner another job; if not, it ends at the start limit and its registration is removed.
+**Not confirmed:** the job ids in that batch; the log has none.
+
 ### A job's ref comes from its messages
 **Chose:** every job message carries `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. A field of the wrong type drops its fact, not the message. A runner that starts another job than its own takes that job's facts with `JobStarted`.
 **Over:** a REST call per job for its pull request.

@@ -291,6 +291,18 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// GitHub lists a batch by type, so a take-back can come after the assignment that followed it.
+        @Test func aJobAssignedAndTakenBackInOneBatchGetsItsVM() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            var cancelled = g.github.job("JobCompleted", 0, name: "image", jobId: "j1")
+            cancelled["result"] = "canceled"
+            g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "j1"), cancelled])
+            try await waitFor { g.jobBoots.count == 1 }
+            #expect(await g.state().vms.map(\.label) == ["app: image"])
+            await g.shutDown()
+        }
+
         @Test func theLogSaysWhatEachBatchHeldAndWhyAJobWaits() async throws {
             let g = try GitHubServed(maxVMs: 1)
             g.github.sessionStatistics = ["totalAvailableJobs": 1, "totalAssignedJobs": 0]
