@@ -2,7 +2,7 @@ import AppKit
 import CatflapCore
 
 /// A starting or running job's submenu: Show Log and Stop Job. Stop Job is the
-/// only way the menu stops a job. Its details open below the row instead.
+/// only way the menu stops a job.
 @MainActor final class JobMenu: NSMenu {
     static let showLog = "Show Log"
     static let stopJob = "Stop Job"

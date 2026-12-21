@@ -99,6 +99,7 @@ final class FakeSource: ImageSource, @unchecked Sendable {
     private var _newest = "26C62"
     var failAfter: Int?
     var catalogFails = false
+    var newestVersion = "27.3"
     private var _downloads = 0
     var newestBuild: String {
         get { lock.withLock { _newest } }
@@ -110,7 +111,7 @@ final class FakeSource: ImageSource, @unchecked Sendable {
 
     func newest() async throws -> RestoreImage {
         if catalogFails { throw CatflapError("no catalog") }
-        return RestoreImage(build: newestBuild, version: "27.3", url: URL(string: "https://example.invalid/\(newestBuild).ipsw")!)
+        return RestoreImage(build: newestBuild, version: newestVersion, url: URL(string: "https://example.invalid/\(newestBuild).ipsw")!)
     }
 
     func length(_ image: RestoreImage) async throws -> Int64 { Int64(Self.bytes(image.build).count) }
@@ -352,6 +353,27 @@ extension VMSuites {
             #expect(m.files == (imageKept ? ["26D10.ipsw"] : []) + ["base-26C62"])
             #expect(m.fixture.ourFiles().isEmpty)
             #expect(m.base.progress == nil)
+        }
+
+        /// The menu names the base's macOS as Apple's catalog named its build.
+        @Test func theBaseKeepsTheVersionOfItsOwnBuild() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(m.base.version == nil)
+            #expect(await m.base.refresh())
+            #expect(m.base.version == "27.3")
+
+            m.source.newestBuild = "26D10"
+            m.source.newestVersion = "27.4"
+            m.engine.cloneLine = ""
+            #expect(await !m.base.refresh())
+            #expect(m.base.version == "27.3", "the kept base shows its own version")
+
+            m.engine.cloneLine = "catflap-exit 0\n"
+            #expect(await m.base.refresh())
+            #expect(m.base.version == "27.4")
+            await m.base.turn(false)
+            #expect(m.base.version == nil)
         }
 
         @Test func turningItOffDeletesTheBaseAndTheImage() async throws {

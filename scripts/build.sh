@@ -30,6 +30,9 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 
 [ -f "$kernel_src" ] || { echo "no kernel: run 'container system kernel set --recommended'" >&2; exit 1; }
 cp "$kernel_src" "$host/Contents/Resources/kernel"
+# The menu shows it; the kernel is an uncompressed arm64 Image, so its banner is plain text.
+kernel_version=$(LC_ALL=C grep -a -o -m 1 'Linux version [0-9][0-9A-Za-z.+_-]*' "$kernel_src" | cut -d ' ' -f 3)
+[ -n "$kernel_version" ] || { echo "no version in the kernel" >&2; exit 1; }
 rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
 cp guest/macos-bake.sh guest/macos-probe.sh "$app/Contents/Resources/"
 
@@ -68,6 +71,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
+<key>CatflapKernel</key><string>$kernel_version</string>
 </dict></plist>
 PLIST
 

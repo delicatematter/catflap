@@ -383,9 +383,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 ref = String(name.1)
             }
         }
-        return JobLabel(
-            repository: m.repositoryName ?? "?", name: m.jobDisplayName ?? "?", ref: ref,
-            run: m.workflowRunId?.value.flatMap { $0 > 0 ? "Run \($0)" : nil })
+        return JobLabel(repository: m.repositoryName ?? "?", name: m.jobDisplayName ?? "?", ref: ref)
     }
 
     /// GitHub sends `runnerRequestId` 0 in every message, so it cannot tell jobs

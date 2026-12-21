@@ -62,10 +62,14 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         public var memoryGiB: Int
         /// The time limit it started with; it runs from `startedAt`.
         public var jobLimit: Duration
+        public var guest: Guest
+        /// A Linux guest's image as its os-release names it, like `Ubuntu 24.04`.
+        /// The guest prints it, so it is shown and never acted on.
+        public var system: String?
 
         public init(
             id: UUID, job: JobLabel, startedAt: Date?, cpus: Int, memoryGiB: Int,
-            jobLimit: Duration = Settings.defaultJobLimit
+            jobLimit: Duration = Settings.defaultJobLimit, guest: Guest = .linux, system: String? = nil
         ) {
             self.id = id
             self.job = job
@@ -73,15 +77,17 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             self.cpus = cpus
             self.memoryGiB = memoryGiB
             self.jobLimit = jobLimit
+            self.guest = guest
+            self.system = system
         }
 
         public init(
             id: UUID, label: String, startedAt: Date?, cpus: Int, memoryGiB: Int,
-            jobLimit: Duration = Settings.defaultJobLimit
+            jobLimit: Duration = Settings.defaultJobLimit, guest: Guest = .linux
         ) {
             self.init(
                 id: id, job: JobLabel(name: label), startedAt: startedAt, cpus: cpus, memoryGiB: memoryGiB,
-                jobLimit: jobLimit)
+                jobLimit: jobLimit, guest: guest)
         }
     }
 
@@ -584,14 +590,14 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private func start(_ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, retired: Flag, taken: C.Instant) {
         let shown = offer.label.cleaned
         let id = UUID()
+        let guest = scheduler.guest
         live.insert(key)
         state.vms.append(
             VM(
                 id: id, job: shown, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB,
-                jobLimit: settings.jobLimit))
+                jobLimit: settings.jobLimit, guest: guest))
         publish.yield(state)
         log("starting \(shown.text)")
-        let guest = scheduler.guest
         if guest.isMac { macVMs.insert(id) }
         // The settings of this moment: a later `apply` does not change a running VM.
         let job = Job(
@@ -626,6 +632,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 lifetime: startLimit + jobLimit,
                 prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
                 started: { Task { await self.markStarted(id) } }, filled: { filled.set() },
+                system: { s in Task { await self.setSystem(id, s) } },
                 output: { [output] in output(id, $0) })
             // Stopped after the job was over is not a timeout. The scheduler's
             // result decides: a job that succeeded finished and only its VM was
@@ -710,6 +717,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 group.cancelAll()
             }
         }
+    }
+
+    private func setSystem(_ id: UUID, _ raw: String) {
+        guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
+        state.vms[i].system = Offer.cleanSystem(raw)
+        publish.yield(state)
     }
 
     private func relabel(_ id: UUID, _ job: JobLabel) {

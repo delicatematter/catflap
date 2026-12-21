@@ -66,7 +66,7 @@ struct LoginItem: LoginSwitch {
                 makeScheduler: { try makeScheduler($0, cap: $1, token: $2, log: $3) },
                 loadSetup: { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) },
                 settingsFile: .inContainer(), token: GitHubCredential(), login: LoginItem(), notifier: SystemNotifier(), relaunch: { [weak self] in self?.relaunch(afterLoss: $0) },
-                relaunchedAt: relaunchedAt, macBase: .bundled(supervisor)))
+                relaunchedAt: relaunchedAt, macBase: .bundled(supervisor), kernel: Supervisor.bundledKernel))
         let status = StatusMenu(model: { bar.model() }, logs: { bar.logs.entries }) { [weak self] in self?.handle($0) }
         bar.changed = { status.refresh() }
         self.bar = bar

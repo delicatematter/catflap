@@ -50,6 +50,13 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 **Over:** a second channel such as vsock.
 **Because:** the console is a device we already allow. The job controls the console, so the line is the job's own word, and Catflap trusts it for no more than the exit code. The empty line ends a job line that had no newline, which would otherwise swallow the exit line. Decided while building.
 
+### The system line names the image
+**Chose:** before the job starts, the Linux init prints `catflap-system`, then the image's `NAME` and `VERSION_ID` from os-release, for the menu's `machine`. It reads the file with the image's own `cat` in a chroot of the image, so links resolve inside the image, at most 4096 bytes and 5 seconds; the line is cut at 200 bytes. It prints the line even when empty, so the first is always the init's: the Mac takes only that one out of a Linux job's output. The Mac cleans it and cuts it like a job label, and never acts on it.
+**Over:** the Mac reading the base disk, which means parsing a filesystem the image wrote; links followed by hand in the init, which let a link climb out of the image.
+**Because:** the console is the only way back, and the image is not trusted ([invariant 5](../../INVARIANTS.md)). Decided while building.
+**Given up:** an image with no `cat`, like a distroless one, shows only the kernel.
+**Measured:** `ghcr.io/actions/actions-runner:latest` gives `Ubuntu 24.04` through its link to `../usr/lib/os-release`, and `alpine:3` gives `Alpine Linux 3.25.1`. In `alpine:3` with a link to `/../../../usr/lib/<file>`, the file inside the image was read; a link to `/dev/zero` gave an empty line at once, and a FIFO an empty line after 5 seconds. Each job then ran.
+
 ### A terminal gets no control bytes from a job
 **Chose:** when its stdout is a terminal, `catflap run` removes C0 and C1 control bytes except tab and newline, in UTF-8 and overlong forms too. Output on a terminal is plain text, with no colors. A pipe gets the bytes unchanged.
 **Over:** passing the job's bytes to the terminal.

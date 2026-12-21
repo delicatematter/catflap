@@ -55,6 +55,25 @@ extension VMSuites {
             await m.shutDown()
         }
 
+        /// Only the Linux init prints a system line, so a macOS job's own stays in its log.
+        @Test func aMacOSJobsOwnSystemLineIsItsOutput() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            try sealFakeBase(f)
+            let mac = FakeMacEngine()
+            mac.cloneLine = "catflap-system fake\nhello\n\ncatflap-exit 0\n"
+            let out = Collected(), said = Collected()
+            let job = Job(
+                guest: .macOS, image: "", command: ["x"], cpus: 2, memoryGiB: 1, diskGiB: 1, timeout: .seconds(30))
+            let outcome = try await f.supervisor(FakeEngine(), mac: mac).run(
+                job, bootLimit: { try await Task.sleep(for: .seconds(60)) },
+                limit: { try await Task.sleep(for: .seconds(60)) }, lifetime: .seconds(120),
+                system: { said.append(Data($0.utf8)) }, output: { out.append($0) })
+            #expect(outcome == .exited(0))
+            #expect(said.text.isEmpty)
+            #expect(out.text == "catflap-system fake\nhello\n")
+        }
+
         @Test func aGPUJobGetsTheGraphicsDeviceAndTheLineThatLogsTheGuestIn() async throws {
             let m = try MacServed()
             m.gpu.add("1")

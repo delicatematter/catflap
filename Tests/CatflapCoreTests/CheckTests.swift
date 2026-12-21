@@ -189,7 +189,7 @@ import Testing
     func parse(_ reads: [String]) -> (String, Int32?) {
         var p = ConsoleParser()
         var out = Data()
-        for r in reads { out += p.feed(Data(r.utf8)) }
+        for r in reads { out += p.feed(Data(r.utf8)).shown }
         out += p.finish()
         return (String(decoding: out, as: UTF8.self), p.exitCode)
     }
@@ -230,15 +230,32 @@ import Testing
         #expect(parse(["\ncatflap-exit 0\n"]).1 == 0)
     }
 
+    /// The Linux init prints its system line before the job starts; only that first one is taken.
+    @Test func theFirstSystemLineIsTakenOutAndALaterOneIsTheJobs() {
+        var p = ConsoleParser()
+        p.takesSystem = true
+        let first = p.feed(Data("catflap-system Ubuntu 24".utf8))
+        #expect(first.shown.isEmpty && first.system == nil)
+        let rest = p.feed(Data(".04\r\nhello\ncatflap-system fake\n\ncatflap-exit 0\n".utf8))
+        #expect(rest.system == "Ubuntu 24.04")
+        let out = rest.shown + p.finish()
+        #expect(String(decoding: out, as: UTF8.self) == "hello\ncatflap-system fake\n")
+        #expect(p.exitCode == 0)
+    }
+
+    @Test func aGuestThatPrintsNoSystemLineKeepsItInItsOutput() {
+        #expect(parse(["catflap-system x\n\ncatflap-exit 0\n"]) == ("catflap-system x\n", 0))
+    }
+
     @Test func aMultiMegabyteLineIsPassedOnNotHeld() {
         var p = ConsoleParser()
         let chunk = Data(repeating: UInt8(ascii: "x"), count: 64 * 1024)
         var shown = 0
         for i in 1...64 {
-            shown += p.feed(chunk).count
+            shown += p.feed(chunk).shown.count
             #expect(shown >= i * chunk.count - 128 * 1024, "held more than 128 KB")
         }
-        shown += p.feed(Data("\ncatflap-exit 0\n".utf8)).count
+        shown += p.feed(Data("\ncatflap-exit 0\n".utf8)).shown.count
         shown += p.finish().count
         #expect(shown == 64 * chunk.count)
         #expect(p.exitCode == 0)

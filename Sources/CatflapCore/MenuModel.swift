@@ -120,8 +120,23 @@ public struct MenuModel: Sendable, Equatable {
         public var memory: Amount
         /// A VM, starting or running, can be stopped; a queued job or a base disk cannot.
         public var stoppable: Bool
-        /// Its submenu's lines above the actions; empty for a row with no submenu.
-        public var details: [String] = []
+        /// The lines under a starting or running job's row; empty for a queued job or a base.
+        public var details: [Detail] = []
+    }
+
+    /// One line under a job's row. A line whose value is unknown is left out.
+    public struct Detail: Sendable, Equatable {
+        public enum Key: String, Sendable, CaseIterable {
+            case repo, ref, task, time, machine
+        }
+
+        public var key: Key
+        public var value: String
+
+        public init(_ key: Key, _ value: String) {
+            self.key = key
+            self.value = value
+        }
     }
 
     /// The base disk's row.
@@ -180,11 +195,12 @@ public struct MenuModel: Sendable, Equatable {
     /// `hostCores` is the Mac's core count: the totals' cores never pass it.
     /// `configured` is false while no scheduler could offer a job.
     /// `unstarted` holds the problems of schedulers that could not be made.
+    /// `kernel` is the Linux guests' kernel version, `macOS` the macOS base's version.
     public init<C>(
         state: Dispatcher<C>.State, running: Bool, check: CheckWord, checkLines: [String], settings: Settings,
         configured: Bool = true, unstarted: [String] = [], startsAtLogin: Bool, loginWord: String? = nil, notifies: Bool = true,
         used: [UUID: Used] = [:], hostCores: Int = ProcessInfo.processInfo.activeProcessorCount,
-        macBase: MacBase.Progress? = nil, now: Date
+        macBase: MacBase.Progress? = nil, kernel: String? = nil, macOS: String? = nil, now: Date
     ) {
         let blocked = !running && check == .failed
         let checking = !running && !blocked
@@ -238,19 +254,14 @@ public struct MenuModel: Sendable, Equatable {
             }
             if let gib { memory.text = "\(Self.tenths(gib))/\(memory.text)" }
             let ran = vm.startedAt.map { now.timeIntervalSince($0) }
-            // The time limit runs from the job's start, so a starting VM has none yet.
-            let phase =
-                ran.map {
-                    [
-                        "Running \(Self.duration($0))",
-                        "Time limit in \(Self.duration(Double(vm.jobLimit.components.seconds) - $0))",
-                    ]
-                } ?? [RowWord.starting.rawValue]
-            let details =
-                vm.job.lines + phase + [
-                    "CPU \(cores.map { "\(Self.tenths($0)) of " } ?? "")\(Self.cores(vm.cpus))",
-                    "Memory \(gib.map { "\(Self.tenths($0)) of " } ?? "")\(vm.memoryGiB) GB",
-                ]
+            let limit = Self.duration(Double(vm.jobLimit.components.seconds), whole: true)
+            let lines: [(Detail.Key, String?)] = [
+                (.repo, vm.job.repository), (.ref, vm.job.ref), (.task, vm.job.name),
+                // The time limit runs from the job's start, so a starting VM has none yet.
+                (.time, ran.map { "\(Self.duration($0)) / \(limit)" } ?? RowWord.starting.rawValue),
+                (.machine, Self.machine(vm, kernel: kernel, macOS: macOS)),
+            ]
+            let details = lines.compactMap { key, value in value.map { Detail(key, $0) } }
             return VMRow(
                 id: vm.id, label: vm.label, ref: vm.job.shortRef, word: vm.startedAt == nil ? .starting : nil,
                 time: Self.clock(ran ?? 0), cpu: cpu, memory: memory, stoppable: true, details: details)
@@ -299,11 +310,28 @@ public struct MenuModel: Sendable, Equatable {
     }
 
     /// `14s`, `2m 14s`, `1h 02m`.
-    static func duration(_ seconds: TimeInterval) -> String {
+    /// `whole` leaves out zero units and padding, for a time limit: `30m`, `1h 30m`, `6h`.
+    static func duration(_ seconds: TimeInterval, whole: Bool = false) -> String {
         let s = max(0, Int(seconds))
+        if whole {
+            let parts = [(s / 3600, "h"), (s % 3600 / 60, "m"), (s % 60, "s")].filter { $0.0 > 0 }.map { "\($0.0)\($0.1)" }
+            return parts.isEmpty ? "0s" : parts.joined(separator: " ")
+        }
         if s < 60 { return "\(s)s" }
         if s < 3600 { return String(format: "%dm %02ds", s / 60, s % 60) }
         return String(format: "%dh %02dm", s / 3600, s % 3600 / 60)
+    }
+
+    /// `Ubuntu 24.04, Linux 6.18.56`, or `macOS 26.2 +graphics` on the GPU runner.
+    static func machine<C>(_ vm: Dispatcher<C>.VM, kernel: String?, macOS: String?) -> String {
+        switch vm.guest {
+        case .linux:
+            let linux = kernel.map { "Linux \($0)" } ?? "Linux"
+            return vm.system.map { "\($0), \(linux)" } ?? linux
+        case .macOS, .macOSGPU:
+            let mac = macOS.map { "macOS \($0)" } ?? "macOS"
+            return vm.guest == .macOSGPU ? mac + " +graphics" : mac
+        }
     }
 
     static func result(_ ending: Ending) -> (Mark, String?) {

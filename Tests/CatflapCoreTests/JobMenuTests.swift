@@ -37,31 +37,38 @@ import Testing
     }
 }
 
-/// A click on a job row only opens or folds its details (issue 55); Stop Job is the one way to stop a job (issue 48).
+/// A click on a job row does nothing; Stop Job is the one way to stop a job (issue 48).
 @MainActor @Suite struct JobMenuTests {
     let now = Date(timeIntervalSince1970: 1_000_000)
 
     func row(
-        label: String = "repo · build", startedAt: Date? = nil, jobLimit: Duration = .seconds(30 * 60),
-        used: MenuModel.Used? = nil
+        label: String = "repo · build", job: JobLabel? = nil, startedAt: Date? = nil,
+        jobLimit: Duration = .seconds(30 * 60), used: MenuModel.Used? = nil, guest: Guest = .linux,
+        system: String? = nil, kernel: String? = "6.18.56", macOS: String? = "26.2"
     ) -> MenuModel.VMRow {
         let vm = Dispatcher<ContinuousClock>.VM(
-            id: UUID(), label: label, startedAt: startedAt, cpus: 4, memoryGiB: 8, jobLimit: jobLimit)
+            id: UUID(), job: job ?? JobLabel(name: label), startedAt: startedAt, cpus: 4, memoryGiB: 8,
+            jobLimit: jobLimit, guest: guest, system: system)
         let m = MenuModel(
             state: Dispatcher<ContinuousClock>.State(vms: [vm]), running: true, check: .passed, checkLines: [],
             settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, used: used.map { [vm.id: $0] } ?? [:],
-            now: now)
+            kernel: kernel, macOS: macOS, now: now)
         return m.vms[0]
     }
 
-    @Test func aRunningJobsDetailsShowItsNameStateTimeLimitAndUse() {
+    func lines(_ r: MenuModel.VMRow) -> [String] { r.details.map { "\($0.key): \($0.value)" } }
+
+    @Test func aRunningJobsDetailsShowItsRepoRefTaskTimeAndMachine() {
         let r = row(
-            startedAt: now.addingTimeInterval(-192), jobLimit: .seconds(30 * 60),
-            used: .init(cores: 1.5, memoryBytes: 1 << 29))
+            job: JobLabel(repository: "acme/app", name: "Swift Tests", ref: "#1245"),
+            startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(30 * 60),
+            used: .init(cores: 1.5, memoryBytes: 1 << 29), system: "Ubuntu 24.04")
         #expect(
-            r.details == [
-                "repo · build", "Running 3m 12s", "Time limit in 26m 48s", "CPU 1.5 of 4 cores", "Memory 0.5 of 8 GB",
+            lines(r) == [
+                "repo: acme/app", "ref: #1245", "task: Swift Tests", "time: 1m 30s / 30m",
+                "machine: Ubuntu 24.04, Linux 6.18.56",
             ])
+        #expect(r.cpu.text == "1.5/4" && r.memory.text == "0.5/8 GB", "use stays on the row")
         let menu = JobMenu(r.id, hasLog: true) { _ in }
         #expect(menu.items.map(\.title) == ["Show Log", "Stop Job"])
         #expect(menu.items.map(\.isEnabled) == [true, true])
@@ -73,7 +80,7 @@ import Testing
         let vm = Dispatcher<ContinuousClock>.VM(
             id: UUID(),
             job: JobLabel(
-                repository: "acme/app", name: String(repeating: "x", count: 200), ref: branch, run: "Run 20000000078"
+                repository: "acme/app", name: String(repeating: "x", count: 200), ref: branch
             ).cleaned,
             startedAt: now, cpus: 4, memoryGiB: 8)
         let m = MenuModel(
@@ -82,7 +89,7 @@ import Testing
         let r = m.vms[0]
         #expect(r.label.count == Offer.maxLabel && r.label.hasPrefix("app: xx"))
         #expect(r.ref == "feature/r…-cleanup")
-        #expect(Array(r.details[2...3]) == [branch, "Run 20000000078"])
+        #expect(r.details.first { $0.key == .ref }?.value == branch, "the details show the whole ref")
 
         let font = NSFont.menuFont(ofSize: 13)
         let label = RowView.width(r.label, font)
@@ -103,12 +110,40 @@ import Testing
         #expect(wide.ref <= RowView.runningLabelWidth)
     }
 
-    @Test func aStartingJobHasNoRunTimeOrTimeLimitAndShowsWhatItWasGiven() {
-        #expect(row().details == ["repo · build", "Starting", "CPU 4 cores", "Memory 8 GB"])
+    /// A line whose value is unknown is left out: this job has no repository or ref.
+    @Test func aStartingJobSaysStartingAndLeavesOutWhatItDoesNotKnow() {
+        #expect(lines(row()) == ["task: repo · build", "time: Starting", "machine: Linux 6.18.56"])
     }
 
-    @Test func aTimeLimitThatPassedReadsZero() {
-        #expect(row(startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(60)).details[2] == "Time limit in 0s")
+    @Test(arguments: [
+        (Guest.linux, "Debian GNU/Linux 12", "6.18.56", "Debian GNU/Linux 12, Linux 6.18.56"),
+        (.linux, nil, "6.18.56", "Linux 6.18.56"),
+        (.linux, nil, nil, "Linux"),
+        (.macOS, nil, "6.18.56", "macOS 26.2"),
+        (.macOSGPU, nil, nil, "macOS 26.2 +graphics"),
+    ] as [(Guest, String?, String?, String)])
+    func theMachineNamesTheGuestsSystem(guest: Guest, system: String?, kernel: String?, shown: String) {
+        #expect(row(startedAt: now, guest: guest, system: system, kernel: kernel).details.last == .init(.machine, shown))
+    }
+
+    @Test func theKernelVersionIsReadFromTheInfoPlistOnlyIfItLooksLikeOne() {
+        #expect(Supervisor.kernelVersion("6.18.56") == "6.18.56")
+        for bad: Any? in [nil, 6, "", "6.18 x", "\u{1b}[31m6", String(repeating: "6", count: 65)] {
+            #expect(Supervisor.kernelVersion(bad) == nil)
+        }
+    }
+
+    @Test func aMacOSWhoseVersionIsUnknownSaysMacOS() {
+        #expect(row(startedAt: now, guest: .macOSGPU, macOS: nil).details.last?.value == "macOS +graphics")
+    }
+
+    @Test(arguments: [(30 * 60, "30m"), (90 * 60, "1h 30m"), (6 * 3600, "6h"), (61, "1m 1s"), (0, "0s")])
+    func theTimeLimitIsShownInWholeUnits(seconds: Int, shown: String) {
+        #expect(MenuModel.duration(Double(seconds), whole: true) == shown)
+    }
+
+    @Test func aJobPastItsLimitShowsItsWholeRunTime() {
+        #expect(row(startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(60)).details[1].value == "1m 30s / 1m")
     }
 
     @Test func clickingAJobRowStopsNothingAndOnlyHasASubmenu() throws {
@@ -125,16 +160,17 @@ import Testing
         #expect(commands.stopped.isEmpty && commands.logs.isEmpty && commands.other == 0)
     }
 
-    /// Issue 55: the details open below the row, inside the open menu.
-    @Test func aClickOpensAJobsDetailsBelowItAndASecondFoldsThem() throws {
-        let vms = ["a", "b"].map {
+    @Test func everyStartingOrRunningJobShowsItsDetailsBelowItWithNoClick() throws {
+        let vms = ["a", "b"].enumerated().map { i, name in
             Dispatcher<ContinuousClock>.VM(
-                id: UUID(), job: JobLabel(repository: "acme/app", name: $0, ref: "main", run: "Run 7"),
-                startedAt: now.addingTimeInterval(-60), cpus: 4, memoryGiB: 8, jobLimit: .seconds(30 * 60))
+                id: UUID(), job: JobLabel(repository: "acme/app", name: name, ref: "main"),
+                startedAt: i == 0 ? now.addingTimeInterval(-60) : nil, cpus: 4, memoryGiB: 8,
+                jobLimit: .seconds(30 * 60), guest: i == 0 ? .linux : .macOSGPU)
         }
         let model = MenuModel(
-            state: Dispatcher<ContinuousClock>.State(vms: vms), running: true, check: .passed, checkLines: [],
-            settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: now)
+            state: Dispatcher<ContinuousClock>.State(vms: vms, queued: [.init(id: UUID(), label: "q")]), running: true,
+            check: .passed, checkLines: [], settings: Settings(image: "a", command: ["b"]), startsAtLogin: false,
+            kernel: "6.18.56", macOS: "26.2", now: now)
         let commands = Commands()
         let status = StatusMenu(model: { model }, logs: { [] }, inStatusBar: false, act: commands.act)
         let menu = status.menu
@@ -142,35 +178,30 @@ import Testing
             try #require(menu.items.first { ($0.view as? RowView)?.row == .vm(model.vms[i]) })
         }
         func detail(_ item: NSMenuItem) -> String? {
-            if case .detail(_, _, let line) = (item.view as? RowView)?.row { line } else { nil }
+            if case .detail(_, let d, _) = (item.view as? RowView)?.row { "\(d.key): \(d.value)" } else { nil }
         }
-        /// The detail lines right below a job's row.
+        /// The detail lines right below a row.
         func below(_ i: Int) throws -> [String] {
             let start = menu.index(of: try rowItem(i)) + 1
             return menu.items[start...].prefix { detail($0) != nil }.compactMap(detail)
         }
+        let running = [
+            "repo: acme/app", "ref: main", "task: a", "time: 1m 00s / 30m", "machine: Linux 6.18.56",
+        ]
+        let starting = ["repo: acme/app", "ref: main", "task: b", "time: Starting", "machine: macOS 26.2 +graphics"]
+        #expect(try below(0) == running && below(1) == starting && below(2).isEmpty, "shown before the menu opens")
         status.menuWillOpen(menu)
-        #expect(try below(0).isEmpty && below(1).isEmpty)
-
-        try click(rowItem(0))
-        #expect(
-            try below(0) == [
-                "acme/app", "a", "main", "Run 7", "Running 1m 00s", "Time limit in 29m 00s", "CPU 4 cores", "Memory 8 GB",
-            ])
-        #expect(try below(1).isEmpty)
+        #expect(try below(0) == running && below(1) == starting)
         #expect(menu.items.filter { detail($0) != nil }.allSatisfy { !$0.isEnabled })
 
-        try click(rowItem(1))
-        #expect(try below(0) == model.vms[0].details && below(1) == model.vms[1].details, "two rows open at once")
-
         try click(rowItem(0))
-        #expect(try below(0).isEmpty && below(1) == model.vms[1].details)
+        #expect(try below(0) == running, "a click folds nothing")
         #expect(try rowItem(0).submenu?.items.map(\.title) == ["Show Log", "Stop Job"])
-        #expect(commands.stopped.isEmpty && commands.logs.isEmpty, "a click stops nothing")
+        #expect(commands.stopped.isEmpty && commands.logs.isEmpty && commands.other == 1, "only the menu's opening")
 
         status.menuDidClose(menu)
         status.menuNeedsUpdate(menu)
-        #expect(try below(1).isEmpty, "forgotten when the menu closes")
+        #expect(try below(0) == running && below(1) == starting, "still shown after the menu closes")
     }
 
     @Test func aQueuedJobHasNoSubmenu() throws {
@@ -276,7 +307,7 @@ import Testing
         let starting = row(label: "a")
         var running = starting
         running.word = nil
-        running.details = ["a", "Running 10s", "Time limit in 29m 50s", "CPU 1 of 4 cores", "Memory 1 of 8 GB"]
+        running.details = [.init(.task, "a"), .init(.time, "10s / 30m")]
         let menu = NSMenu()
         reconcile(menu, from: [], to: entries([starting]), commands)
         let item = menu.items[1]
@@ -320,7 +351,7 @@ extension VMSuites {
             b.scheduler.add("1", label: raw)
             try await until { b.model().vms.first?.stoppable == true }
             let r = b.model().vms[0]
-            let title = r.details[0]
+            let title = try #require(r.details.first { $0.key == .task }?.value)
             #expect(title.hasPrefix("repo · build"))
             #expect(title.count == Offer.maxLabel)
             #expect(!title.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format })

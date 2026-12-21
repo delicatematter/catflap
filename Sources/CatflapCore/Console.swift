@@ -10,8 +10,14 @@ import os
 /// carries the job's own result and nothing may trust it for more.
 struct ConsoleParser {
     static let marker = "catflap-exit "
+    static let systemMarker = "catflap-system "
     /// A longer line cannot be the marker, so it is passed through unheld.
     static let maxHeld = 64 * 1024
+
+    /// Takes the first system line out of the output. The Linux init always
+    /// prints one before the job starts, so a job cannot print the first; a
+    /// later one is the job's output.
+    var takesSystem = false
 
     /// A line's newline is owed until the next output, since the last one
     /// before the exit line is the init's.
@@ -25,9 +31,11 @@ struct ConsoleParser {
     /// The exit code, known once `finish` has run.
     var exitCode: Int32? { exit }
 
-    /// Returns the bytes to show the caller.
-    mutating func feed(_ data: Data) -> Data {
+    /// Returns the bytes to show the caller, and the words after the system
+    /// line's marker if this read ended it: raw, since the image wrote them.
+    mutating func feed(_ data: Data) -> (shown: Data, system: String?) {
         var out = Data()
+        var system: String?
         var rest = data[...]
         while let nl = rest.firstIndex(of: UInt8(ascii: "\n")) {
             let chunk = rest[rest.startIndex..<nl]
@@ -44,7 +52,10 @@ struct ConsoleParser {
             pending = Data()
             // After joining: the \r of a \r\n can arrive in the read before its \n.
             if line.last == UInt8(ascii: "\r") { line.removeLast() }
-            if let code = Self.code(line) {
+            if takesSystem, line.starts(with: Data(Self.systemMarker.utf8)) {
+                takesSystem = false
+                system = String(decoding: line.dropFirst(Self.systemMarker.utf8.count), as: UTF8.self)
+            } else if let code = Self.code(line) {
                 heldMarker = (line, code)
             } else {
                 payNewline(into: &out)
@@ -52,7 +63,7 @@ struct ConsoleParser {
                 owedNewline = true
             }
         }
-        guard !rest.isEmpty else { return out }
+        guard !rest.isEmpty else { return (out, system) }
         releaseMarker(into: &out)
         if passingLongLine {
             out.append(rest)
@@ -66,7 +77,7 @@ struct ConsoleParser {
                 passingLongLine = true
             }
         }
-        return out
+        return (out, system)
     }
 
     /// Returns what is still held as output and settles the exit code.

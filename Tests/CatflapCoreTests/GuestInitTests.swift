@@ -87,3 +87,106 @@ struct JobRoot {
         }
     }
 }
+
+/// The guest init's `system_line` on an image root in a temporary folder.
+/// Stand-ins: `chroot` reads the path under the root and records what it was
+/// asked; `timeout` runs its command. The kernel's own chroot, which keeps
+/// links inside the root, was measured in a real VM (engine.md).
+struct ImageRoot {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "catflap-system-\(UUID().uuidString)")
+    var root: URL { dir.appending(path: "root") }
+
+    init() throws {
+        for path in ["root/etc", "root/usr/lib", "bin"] {
+            try FileManager.default.createDirectory(at: dir.appending(path: path), withIntermediateDirectories: true)
+        }
+        let d = dir.path
+        try write("bin/chroot", "#!/bin/sh\necho \"$*\" >>'\(d)/asked'\nexec cat \"$1$3\"\n", mode: 0o755)
+        try write("bin/timeout", "#!/bin/sh\nshift\nexec \"$@\"\n", mode: 0o755)
+    }
+
+    func write(_ path: String, _ text: String, mode: Int = 0o644) throws {
+        let url = dir.appending(path: path)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+
+    func link(_ path: String, to target: String) throws {
+        try FileManager.default.createSymbolicLink(atPath: dir.appending(path: path).path, withDestinationPath: target)
+    }
+
+    /// The paths `chroot` was asked for, each with its root.
+    var asked: [String] {
+        ((try? String(contentsOf: dir.appending(path: "asked"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    func line() throws -> String {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let initScript = try String(contentsOf: repo.appending(path: "guest/init"), encoding: .utf8)
+        guard let start = initScript.range(of: "system_line() {"),
+            let end = initScript.range(of: "\n}\n", range: start.upperBound..<initScript.endIndex)
+        else { throw CatflapError("no system_line in the guest init") }
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+        sh.arguments = ["-c", String(initScript[start.lowerBound..<end.upperBound]) + "system_line '\(root.path)'\n"]
+        sh.environment = ["PATH": "\(dir.path)/bin:/usr/bin:/bin"]
+        let out = Pipe()
+        sh.standardOutput = out
+        try sh.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        sh.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: dir) }
+}
+
+@Suite struct GuestSystemLineTests {
+    static let debian = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\n"
+
+    @Test func theLineHasTheImagesNameAndVersionReadInsideItsRoot() throws {
+        let r = try ImageRoot()
+        defer { r.remove() }
+        try r.write("root/etc/os-release", Self.debian)
+        #expect(try r.line() == "catflap-system Debian GNU/Linux 12\n")
+        #expect(r.asked == ["\(r.root.path) cat /etc/os-release"])
+    }
+
+    /// Debian and Ubuntu link it to `../usr/lib/os-release`.
+    @Test func aRelativeLinkIsFollowed() throws {
+        let r = try ImageRoot()
+        defer { r.remove() }
+        try r.write("root/usr/lib/os-release", "NAME='Ubuntu'\nVERSION_ID=24.04\n")
+        try r.link("root/etc/os-release", to: "../usr/lib/os-release")
+        #expect(try r.line() == "catflap-system Ubuntu 24.04\n")
+    }
+
+    @Test func withNoEtcFileTheUsrLibOneIsRead() throws {
+        let r = try ImageRoot()
+        defer { r.remove() }
+        try r.write("root/usr/lib/os-release", Self.debian)
+        #expect(try r.line() == "catflap-system Debian GNU/Linux 12\n")
+        #expect(r.asked.map { $0.replacingOccurrences(of: r.root.path, with: "<root>") } == [
+            "<root> cat /etc/os-release", "<root> cat /usr/lib/os-release",
+        ])
+    }
+
+    /// Printed even then, so a job cannot print the first one.
+    @Test func aMissingFileGivesAnEmptyLine() throws {
+        let r = try ImageRoot()
+        defer { r.remove() }
+        #expect(try r.line() == "catflap-system  \n")
+    }
+
+    /// Only the first 4096 bytes are read, and the line is cut at 200 bytes.
+    @Test func aHugeFileIsReadOnlyInPartAndALongNameIsCut() throws {
+        let r = try ImageRoot()
+        defer { r.remove() }
+        try r.write("root/etc/os-release", String(repeating: "#\n", count: 3000) + "NAME=late\n")
+        #expect(try r.line() == "catflap-system  \n", "the name lies past 4096 bytes")
+        try r.write("root/etc/os-release", "NAME=" + String(repeating: "x", count: 1_000_000) + "\nVERSION_ID=1\n")
+        let line = try r.line()
+        #expect(line.utf8.count == 201 && line.hasPrefix("catflap-system xxx") && line.hasSuffix("x\n"))
+    }
+}

@@ -18,8 +18,6 @@ import CatflapCore
     private var keys: [String] = []
     private var timer: Timer?
     private var isOpen = false
-    /// Job rows whose details show below them, until the menu closes.
-    private var open: Set<UUID> = []
 
     public init(
         model: @escaping () -> MenuModel, logs: @escaping () -> [LogBook.Entry], inStatusBar: Bool = true,
@@ -66,7 +64,6 @@ import CatflapCore
     public func menuDidClose(_ menu: NSMenu) {
         act(.menuOpen(false))
         isOpen = false
-        open = []
         timer?.invalidate()
         timer = nil
         highlight(nil)
@@ -94,7 +91,7 @@ import CatflapCore
         }
     }
 
-    static func entries(_ m: MenuModel, open: Set<UUID>) -> [Entry] {
+    static func entries(_ m: MenuModel) -> [Entry] {
         var out: [Entry] = [.row(.header(m.word))] + (m.problem.map { [.row(.problem($0))] } ?? []) + [.separator]
         let actions = { (list: [MenuModel.Action]) -> [Entry] in
             list.map {
@@ -113,7 +110,7 @@ import CatflapCore
         if !m.vms.isEmpty {
             for v in m.vms {
                 out.append(.row(.vm(v)))
-                if open.contains(v.id) { out += v.details.enumerated().map { .row(.detail(v.id, $0, $1)) } }
+                out += v.details.enumerated().map { i, d in .row(.detail(v.id, d, last: i == v.details.count - 1)) }
             }
             if let t = m.totals { out += [.separator, .row(.totals(t))] }
             out.append(.separator)
@@ -132,12 +129,6 @@ import CatflapCore
             seen[$0.key] = n + 1
             return n == 0 ? $0.key : "\($0.key) #\(n)"
         }
-    }
-
-    /// Opens or folds a job row's details. The menu stays open.
-    func toggle(_ id: UUID) {
-        if open.remove(id) == nil { open.insert(id) }
-        fill(model())
     }
 
     /// Makes `menu`'s items match `list`: an item whose key stays keeps its
@@ -165,7 +156,7 @@ import CatflapCore
     /// Updates the items in place, so an open menu keeps its highlight; rows
     /// that come or go are added or removed alone.
     private func fill(_ m: MenuModel) {
-        let list = Self.entries(m, open: open)
+        let list = Self.entries(m)
         let entries = logs()
         let logged = Set(entries.map(\.id))
         let new = Self.keys(list)
@@ -175,7 +166,7 @@ import CatflapCore
                 case .separator:
                     return .separator()
                 case .row(let r):
-                    return Self.item(r, logged: logged, act: { [weak self] in self?.act($0) }, toggle: { [weak self] in self?.toggle($0) })
+                    return Self.item(r, logged: logged, act: { [weak self] in self?.act($0) })
                 case .action(let a):
                     let item = NSMenuItem(title: a.rawValue, action: #selector(choose(_:)), keyEquivalent: "")
                     item.target = self
@@ -203,10 +194,9 @@ import CatflapCore
         }
     }
 
-    /// A drawn row's item. A click on a job row only opens or folds its
-    /// details; Check Isolation, Start at Login and Notifications are actions.
+    /// A drawn row's item. Check Isolation, Start at Login and Notifications are actions.
     static func item(
-        _ r: RowView.Row, logged: Set<UUID>, act: @escaping (Command) -> Void, toggle: @escaping (UUID) -> Void = { _ in }
+        _ r: RowView.Row, logged: Set<UUID>, act: @escaping (Command) -> Void
     ) -> NSMenuItem {
         let item = NSMenuItem()
         item.view = RowView(
@@ -216,7 +206,6 @@ import CatflapCore
                 case .check: act(.checkIsolation)
                 case .login(let on, _): act(.startAtLogin(!on))
                 case .notifications(let on): act(.notifications(!on))
-                case .vm(let v): toggle(v.id)
                 default: break
                 }
             })

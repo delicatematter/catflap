@@ -41,10 +41,11 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Leftovers | `Supervisor.leftovers` | What a run left on the Mac. Empty after every run; a check with leftovers fails. |
 | Guest init | `guest/init` | PID 1 of every VM. Sets up the network, then builds a base, runs the Job or runs the probes, and prints the exit line. |
 | Initrd | `Resources/initrd` | An Alpine minirootfs with the guest init and `probe.sh`, built by `scripts/build.sh` into the VM host's bundle. |
-| Kernel | `Resources/kernel` | The Linux kernel from Apple's `container` tool, copied into the VM host's bundle by `scripts/build.sh`. |
+| Kernel | `Resources/kernel` | The Linux kernel from Apple's `container` tool, copied into the VM host's bundle by `scripts/build.sh`. Its version goes in the app's Info.plist as `CatflapKernel`. |
 | Console | `ConsoleReader`, `ConsoleParser` | The VM's one channel back to the Mac. Streamed to the caller, never written to a file. |
 | Terminal filter | `TerminalFilter` | Removes control sequences and bytes from a job's output when `catflap run` writes to a terminal. |
 | Exit line | `ConsoleParser.marker` | The last console line, `catflap-exit <code>`. It is the Job's result and nothing more. |
+| System line | `ConsoleParser.systemMarker` | The Linux init's line before the job starts, `catflap-system <name> <version>` from the image's os-release. Shown as `machine`, never acted on. |
 | Outcome | `Outcome` | How a run ended: exited with a code, timed out, or stopped with no exit code. |
 | Time limit | `Job.timeout`, `--timeout`, `Settings.jobLimit` | How long a VM may run before it is destroyed. 30 minutes by default under `catflap serve`. |
 | Start limit | `Settings.startLimit` | How long from taking an offer until its scheduler says the job started, the boot included. A base rebuilt for the job starts it again. 5 minutes by default. |
@@ -68,7 +69,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | One-job config | `JITConfig`, `catflap-with-docker` | GitHub's runner configuration that accepts one job. It is an offer's bytes. |
 | Menu bar app | `MenuBar`, `CatflapMenu` | The app's whole surface: a menu bar item with no Dock icon and no main window. `catflap` with no arguments ([menubar.md](menubar.md)). |
 | Menu model | `MenuModel` | What the menu shows, as words and numbers: state word, glyph, VM rows, totals, recent jobs, check result, actions. |
-| Job details | `VMRow.details` | A starting or running job's lines, shown below its row when a click opens it ([menubar.md](menubar.md)). |
+| Job details | `VMRow.details` | A starting or running job's lines under its row, each a short key and a value: `repo`, `ref`, `task`, `time`, `machine` ([menubar.md](menubar.md)). |
 | Job submenu | `JobMenu` | A starting or running job's submenu: Show Log and Stop Job, the only way the menu stops a job ([menubar.md](menubar.md)). |
 | Usage | `VMUsage`, `UsageMeter`, `VMProcess` | A VM's CPU cores and memory in use, as the Mac counts its process. Asked only while the menu is open ([menubar.md](menubar.md)). |
 | Connection | `Connection` | Whether a scheduler can hand over jobs now: connected, or not connected with its last problem ([scheduler.md](scheduler.md)). |

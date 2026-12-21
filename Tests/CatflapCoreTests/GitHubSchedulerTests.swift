@@ -461,22 +461,16 @@ extension VMSuites {
                 settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date())
             let pr = try #require(model.vms.first { $0.label == "web: test" })
             #expect(pr.ref == "#2903")
-            #expect(Array(pr.details.prefix(4)) == ["acme/web", "test", "#2903", "Run 20000000077"])
+            #expect(Array(pr.details.prefix(3)) == [.init(.repo, "acme/web"), .init(.ref, "#2903"), .init(.task, "test")])
             let push = try #require(model.vms.first { $0.label == "app: release" })
             #expect(push.ref == "main")
-            #expect(Array(push.details.prefix(4)) == ["acme/app", "release", "main", "Run 20000000078"])
+            #expect(Array(push.details.prefix(3)) == [.init(.repo, "acme/app"), .init(.ref, "main"), .init(.task, "release")])
             // Only the scale set's calls: nothing asks GitHub about a run or a pull request.
             let known = ["/orgs/acme/actions/runners/registration-token", "/actions/runner-registration"]
             #expect(
                 g.github.requests.allSatisfy { known.contains($0.path) || $0.path.hasPrefix("/as/") || $0.path.hasPrefix("/queue") },
                 "\(Set(g.github.requests.map(\.path)))")
             await g.shutDown()
-        }
-
-        @Test func aRunIdOfTheWrongTypeLosesOnlyTheRun() throws {
-            let json = #"{"messageType":"JobAssigned","repositoryName":"acme/app","jobDisplayName":"build","workflowRunId":"7"}"#
-            let m = try JSONDecoder().decode(JobMessage.self, from: Data(json.utf8))
-            #expect(GitHubScheduler<ManualClock>.label(m) == JobLabel(repository: "acme/app", name: "build"))
         }
 
         @Test(arguments: [

@@ -51,11 +51,11 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Because:** GitHub sends `runnerRequestId` 0 in every message (measured 2026-12-20). All jobs were one job: a `JobAssigned` while another job ran was dropped as a repeat, and the count started a VM for it that read `Waiting for a job` until its runner started. A `JobCompleted` with no runner name stopped every runner not yet started.
 **Not confirmed without a live call:** that GitHub sends `jobId`.
 
-### A job's ref and run come from its messages
-**Chose:** every job message carries `workflowRunId` and `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. The run id gives `Run <id>`. A field of the wrong type drops its fact, not the message. A runner that starts another job than its own takes that job's facts with `JobStarted`.
-**Over:** a REST call per job for the run or its pull request.
+### A job's ref comes from its messages
+**Chose:** every job message carries `jobWorkflowRef` (`JobMessageBase` in the client's `types.go` at f7a32d45). A ref that ends in `@refs/pull/<n>/merge` or `/head` gives `#<n>`. One in `@refs/heads/<branch>` or `@refs/tags/<tag>` gives the branch or tag. Any other gives no ref. A field of the wrong type drops its fact, not the message. A runner that starts another job than its own takes that job's facts with `JobStarted`.
+**Over:** a REST call per job for its pull request.
 **Because:** Catflap does not poll GitHub for a job's details; its messages already carry the ref.
-**Given up:** a job of a reusable workflow carries that workflow's own ref. `workflowRunId` is the run's id, as in its address, not the run's number in its workflow.
+**Given up:** a job of a reusable workflow carries that workflow's own ref.
 **Not confirmed without a live call:** that a pull request's job carries `refs/pull/<n>/merge`. GitHub documents that ref for `GITHUB_WORKFLOW_REF` on `pull_request`; `pull_request_target` runs on the base branch and shows it.
 
 ### GitHub is not trusted

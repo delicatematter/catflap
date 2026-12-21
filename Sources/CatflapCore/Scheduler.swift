@@ -66,6 +66,15 @@ public struct Offer: Sendable {
         self.init(id: id, label: JobLabel(name: label), config: config)
     }
 
+    public static var maxSystem: Int { 40 }
+
+    /// A system line's words made safe to show: cleaned like a label, at most
+    /// `maxSystem` characters, nil if empty.
+    static func cleanSystem(_ raw: String) -> String? {
+        let s = cleanLabel(raw).trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? nil : String(s.prefix(maxSystem)).trimmingCharacters(in: .whitespaces)
+    }
+
     /// A label that is safe to show: no control or format characters, at most
     /// `maxLabel` characters.
     public static func cleanLabel(_ raw: String) -> String {
@@ -91,14 +100,11 @@ public struct JobLabel: Sendable, Equatable {
     public var name: String
     /// What the job runs for: `#2903`, or a branch or tag like `main`.
     public var ref: String?
-    /// `Run 20000000078`: only in the submenu, since a run id is too wide for a row.
-    public var run: String?
 
-    public init(repository: String? = nil, name: String, ref: String? = nil, run: String? = nil) {
+    public init(repository: String? = nil, name: String, ref: String? = nil) {
         self.repository = repository
         self.name = name
         self.ref = ref
-        self.run = run
     }
 
     public static let maxShortRef = 18
@@ -125,10 +131,8 @@ public struct JobLabel: Sendable, Equatable {
     public var cleaned: JobLabel {
         JobLabel(
             repository: repository.map(Offer.cleanLabel), name: Offer.cleanLabel(name),
-            ref: ref.map(Offer.cleanLabel), run: run.map(Offer.cleanLabel))
+            ref: ref.map(Offer.cleanLabel))
     }
-
-    public var lines: [String] { [repository, name, ref, run].compactMap { $0 } }
 }
 
 /// How a scheduler says a job ended. The words come from outside, so only

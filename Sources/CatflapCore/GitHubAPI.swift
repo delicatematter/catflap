@@ -299,8 +299,6 @@ struct JobMessage: Decodable {
     var jobId: Lenient<String>?
     var repositoryName: String?
     var jobDisplayName: String?
-    /// Display only, so a wrong type drops the field, not the message.
-    var workflowRunId: Lenient<Int64>?
     /// `owner/repo/.github/workflows/ci.yml@refs/pull/2903/merge`
     var jobWorkflowRef: Lenient<String>?
     var runnerName: String?

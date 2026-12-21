@@ -40,23 +40,37 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 **Over:** all standard items.
 **Because:** a standard item cannot hold columns or a word flush with the key equivalents. Decided while building.
 
-### A job row opens its details below it
-**Chose:** a click on a starting or running job's row opens its details below the row, inside the open menu. A second click folds them. The menu stays open, and several rows can be open at once. The menu forgets which rows were open when it closes. The details are drawn rows, gray and indented, and not clickable: the repository, the job name, the ref and the run, each cleaned and cut to 80 characters. Then `Starting`, or `Running` with the run time and `Time limit in` the time left. Then CPU and memory used over given. They tick with the rows every second and use the readings the open menu already asks for. `StatusMenu` keeps the open rows, so tests click a row and read the items below it.
-**Over:** the details in the submenu, one click further away.
-**Not measured:** a click on a row of a real menu, since no build was launched.
+### Every starting or running job shows its details below it
+**Chose:** under a starting or running job's row, always and with no click, a column of short keys in the secondary color and a column of values:
+
+| Key | Value |
+|---|---|
+| `repo` | `acme/app` |
+| `ref` | `#2903`, or the whole branch or tag |
+| `task` | the job's name |
+| `time` | the run time over the time limit, `1m 30s / 30m`; `Starting` while the VM starts |
+| `machine` | what the job runs on, below |
+
+A line whose value is unknown is left out. A value is cleaned and cut like a job label, then cut in the middle to fit. Queued jobs and bases stay one line. CPU and memory are left out, since the row shows them, and so is the run id.
+**Over:** a click that opens and folds them (issue 55).
+**Given up:** the limit in `time` is the job limit only; the start limit or a scheduler's end can stop a job sooner. A menu with many jobs is long: six lines each.
+
+### `machine` says what the job runs on
+**Chose:** a Linux guest reads `<name> <version>, Linux <kernel>`, like `Ubuntu 24.04, Linux 6.18.56`. The name and version come from the image's system line ([engine.md](engine.md)); until it arrives, or if the image has none, `Linux 6.18.56`. The kernel version is read from the kernel at build time into the app's Info.plist. A macOS guest reads `macOS 27.3`, with ` +graphics` on the GPU runner; the version is the catalog's for the base's build ([macos.md](macos.md)), else `macOS`. Nothing about Xcode.
+**Over:** anything the Mac would read from a guest's disk.
+**Because:** the console is the only way back from a VM, and every other value is the Mac's own.
 
 ### Show Log and Stop Job are in the row's submenu
 **Chose:** the row keeps a native submenu with only Show Log, off until the job has log lines, and Stop Job. Hover opens it. Stop Job is the only way the menu stops a job, with no dialog: opening the submenu is the deliberate step. It goes off once chosen, and both items go off when the row leaves the menu, so no job is stopped twice.
 **Over:** a Stop button drawn into the row under the pointer.
 **Because:** a click on the row gave no sign of whether it stops the job. AppKit draws no submenu arrow on an item with a view, so the row draws the system's `chevron.right` where key equivalents sit, and its values end 16 points further left.
-**Given up:** `Time limit in` counts the job limit only; the start limit or a scheduler's end can stop a job sooner.
 
 ### A row says what it is
 **Chose:** a job's row reads `<repository>: <job name>` from the job's message. Every VM starts for a named job ([github.md](github.md)). GitHub may give its runner another job; the row takes that job's name when `JobStarted` names it.
 **Over:** the runner's or scale set's name, which read only `catflap`.
 
 ### A job's line shows its pull request or branch
-**Chose:** a job's line reads its name, then its ref in the secondary color: `app: build  #2903` for a pull request, else the branch or tag, `app: build  main`. The name leaves out the repository's owner; the details show `acme/app`. A job whose ref is neither shows no ref. Queued, starting, running and recent rows all show it. The name is cut first. A ref past 18 characters is cut in the middle, `feature/r…-cleanup`. A ref wider than the row's whole room is cut in the middle to fit, so the line stays one line. The details list the full ref and the run, `Run 20000000078`. A notification names the job as its row does, with its short ref: `app: build (#2903) started`. A VM that has no job yet raises no "started" notification; it is sent when a message names the job. Everything comes from the job's own messages ([github.md](github.md)), so no job costs a GitHub call.
+**Chose:** a job's line reads its name, then its ref in the secondary color: `app: build  #2903` for a pull request, else the branch or tag, `app: build  main`. The name leaves out the repository's owner; the details show `acme/app`. A job whose ref is neither shows no ref. Queued, starting, running and recent rows all show it. The name is cut first. A ref past 18 characters is cut in the middle, `feature/r…-cleanup`. A ref wider than the row's whole room is cut in the middle to fit, so the line stays one line. The details list the full ref. A notification names the job as its row does, with its short ref: `app: build (#2903) started`. A VM that has no job yet raises no "started" notification; it is sent when a message names the job. Everything comes from the job's own messages ([github.md](github.md)), so no job costs a GitHub call.
 **Over:** the run id on the line. It has 11 digits: `run 20000000078` takes 112 points, and a running row has 159 for name and ref together. A menu wider than 420 points.
 **Given up:** the owner's name on the row. On a running row, `app: test  #2903` shows whole; a longer name is cut, never the ref, and the details show it whole.
 **Not measured:** the menu on screen, since no build was launched.

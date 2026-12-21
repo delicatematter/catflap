@@ -508,6 +508,19 @@ extension VMSuites {
             await s.shutDown()
         }
 
+        /// The image wrote its os-release, so the words are cleaned and cut like a label.
+        @Test func aLinuxJobsSystemComesFromItsFirstConsoleLineCleanedAndCut() async throws {
+            let line = "catflap-system Ubuntu\u{202E}\u{7} 24.04 " + String(repeating: "x", count: 100) + "\nhello\n"
+            let s = try Served(engine: FakeEngine(console: line, hang: true))
+            s.scheduler.add("1")
+            try await waitForAsync { await s.state().vms.first?.system != nil }
+            let vm = try #require(await s.state().vms.first)
+            #expect(vm.guest == .linux)
+            #expect(vm.system?.hasPrefix("Ubuntu 24.04 xxx") == true)
+            #expect(vm.system?.count == Offer.maxSystem)
+            await s.shutDown()
+        }
+
         @Test func theStateStreamCarriesEachChange() async throws {
             let s = try Served()
             var it = s.dispatcher.states.makeAsyncIterator()

@@ -39,6 +39,8 @@ public enum LoginState: Sendable {
         /// The Mac's core count, read when the app starts.
         public var hostCores: Int
         public var macBase: MacBase.Parts?
+        /// The Linux guests' kernel version, from the app's Info.plist.
+        public var kernel: String?
 
         public init(
             supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
@@ -49,8 +51,10 @@ public enum LoginState: Sendable {
             token: any TokenStore, login: any LoginSwitch, notifier: any JobNotifier,
             relaunch: @escaping @MainActor (Bool) -> Void, relaunchedAt: Date? = nil,
             now: @escaping @Sendable () -> Date = { Date() },
-            hostCores: Int = ProcessInfo.processInfo.activeProcessorCount, macBase: MacBase.Parts? = nil
+            hostCores: Int = ProcessInfo.processInfo.activeProcessorCount, macBase: MacBase.Parts? = nil,
+            kernel: String? = nil
         ) {
+            self.kernel = kernel
             self.macBase = macBase
             self.hostCores = hostCores
             self.relaunch = relaunch
@@ -151,7 +155,7 @@ public enum LoginState: Sendable {
             configured: configured, unstarted: dispatcher == nil ? [] : unstarted, startsAtLogin: login != .off,
             loginWord: loginFailed ? "Failed" : login == .approve ? "Approve" : nil,
             notifies: settings.notifications && !announcer.denied, used: usage.used, hostCores: parts.hostCores,
-            macBase: macBase?.progress, now: now)
+            macBase: macBase?.progress, kernel: parts.kernel, macOS: macBase?.version, now: now)
     }
 
     /// While the menu is open, asks the VM host for the VMs' usage. A closed

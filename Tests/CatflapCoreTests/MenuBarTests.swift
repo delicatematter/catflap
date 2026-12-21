@@ -895,7 +895,7 @@ extension VMSuites {
             b.bar.start()
             try await until { b.made.count == 1 }
             b.scheduler.add(
-                "1", job: JobLabel(repository: "acme/app", name: "build", ref: "#2903", run: "Run 20000000078"))
+                "1", job: JobLabel(repository: "acme/app", name: "build", ref: "#2903"))
             try await until { b.notifier.posted.count == 1 }
             #expect(b.notifier.posted == ["app: build (#2903) started"])
             b.bar.stop(b.model().vms[0].id)

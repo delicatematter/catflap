@@ -156,6 +156,15 @@ public struct Supervisor: Sendable {
     /// The setup scripts inside the signed app.
     public static var bundledSetupScripts: URL { Bundle.main.bundleURL.appending(path: "Contents/Resources/setup") }
 
+    /// The version of the kernel the VM host boots, which the build reads from
+    /// the kernel and writes in the app's Info.plist.
+    public static var bundledKernel: String? { kernelVersion(Bundle.main.object(forInfoDictionaryKey: "CatflapKernel")) }
+
+    static func kernelVersion(_ value: Any?) -> String? {
+        guard let v = value as? String, v.wholeMatch(of: /[0-9][0-9A-Za-z.+_-]{0,63}/) != nil else { return nil }
+        return v
+    }
+
     /// The supervisor for the signed app, with the VM host's XPC service in its bundle.
     public static func bundled() -> Supervisor {
         let contents = Bundle.main.bundleURL.appending(path: "Contents")
@@ -186,13 +195,15 @@ public struct Supervisor: Sendable {
     /// starts once the VM runs and is cancelled when it stops first. `started`
     /// is called then too, and `prepared` when a stale base was rebuilt before
     /// the boot. `filled` is called when the VM host found the job filled its
-    /// disk. `lifetime` is the most the two may add up to. The VM host knows
+    /// disk. `system` gets a Linux guest's system line, raw; only a Linux job passes it.
+    /// `lifetime` is the most the two may add up to. The VM host knows
     /// the VM by `id`, the prep before it excepted.
     func run(
         _ job: Job, id: UUID = UUID(), bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, lifetime: Duration,
         prepared: @escaping @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
-        filled: @escaping @Sendable () -> Void = {}, output: @escaping @Sendable (Data) -> Void
+        filled: @escaping @Sendable () -> Void = {}, system: @escaping @Sendable (String) -> Void = { _ in },
+        output: @escaping @Sendable (Data) -> Void
     ) async throws -> Outcome {
         guard !job.command.isEmpty else { throw CatflapError("no command") }
         var script = ""
@@ -209,7 +220,7 @@ public struct Supervisor: Sendable {
         return try await runOnBase(
             id: id, mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
             memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, bootLimit: bootLimit, limit: limit, lifetime: lifetime,
-            prepared: prepared, started: started, filled: filled, output: output
+            prepared: prepared, started: started, filled: filled, system: system, output: output
         ).0
     }
 
@@ -244,7 +255,8 @@ public struct Supervisor: Sendable {
         memoryGiB: Int, diskGiB: Int,
         bootLimit: @escaping @Sendable () async throws -> Void, limit: @escaping @Sendable () async throws -> Void,
         lifetime: Duration, prepared: @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
-        filled: @escaping @Sendable () -> Void = {}, output: @escaping @Sendable (Data) -> Void
+        filled: @escaping @Sendable () -> Void = {}, system: (@Sendable (String) -> Void)? = nil,
+        output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
         try validateImage(image)
         let request = VMRequest(
@@ -253,7 +265,8 @@ public struct Supervisor: Sendable {
         let attempt = {
             guard
                 let ran = try await runVM(
-                    id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, output: output)
+                    id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, system: system,
+                    output: output)
             else { throw CatflapError("the VM host started no VM") }
             return ran
         }
@@ -300,12 +313,13 @@ public struct Supervisor: Sendable {
     func runVM(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void = {},
-        filled: @Sendable () -> Void = {}, bake: (@Sendable (FileHandle) -> Void)? = nil,
+        filled: @Sendable () -> Void = {}, system: (@Sendable (String) -> Void)? = nil,
+        bake: (@Sendable (FileHandle) -> Void)? = nil,
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         do {
             return try await runVMOnHost(
-                id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, bake: bake,
+                id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, system: system, bake: bake,
                 output: output)
         } catch {
             if loss.isLost { throw CatflapError.hostLost }
@@ -316,7 +330,8 @@ public struct Supervisor: Sendable {
     private func runVMOnHost(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void,
-        filled: @Sendable () -> Void, bake: (@Sendable (FileHandle) -> Void)?,
+        filled: @Sendable () -> Void, system: (@Sendable (String) -> Void)?,
+        bake: (@Sendable (FileHandle) -> Void)?,
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         try Task.checkCancellation()
@@ -326,7 +341,7 @@ public struct Supervisor: Sendable {
             relay.stop()
             liveRelays.withLock { _ = $0.remove(relay.pid) }
         }
-        let console = ConsoleReader(output: output)
+        let console = ConsoleReader(output: output, system: system)
         defer { console.stop() }
         let host = host
 
@@ -546,7 +561,9 @@ private final class ConsoleReader: @unchecked Sendable {
     private var stopping = false
     private var parser = ConsoleParser()
 
-    init(output: @escaping @Sendable (Data) -> Void) {
+    /// `system` is nil for a guest whose init prints no system line: then a job's own stays in its output.
+    init(output: @escaping @Sendable (Data) -> Void, system: (@Sendable (String) -> Void)? = nil) {
+        parser.takesSystem = system != nil
         let pipe = Pipe()
         writeEnd = pipe.fileHandleForWriting
         readFD = dup(pipe.fileHandleForReading.fileDescriptor)
@@ -561,7 +578,8 @@ private final class ConsoleReader: @unchecked Sendable {
                 let ready = poll(&pfd, 1, draining ? 0 : 100)
                 let n = ready > 0 ? read(readFD, &buf, buf.count) : 0
                 if n > 0 {
-                    let shown = lock.withLock { parser.feed(Data(buf[0..<n])) }
+                    let (shown, said) = lock.withLock { parser.feed(Data(buf[0..<n])) }
+                    if let said { system?(said) }
                     if !shown.isEmpty { output(shown) }
                     continue
                 }

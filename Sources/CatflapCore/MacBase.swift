@@ -86,6 +86,9 @@ public actor MacBase {
     private let log: @Sendable (String) -> Void
     private nonisolated let shown = OSAllocatedUnfairLock<Progress?>(initialState: nil)
     private nonisolated let sealed = OSAllocatedUnfairLock(initialState: false)
+    /// The sealed base's build, and the version the catalog gave each build seen since launch.
+    private nonisolated let versions = OSAllocatedUnfairLock<(base: String?, known: [String: String])>(
+        initialState: (nil, [:]))
     private nonisolated let wantsXcode = OSAllocatedUnfairLock(initialState: false)
     private nonisolated let onChange = OSAllocatedUnfairLock<@Sendable () -> Void>(initialState: {})
     private var loop: Task<Void, Never>?
@@ -107,6 +110,10 @@ public actor MacBase {
     /// A sealed base exists, so macOS runners can take jobs.
     public nonisolated var ready: Bool { sealed.withLock { $0 } }
 
+    /// The sealed base's macOS, like `26.2`, as Apple's catalog named its build.
+    /// Nil until a refresh saw that build as the catalog's newest.
+    public nonisolated var version: String? { versions.withLock { v in v.base.flatMap { v.known[$0] } } }
+
     /// Called after each change of `progress` or `ready`.
     public nonisolated func onProgress(_ f: @escaping @Sendable () -> Void) { onChange.withLock { $0 = f } }
 
@@ -124,6 +131,7 @@ public actor MacBase {
         } else {
             await stop()
             setReady(false)
+            setBase(nil)
             do {
                 let supervisor = parts.supervisor
                 try await supervisor.ask(.ignore) { try await supervisor.host.macKeep(base: nil, image: nil) }
@@ -155,6 +163,10 @@ public actor MacBase {
             return false
         }
         let old = state.bases.keys.first
+        if image.version.wholeMatch(of: /[0-9.]{1,16}/) != nil {
+            versions.withLock { $0.known[image.build] = image.version }
+        }
+        setBase(old)
         let xcode = wantsXcode.withLock { $0 } ? parts.xcode.installed() : nil
         do {
             // A base of the newest macOS that holds another Xcode, or none it should, is built again.
@@ -163,6 +175,7 @@ public actor MacBase {
             if stale || state.bases.count > 1 || !state.images.isEmpty {
                 try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: nil) }
             }
+            setBase(image.build)
             setReady(true)
             return true
         } catch {
@@ -343,6 +356,8 @@ public actor MacBase {
         guard sealed.withLock({ was in defer { was = on }; return was != on }) else { return }
         onChange.withLock { $0 }()
     }
+
+    private nonisolated func setBase(_ build: String?) { versions.withLock { $0.base = build } }
 
     private nonisolated func show(_ p: Progress?) {
         shown.withLock { $0 = p }

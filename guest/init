@@ -48,6 +48,17 @@ job_basics() { # root scratch
 		mount --bind "$2/tmp" "$1/tmp"
 }
 
+# The system line: the image's NAME and VERSION_ID from os-release(5), for
+# the menu. Read inside the image's root, so its links resolve there, and
+# bounded in size and time, since the file may be a link to anything.
+# Printed even if empty, so the first such line is always ours.
+system_line() { # root
+	f=$( (timeout 5 chroot "$1" cat /etc/os-release || timeout 5 chroot "$1" cat /usr/lib/os-release) 2>/dev/null | head -c 4096)
+	name=$(printf '%s\n' "$f" | sed -n 's/^NAME=//p' | head -n 1 | tr -d "\"'")
+	version=$(printf '%s\n' "$f" | sed -n 's/^VERSION_ID=//p' | head -n 1 | tr -d "\"'")
+	printf '%s\n' "$(printf 'catflap-system %s %s' "$name" "$version" | head -c 200)"
+}
+
 ip link set lo up
 ip link set eth0 up
 ip addr add 192.168.127.2/24 dev eth0
@@ -118,6 +129,7 @@ run)
 		mkdir -p /scratch/paths/$i "/mnt$p" && mount --bind /scratch/paths/$i "/mnt$p" ||
 			{ echo "catflap: cannot make the scratch path $p"; finish 125; }
 	done <$paths
+	system_line /mnt
 	# The config may hold a secret: it stays in VM memory, readable by root only,
 	# and the script removes itself first.
 	(

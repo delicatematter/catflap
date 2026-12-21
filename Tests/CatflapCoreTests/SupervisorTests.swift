@@ -277,6 +277,20 @@ extension VMSuites {
             #expect(spec.commandLine.hasSuffix("catflap.mode=run"))
         }
 
+        @Test func aJobsSystemLineGoesToItsCallerAndNotToItsOutput() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(console: "catflap-system Debian GNU/Linux 12\nhello\n\ncatflap-exit 0\n")
+            let out = Collected(), said = Collected()
+            let outcome = try await f.supervisor(engine).run(
+                job(), bootLimit: { try await Task.sleep(for: .seconds(60)) },
+                limit: { try await Task.sleep(for: .seconds(60)) }, lifetime: .seconds(120),
+                system: { said.append(Data($0.utf8)) }, output: { out.append($0) })
+            #expect(outcome == .exited(0))
+            #expect(said.text == "Debian GNU/Linux 12")
+            #expect(out.text == "hello\n")
+        }
+
         @Test func theFirstRunOfAnImagePreparesItsBaseAndTheSecondDoesNot() async throws {
             let f = try Fixture()
             defer { f.remove() }

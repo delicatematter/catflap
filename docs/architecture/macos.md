@@ -21,6 +21,7 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 **Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check.
 **Over:** a version per workflow, or several bases.
 **Because:** a clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
+The version the catalog gives the base's build is what the menu shows as `machine` ([menubar.md](menubar.md)). It is kept in memory by build, so a kept older base shows its own; a base no catalog read named since launch shows `macOS` alone.
 
 ### Off out of the box
 **Chose:** Settings has a `macOS` section with two checkboxes, off by default. `macOS guests` builds the base once the isolation check has passed, and its seal starts the runner `<name>-macos`. Off, it stops a build and deletes the base and the restore image. `GPU runner`, off while `macOS guests` is off, adds `<name>-macos-gpu`.
