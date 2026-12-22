@@ -128,7 +128,7 @@ extension VMSuites {
             try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
             h.release()
             // The start limit's sleep gives way to a second job limit sleep.
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitFor { s.clock.sleeping(due: Settings.defaultJobLimit) == 2 }
             #expect(s.clock.sleeping == 2)
             s.clock.advance(by: .seconds(29 * 60))
             try await Task.sleep(for: .milliseconds(200))
@@ -235,6 +235,8 @@ extension VMSuites {
             let a = FakeScheduler()
             let b = FakeScheduler()
             let s = try Served(maxVMs: 1, schedulers: [a, b])
+            // Both ask while the slot is free; a scheduler asks only then.
+            try await waitFor { a.asked == 1 && b.asked == 1 }
             a.add("a")
             b.add("b")
             // The winner's two limits, and the loser's wait for a slot.
@@ -242,7 +244,8 @@ extension VMSuites {
             let running = try #require(await s.state().vms.first?.label)
             let (winner, loser) = running == "job a" ? (a, b) : (b, a)
             winner.markStarted(running == "job a" ? "a" : "b")
-            try await Task.sleep(for: .milliseconds(200))
+            // The winner's start limit gives way to a second job limit sleep.
+            try await waitFor { s.clock.sleeping(due: Settings.defaultJobLimit) == 2 && s.clock.sleeping == 3 }
             s.clock.advance(by: .seconds(5 * 60))
             try await waitFor { !loser.ended.isEmpty }
             #expect(loser.ended.first?.1 == .failed("no free slot within the start limit"))

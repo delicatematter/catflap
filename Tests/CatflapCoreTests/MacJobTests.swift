@@ -134,7 +134,7 @@ extension VMSuites {
             m.macOS.add("1")
             try await waitFor { m.clones.count == 1 && m.clock.sleeping >= 2 }
             m.macOS.markStarted("1")
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitFor { m.clock.sleeping(due: Settings.defaultJobLimit) == 2 }
             m.clock.advance(by: .seconds(30 * 60))
             try await waitFor { m.macOS.ending("1") != nil }
 

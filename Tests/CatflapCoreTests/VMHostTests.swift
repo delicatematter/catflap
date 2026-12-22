@@ -305,7 +305,7 @@ extension VMSuites {
             s.scheduler.add("1")
             // The prep took 6 minutes; the boot now takes 4 more.
             try await waitFor { clock.now.offset >= .seconds(6 * 60) }
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitFor { clock.sleeping(due: Settings.defaultStartLimit) == 1 }
             s.clock.advance(by: .seconds(4 * 60))
             try await Task.sleep(for: .milliseconds(200))
             s.host.bootGate.open()
@@ -319,13 +319,13 @@ extension VMSuites {
             s.scheduler.add("1")
             try await waitFor { s.host.boots == 1 }
             s.scheduler.markStarted("1")
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitFor { s.clock.sleeping(due: Settings.defaultJobLimit) == 2 }
             // Twenty minutes asleep: wall time only, with a wait out the whole time.
             s.clock.advance(by: .seconds(20 * 60))
             try await Task.sleep(for: .milliseconds(500))
             #expect(s.host.abandoned == 0)
             #expect(s.scheduler.ending("1") == nil)
-            #expect(await s.served.state().vms.first?.startedAt != nil)
+            try await waitForAsync { await s.served.state().vms.first?.startedAt != nil }
             await s.served.shutDown()
         }
 
@@ -351,7 +351,7 @@ extension VMSuites {
             let held = open(s.fixture.bases.path, O_RDONLY)
             #expect(flock(held, LOCK_EX) == 0)
             s.scheduler.add("1")
-            try await Task.sleep(for: .milliseconds(300))
+            try await waitForAsync { await s.state().vms.count == 1 }
             s.clock.advance(by: .seconds(5 * 60))
             try await waitFor { s.scheduler.ending("1") != nil }
             #expect(s.scheduler.ending("1") == .failed("the VM did not start in time"))

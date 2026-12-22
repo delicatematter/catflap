@@ -284,8 +284,7 @@ extension VMSuites {
             var cancelled = g.github.job("JobCompleted", 5)
             cancelled["result"] = "canceled"
             g.github.push([cancelled, g.github.job("JobAssigned", 5)])
-            try await waitFor { g.jobBoots.count == 2 }
-            try await Task.sleep(for: .milliseconds(300))
+            try await waitFor { g.jobBoots.count == 2 && g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 1 }
             g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
             try await waitForAsync { await g.state().recent.count == 1 }
             #expect(await g.state().recent.first?.ending == .stopped, "the first VM's job was taken back")
@@ -360,8 +359,7 @@ extension VMSuites {
                 g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-2222"),
                 Self.takeBack(g.github, "aaaaaaaa-1111", name: "image"),
             ])
-            try await waitFor { g.jobBoots.count == 2 }
-            try await Task.sleep(for: .milliseconds(300))
+            try await waitFor { g.jobBoots.count == 2 && g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 1 }
             g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
             try await waitForAsync { await g.state().recent.count == 1 }
             #expect(await g.state().recent.first?.ending == .stopped, "the first VM's assignment was taken back")

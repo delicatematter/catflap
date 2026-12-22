@@ -21,6 +21,10 @@ final class ManualClock: Clock, @unchecked Sendable {
     var now: Instant { lock.withLock { current } }
     var minimumResolution: Duration { .zero }
     var sleeping: Int { lock.withLock { sleepers.count } }
+    /// Sleepers that wake exactly `d` from now; a test waits for a sleep to begin before it advances.
+    func sleeping(due d: Duration) -> Int {
+        lock.withLock { sleepers.values.filter { current.duration(to: $0.deadline) == d }.count }
+    }
 
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {
         let id = UUID()
@@ -375,7 +379,7 @@ extension VMSuites {
             try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
             s.scheduler.markStarted("1")
             // The start limit's sleep gives way to a second job limit sleep.
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitFor { s.clock.sleeping(due: Settings.defaultJobLimit) == 2 }
             #expect(s.clock.sleeping == 2)
             s.clock.advance(by: .seconds(29 * 60))
             try await Task.sleep(for: .milliseconds(200))
@@ -551,8 +555,7 @@ extension VMSuites {
         @Test func aRunningVMShowsItsLabelStartAndWhatItWasGiven() async throws {
             let s = try Served()
             s.scheduler.add("1", label: "repo · test")
-            try await waitFor { s.jobBoots.count == 1 }
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitForAsync { await s.state().vms.first?.startedAt != nil }
             let state = await s.state()
             let vm = try #require(state.vms.first)
             #expect(vm.label == "repo · test")

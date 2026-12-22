@@ -129,6 +129,8 @@ final class Checks: @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [CheckReport] = []
     private var waiter: CheckedContinuation<CheckReport, Never>?
+    /// A check is running and waits for its report.
+    var waiting: Bool { lock.withLock { waiter != nil } }
 
     func add(_ report: CheckReport) {
         let w = lock.withLock { () -> CheckedContinuation<CheckReport, Never>? in
@@ -451,6 +453,8 @@ extension VMSuites {
 
             b.checks.add(.fake(passing: false))
             try await until { b.model().check == .failed }
+            try await until { b.model().word == .blocked && b.noted.contains("the isolation check failed; no job runs") }
+            // Room for a scheduler or VM that must not start.
             try await Task.sleep(for: .milliseconds(300))
             let m = b.model()
             #expect(m.word == .blocked)
@@ -983,7 +987,8 @@ extension VMSuites {
             let boot = try #require(b.engine.boots.firstIndex { $0.mode == "run" })
             b.engine.boots[boot].fillScratch(fills ? 1 : 0.5)
             b.engine.exit(boot, code: code)
-            try await until { b.notifier.posted.count == 2 }
+            // The menu hears of the end after the notification goes out.
+            try await until { b.notifier.posted.count == 2 && b.model().recent.count == 1 }
             let full = fills && code != 0 ? ", disk full" : ""
             let word = code == 0 ? "finished" : "failed"
             #expect(b.notifier.posted[1].hasPrefix("build \(word)\(full) in "), "\(b.notifier.posted)")
@@ -1258,7 +1263,7 @@ extension VMSuites {
         @Test func aCheckThatEndsDuringQuitStartsNothing() async throws {
             let b = try Bar()
             b.bar.start()
-            try await Task.sleep(for: .milliseconds(100))
+            try await until { b.checks.waiting }
             await b.bar.quit(within: .seconds(5))
             b.checks.add(.fake(passing: true))
             try await Task.sleep(for: .milliseconds(500))
