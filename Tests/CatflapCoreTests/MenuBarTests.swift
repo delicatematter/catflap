@@ -937,16 +937,22 @@ extension VMSuites {
 
         @Test func aSaveInFlightCannotSaveAndAFailedOneCanAndNamesTheProblem() async throws {
             let b = try Bar()
+            try b.token.set(Data(fakeToken.utf8))
+            // A save with a typed token waits for this read, so it stays in flight until the release.
+            b.token.hold()
             b.checks.add(.fake(passing: true))
             b.bar.start()
-            try await until { b.made.count == 1 }
+            try await until { b.model().word == .connecting }
             var form = SettingsForm(b.bar.settings)
             form.cpus = 2
+            form.token.text = fakeToken
             let save = Task { try await b.bar.save(form) }
-            await Task.yield()
+            // The save writes the file before it waits.
+            try await until { (try? b.file.load())?.cpus == 2 }
             var other = form
             other.cpus = 1
             #expect(!b.bar.canSave(other), "while the save runs")
+            b.token.release()
             try await save.value
             #expect(b.bar.canSave(other))
 

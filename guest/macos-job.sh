@@ -42,7 +42,8 @@ gpu() {
 	cat "$run/out" &
 	relay=$!
 	if ! defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$user" || ! log_in; then
-		kill "$relay"
+		# Reaped here, the shell's "Terminated" line cannot reach the console.
+		{ kill "$relay" && wait "$relay"; } 2>/dev/null
 		return 125
 	fi
 	until [ -f "$run/code" ]; do sleep 1; done
