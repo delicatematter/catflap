@@ -241,7 +241,7 @@ final class Checks: @unchecked Sendable {
                     if let github, let target {
                         return GitHubScheduler(
                             target: target, token: github.pat, freeSlots: { slots.free(guest) }, clock: clock,
-                            pollGap: .zero, log: log)
+                            pollGap: .zero, memory: ScaleSetMemory(file: nil), log: log)
                     }
                     let s = FakeScheduler(connects: connects)
                     schedulers.add(s, entry, guest: guest, accepts: accepts)

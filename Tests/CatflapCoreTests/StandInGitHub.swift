@@ -20,7 +20,9 @@ final class StandInGitHub: @unchecked Sendable {
 
     let pat = "github_pat_standin_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
     let registrationToken = "reg_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-    let scaleSetID = 7
+    /// A new id after `deleteScaleSetElsewhere`, so the old one answers 404.
+    var scaleSetID: Int { lock.withLock { setID } }
+    private var setID = 7
 
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "catflap-standin")
@@ -82,12 +84,25 @@ final class StandInGitHub: @unchecked Sendable {
     var deleteStatus = 204
     /// Scale set creates answered with a 500.
     var failedCreates = 0
+    /// How long a one-job config's answer waits.
+    var jitDelay: TimeInterval = 0
 
     /// A scale set there before the scheduler starts. Nil labels are left out of the find answer.
     func existingScaleSet(labels: [String]?) {
         lock.withLock {
             scaleSetExists = true
             scaleSetLabels = labels
+        }
+    }
+
+    /// Its owner, or another Mac with the same name, deleted it: its id and session are gone.
+    func deleteScaleSetElsewhere() {
+        lock.withLock {
+            scaleSetExists = false
+            scaleSetLabels = nil
+            setID += 1
+            sessionOpen = nil
+            queueTokens = []
         }
     }
 
@@ -403,7 +418,13 @@ final class StandInGitHub: @unchecked Sendable {
                 defer { nextRunnerID += 1 }
                 return nextRunnerID
             }
-            respond(c, 200, ["runner": ["id": id, "name": name, "runnerScaleSetId": scaleSetID], "encodedJITConfig": jitConfig(name)])
+            let answer: [String: Any] = [
+                "runner": ["id": id, "name": name, "runnerScaleSetId": scaleSetID], "encodedJITConfig": jitConfig(name),
+            ]
+            let delay = lock.withLock { jitDelay }
+            guard delay > 0 else { return respond(c, 200, answer) }
+            let data = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data()
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.respondRaw(c, 200, data) }
         case ("DELETE", let p) where p.hasPrefix("/as/_apis/distributedtask/pools/0/agents/"):
             guard auth == admin else { return respond(c, 401) }
             respond(c, 204)

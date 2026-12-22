@@ -181,8 +181,8 @@ public enum Ending: Sendable, Equatable, CustomStringConvertible {
 /// The scheduler a settings entry names, for jobs in `guest`, accepting the
 /// guest's labels. `github` needs the token.
 public func makeScheduler(
-    _ settings: SchedulerSettings, guest: Guest, accepts: [String], slots: FreeSlots, token: String?,
-    log: @escaping @Sendable (String) -> Void
+    _ settings: SchedulerSettings, guest: Guest, accepts: [String], slots: FreeSlots, memory: ScaleSetMemory,
+    token: String?, log: @escaping @Sendable (String) -> Void
 ) throws -> any Scheduler {
     switch settings.kind {
     case "github":
@@ -192,7 +192,7 @@ public func makeScheduler(
         }
         return GitHubScheduler(
             target: target, token: token, freeSlots: { slots.free(guest) }, paused: { slots.paused },
-            clock: ContinuousClock(), log: log)
+            clock: ContinuousClock(), memory: memory, log: log)
     default:
         throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
     }

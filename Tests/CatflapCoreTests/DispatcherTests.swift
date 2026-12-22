@@ -220,6 +220,30 @@ final class Logged: @unchecked Sendable {
     func add(_ line: String) { lock.withLock { _lines.append(line) } }
 }
 
+/// Its `nextOffer` answers only when the test says, cancelled or not.
+final class LateScheduler: Scheduler, @unchecked Sendable {
+    private let lock = NSLock()
+    private let offer = OneShot<Offer>()
+    private var _asked = false
+    private var _ended: [(Offer.ID, Ending)] = []
+
+    var asked: Bool { lock.withLock { _asked } }
+    var ended: [(Offer.ID, Ending)] { lock.withLock { _ended } }
+    func answer(_ o: Offer) { offer.set(.success(o)) }
+
+    func nextOffer() async throws -> Offer {
+        lock.withLock { _asked = true }
+        return try await offer.value()
+    }
+
+    func started(_ id: Offer.ID) async throws -> JobLabel? { nil }
+    func ended(_ id: Offer.ID, _ ending: Ending) async { lock.withLock { _ended.append((id, ending)) } }
+    func run(_ report: @escaping @Sendable (Connection) -> Void) async {
+        report(.connected)
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
+}
+
 struct Served {
     let fixture: Fixture
     let engine: FakeEngine
@@ -291,6 +315,19 @@ extension VMSuites {
             await s.dispatcher.setPaused(false)
             #expect(s.logged.lines.filter { $0 == "paused: no new job starts" }.count == 1, "\(s.logged.lines)")
             #expect(s.logged.lines.filter { $0 == "resumed" }.count == 1, "\(s.logged.lines)")
+            await s.shutDown()
+        }
+
+        /// The offer a pause dropped goes back, so its scheduler can clean up after it.
+        @Test func anOfferThatComesAsAPauseDropsTheAskEndsAsStopped() async throws {
+            let late = LateScheduler()
+            let s = try Served(schedulers: [late])
+            try await waitFor { late.asked }
+            await s.dispatcher.setPaused(true)
+            late.answer(Offer(id: Offer.ID("late"), label: "job late", config: Data("cfg".utf8)))
+            try await waitFor { late.ended.map(\.1) == [.stopped] }
+            #expect(late.ended.first?.0 == Offer.ID("late"))
+            #expect(s.jobBoots.isEmpty)
             await s.shutDown()
         }
 

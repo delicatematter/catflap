@@ -54,7 +54,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Catflap.app | `build/Catflap.app` | The built bundle: the tool, the relay, and the VM host with the kernel and the initrd, signed ad hoc. |
 | Scheduler | `Scheduler` | A source of jobs. `catflap serve` runs the list in its settings ([scheduler.md](scheduler.md)). One kind is built: GitHub. |
 | GitHub scheduler | `GitHubScheduler`, kind `github` | Takes GitHub Actions jobs for one scale set ([github.md](github.md)). |
-| Scale set | `GitHubTarget` | GitHub's name for a group of runners Catflap provides. Its name is this Mac's own name on GitHub, with the guest's suffix. Its labels are that name and its guest's labels. |
+| Scale set | `GitHubTarget`, `ScaleSetMemory` | GitHub's name for a group of runners Catflap provides. Its name is this Mac's own name on GitHub, with the guest's suffix. Its labels are that name and its guest's labels. Catflap deletes only one it created or found with its labels; `scale-sets.json` keeps their ids ([github.md](github.md)). |
 | Guest labels | `GuestLabels`, `GitHubTarget.accepts`, Accepts | The labels a guest's scale sets accept besides their name, set per guest in Settings. `catflap-linux`, `catflap-macos`, `catflap-macos-gpu` by default ([github.md](github.md)). |
 | Statistics | `Statistics` | The counts GitHub sends with the session and each message. They start counted runners. |
 | Counted runner | `countedRunnersWanted`, `JobLabel.counted` | A runner started for a job the statistics count as assigned to the scale set, before any message names it. Its row reads `Waiting for a job` ([github.md](github.md)). |

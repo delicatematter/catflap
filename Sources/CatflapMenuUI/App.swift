@@ -61,10 +61,11 @@ struct LoginItem: LoginSwitch {
 
     private func launch(relaunchedAt: Date?) {
         let supervisor = Supervisor.bundled()
+        let memory = ScaleSetMemory.inContainer()
         let bar = MenuBar(
             .init(
                 supervisor: supervisor, clock: ContinuousClock(), check: { try await supervisor.check() },
-                makeScheduler: { try makeScheduler($0, guest: $1, accepts: $2, slots: $3, token: $4, log: $5) },
+                makeScheduler: { try makeScheduler($0, guest: $1, accepts: $2, slots: $3, memory: memory, token: $4, log: $5) },
                 loadSetup: { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) },
                 settingsFile: .inContainer(), token: GitHubCredential(), login: LoginItem(), notifier: SystemNotifier(), relaunch: { [weak self] in self?.relaunch(afterLoss: $0) },
                 relaunchedAt: relaunchedAt, macBase: .bundled(supervisor), kernel: Supervisor.bundledKernel,

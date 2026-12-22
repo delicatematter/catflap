@@ -9,6 +9,8 @@ import Testing
 struct GitHubServed {
     let github: StandInGitHub
     let scheduler: GitHubScheduler<ManualClock>
+    let target: GitHubTarget
+    let memory: ScaleSetMemory
     let served: Served
     let logged = Logged()
 
@@ -17,6 +19,7 @@ struct GitHubServed {
         maxVMs: Int = 2, name: String = "catflap-test", accepts: [String]? = nil,
         engine: FakeEngine = FakeEngine(hang: true),
         pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command,
+        createdHere: Bool = false, memory: ScaleSetMemory = ScaleSetMemory(file: nil),
         before: (StandInGitHub) -> Void = { _ in }
     ) throws {
         github = try StandInGitHub()
@@ -25,9 +28,12 @@ struct GitHubServed {
         let clock = ManualClock()
         let logged = logged
         let slots = FreeSlots()
+        target = try github.target(name: name, accepts: accepts)
+        self.memory = memory
+        if createdHere { try memory.remember(github.scaleSetID, for: target) }
         scheduler = GitHubScheduler(
-            target: try github.target(name: name, accepts: accepts), token: github.pat, freeSlots: { slots.free(.linux) }, paused: { slots.paused },
-            clock: clock, pollGap: pollGap, log: { logged.add($0) })
+            target: target, token: github.pat, freeSlots: { slots.free(.linux) }, paused: { slots.paused },
+            clock: clock, pollGap: pollGap, memory: memory, log: { logged.add($0) })
         served = try Served(
             maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command, slots: slots)
     }
@@ -275,7 +281,7 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        @Test func aJobGitHubTookBackAndAssignedAgainGetsANewVM() async throws {
+        @Test func aJobGitHubTookBackAndAssignedAgainKeepsItsVM() async throws {
             let g = try GitHubServed()
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAvailable", 5)])
@@ -284,10 +290,10 @@ extension VMSuites {
             var cancelled = g.github.job("JobCompleted", 5)
             cancelled["result"] = "canceled"
             g.github.push([cancelled, g.github.job("JobAssigned", 5)])
-            try await waitFor { g.jobBoots.count == 2 && g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 1 }
-            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
-            try await waitForAsync { await g.state().recent.count == 1 }
-            #expect(await g.state().recent.first?.ending == .stopped, "the first VM's job was taken back")
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 1)
+            #expect(g.github.runnerNames.count == 1)
+            #expect(g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 0, "the VM is not stopped")
             await g.shutDown()
         }
 
@@ -350,7 +356,7 @@ extension VMSuites {
 
         /// Measured: 300 s after an assignment no runner took, the take-back
         /// and the next assignment come in one message, the take-back with `runnerName` "".
-        @Test func aTakeBackWithAnEmptyRunnerNameStopsTheJobsVMAndTheNewAssignmentGetsOne() async throws {
+        @Test func aTakeBackWithAnEmptyRunnerNameGivesTheJobsVMToTheNewAssignment() async throws {
             let g = try GitHubServed()
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-1111")])
@@ -359,13 +365,141 @@ extension VMSuites {
                 g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-2222"),
                 Self.takeBack(g.github, "aaaaaaaa-1111", name: "image"),
             ])
-            try await waitFor { g.jobBoots.count == 2 && g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 1 }
-            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
-            try await waitForAsync { await g.state().recent.count == 1 }
-            #expect(await g.state().recent.first?.ending == .stopped, "the first VM's assignment was taken back")
-            #expect(await g.state().vms.map(\.label) == ["app: image"])
             try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 2)
+            #expect(g.jobBoots.count == 1)
+            #expect(g.github.runnerNames.count == 1)
+            #expect(g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 0, "the VM is not stopped")
+            #expect(await g.state().vms.map(\.label) == ["app: image"])
+            await g.shutDown()
+        }
+
+        /// Measured: an idle runner of the set takes an assigned job within 1 s,
+        /// so the runner of a job taken back may start another.
+        @Test func aRunnerWhoseJobWasTakenBackAndThatStartsAnotherJobRunsIt() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-1111")])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.github.push([Self.takeBack(g.github, "aaaaaaaa-1111", name: "image")])
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobStarted", 0, runner: runner, name: "lint", jobId: "bbbbbbbb-2222")])
+            try await waitForAsync { await g.state().vms.map(\.label) == ["app: lint"] }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await g.waitForPolls(3)
+            #expect(await g.state().recent.isEmpty, "its new job runs")
+            #expect(g.github.removedRunners.isEmpty)
+            await g.shutDown()
+        }
+
+        /// GitHub may give a freed runner no job at all.
+        @Test func aRunnerFreedByATakeBackThatGetsNoJobEndsAtTheStartLimitAndLosesItsRegistration() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-1111")])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            g.github.push([Self.takeBack(g.github, "aaaaaaaa-1111", name: "image")])
+            try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
+            g.clock.advance(by: .seconds(5 * 60))
+            try await waitForAsync { await g.state().recent.count == 1 }
+            #expect(await g.state().recent.first?.ending == .outcome(.timedOut))
+            try await waitFor { g.github.removedRunners == [1] }
+            await g.shutDown()
+        }
+
+        /// The config is asked for when a slot frees, so messages are still read meanwhile.
+        @Test func aRunnerWhoseJobIsTakenBackWhileItsConfigComesIsOfferedAsCounted() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 1)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let first = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobAssigned", 0, name: "image", jobId: "aaaaaaaa-1111")])
+            try await g.waitForPolls()
+            g.github.jitDelay = 2
+            var completed = g.github.job("JobCompleted", 1, runner: first)
+            completed["result"] = "succeeded"
+            g.github.push([g.github.job("JobStarted", 1, runner: first), completed])
+            try await waitFor { g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 1 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { g.github.runnerNames.count == 2 }
+            g.github.push([Self.takeBack(g.github, "aaaaaaaa-1111", name: "image")])
+            try await waitFor { g.jobBoots.count == 2 }
+            try await waitForAsync { await g.state().vms.count == 1 }
+            let labels = await g.state().vms.map(\.label)
+            #expect(labels == ["Waiting for a job"], "\(labels)")
+            #expect(g.github.removedRunners.isEmpty)
+            await g.shutDown()
+        }
+
+        /// The dispatcher ends an offer a pause dropped as stopped; it had no VM.
+        @Test func aCountedOfferEndedAsStoppedIsReplacedWithNoWait() async throws {
+            let github = try StandInGitHub()
+            defer { github.stop() }
+            github.assignWithoutMessage([101])
+            let scheduler = GitHubScheduler(
+                target: try github.target(), token: github.pat, freeSlots: { 1 }, clock: ManualClock(), pollGap: .zero,
+                memory: ScaleSetMemory(file: nil), log: { _ in })
+            let run = Task { await scheduler.run { _ in } }
+            let first = try await scheduler.nextOffer()
+            await scheduler.ended(first.id, .stopped)
+            let next = Task { try await scheduler.nextOffer() }
+            try await waitFor { github.removedRunners == [1] && github.runnerNames.count == 2 }
+            next.cancel()
+            if let second = try? await next.value { await scheduler.ended(second.id, .stopped) }
+            run.cancel()
+            await run.value
+        }
+
+        /// Not seen from GitHub: a `JobCompleted` naming a runner whose config is on its way.
+        @Test func aRunnerOverBeforeItsConfigCameGetsNoVMAndLosesItsRegistration() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 1)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let first = try #require(g.github.runnerNames.first)
+            g.github.push([g.github.job("JobAssigned", 2)])
+            try await g.waitForPolls()
+            g.github.jitDelay = 1
+            var completed = g.github.job("JobCompleted", 1, runner: first)
+            completed["result"] = "succeeded"
+            g.github.push([g.github.job("JobStarted", 1, runner: first), completed])
+            try await waitFor { g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 1 }
+            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            // The slot is free again, and job 2's config is on its way.
+            try await waitFor { g.github.runnerNames.count == 2 }
+            var over = g.github.job("JobCompleted", 2, runner: g.github.runnerNames[1])
+            over["result"] = "canceled"
+            g.github.push([over])
+            try await waitFor { g.github.removedRunners == [2] }
+            try await g.waitForPolls(2)
+            #expect(g.jobBoots.count == 1)
+            await g.shutDown()
+        }
+
+        /// GitHub is not trusted: assignments with no runner here cannot grow without bound.
+        @Test func assignedJobsWaitingForARunnerAreAtMost100() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 1)])
+            try await waitFor { g.jobBoots.count == 1 }
+            g.github.push(
+                (0..<150).map { g.github.job("JobAssigned", 0, jobId: "flood-\($0)") }, statistics: ["totalAssignedJobs": 1])
+            try await g.waitForPolls(2)
+            #expect(g.github.headers.last == "101")
+            await g.shutDown()
+        }
+
+        @Test func aScaleSetDeletedWhileCatflapRunsIsCreatedAgain() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            g.github.deleteScaleSetElsewhere()
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: HTTP 404")] }
+            try await waitFor { g.clock.sleeping(due: .seconds(5)) >= 1 }
+            g.clock.advance(by: .seconds(5))
+            try await waitForAsync { await g.state().connections == [.connected] }
+            #expect(g.github.createdLabels.count == 2)
+            #expect(g.github.count("POST", "/runnerscalesets/8/sessions") == 1)
             await g.shutDown()
         }
 
@@ -647,8 +781,8 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        @Test func aJobTakenBackBeforeItStartsStopsOnlyItsOwnVM() async throws {
-            let g = try GitHubServed(maxVMs: 2)
+        @Test func aJobTakenBackBeforeItStartsFreesOnlyItsOwnRunner() async throws {
+            let g = try GitHubServed(maxVMs: 3)
             try await g.waitForPolls()
             g.github.push([
                 g.github.job("JobAssigned", 0, name: "one", jobId: "j1"),
@@ -659,10 +793,12 @@ extension VMSuites {
             cancelled["result"] = "canceled"
             g.github.push([cancelled])
             try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
-            g.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
-            try await waitForAsync { await g.state().recent.count == 1 }
-            #expect(await g.state().recent.first?.label == "app: one")
-            #expect(await g.state().vms.map(\.label) == ["app: two"])
+            g.github.push([g.github.job("JobAssigned", 0, name: "three", jobId: "j3")])
+            try await waitFor { g.github.count("DELETE", "/queue/3") == 1 }
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2, "the freed runner is the new job's")
+            #expect(g.clock.sleeping(due: Dispatcher<ManualClock>.doneGrace) == 0, "no VM is stopped")
+            #expect(await g.state().vms.map(\.label) == ["app: one", "app: two"])
             await g.shutDown()
         }
 
@@ -867,7 +1003,7 @@ extension VMSuites {
             let schedulers = try [(a, "catflap-a"), (b, "catflap-b")].map { github, name in
                 GitHubScheduler(
                     target: try github.target(name: name), token: github.pat, freeSlots: { slots.free(.linux) },
-                    clock: clock, pollGap: .zero, log: { logged.add($0) })
+                    clock: clock, pollGap: .zero, memory: ScaleSetMemory(file: nil), log: { logged.add($0) })
             }
             let served = try Served(maxVMs: 2, schedulers: schedulers, clock: clock, slots: slots)
             try await waitFor { served.jobBoots.count == 2 }
@@ -1155,7 +1291,7 @@ extension VMSuites {
         }
 
         @Test func aScaleSetWithOtherLabelsIsDeletedAndCreatedAgainBeforeTheSessionOpens() async throws {
-            let g = try GitHubServed(name: "catflap-mac") { $0.existingScaleSet(labels: ["catflap-mac"]) }
+            let g = try GitHubServed(name: "catflap-mac", createdHere: true) { $0.existingScaleSet(labels: ["catflap-mac"]) }
             try await g.waitForPolls()
             let calls = g.github.requests.map { "\($0.method) \($0.path)" }
             let deleted = try #require(calls.firstIndex(of: "DELETE /as/_apis/runtime/runnerscalesets/7"))
@@ -1182,7 +1318,7 @@ extension VMSuites {
 
         /// Gone already: someone deleted it after the find.
         @Test func aScaleSetDeleteAnswered404CountsAsDeleted() async throws {
-            let g = try GitHubServed(name: "catflap-mac") {
+            let g = try GitHubServed(name: "catflap-mac", createdHere: true) {
                 $0.existingScaleSet(labels: ["catflap-mac"])
                 $0.deleteStatus = 404
             }
@@ -1192,7 +1328,7 @@ extension VMSuites {
         }
 
         @Test func aScaleSetDeleteThatFailsFailsTheStartAndCreatesNothing() async throws {
-            let g = try GitHubServed(name: "catflap-mac") {
+            let g = try GitHubServed(name: "catflap-mac", createdHere: true) {
                 $0.existingScaleSet(labels: ["catflap-mac"])
                 $0.deleteStatus = 500
             }
@@ -1203,7 +1339,7 @@ extension VMSuites {
         }
 
         @Test func aCreateThatFailsAfterADeleteLeavesTheNextStartToCreateTheSet() async throws {
-            let g = try GitHubServed(name: "catflap-mac") {
+            let g = try GitHubServed(name: "catflap-mac", createdHere: true) {
                 $0.existingScaleSet(labels: ["catflap-mac"])
                 $0.failedCreates = 1
             }
@@ -1223,6 +1359,108 @@ extension VMSuites {
             #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
             #expect(g.github.createdLabels.isEmpty)
             await g.shutDown()
+        }
+
+        @Test(arguments: [[], nil] as [[String]?])
+        func aScaleSetListedWithNoLabelsIsKeptAndNotCountedAsCreated(labels: [String]?) async throws {
+            let g = try GitHubServed(name: "catflap-mac") { $0.existingScaleSet(labels: labels) }
+            try await waitForAsync { await g.state().connections == [.connected] }
+            #expect(g.memory.id(for: g.target) == nil)
+            await g.shutDown()
+        }
+
+        @Test func aCorruptMemoryFileReadsAsEmptyAndDeletesNoScaleSet() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let file = f.root.appending(path: "scale-sets.json")
+            try Data(#"{"acme/catflap-mac":7"#.utf8).write(to: file)
+            let g = try GitHubServed(name: "catflap-mac", memory: ScaleSetMemory(file: file)) {
+                $0.existingScaleSet(labels: ["catflap-mac"])
+            }
+            #expect(g.memory.id(for: g.target) == nil)
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: scale set name catflap-mac in use")] }
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
+            await g.shutDown()
+        }
+
+        /// Another fleet's set, or another Mac's, may have this name.
+        @Test func aScaleSetCatflapDidNotCreateIsNeverDeleted() async throws {
+            let g = try GitHubServed(name: "catflap-mac") { $0.existingScaleSet(labels: ["catflap-mac"]) }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: scale set name catflap-mac in use")] }
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
+            #expect(g.github.createdLabels.isEmpty)
+            #expect(g.github.count("POST", "/sessions") == 0)
+            #expect(
+                g.lines.contains {
+                    $0.hasPrefix(
+                        "github: the scale set catflap-mac has other labels and Catflap did not create it; "
+                            + "delete it on GitHub or pick another name")
+                }, "\(g.lines)")
+            await g.shutDown()
+        }
+
+        /// A set Catflap created, or found with its labels as after an update, is its own to delete.
+        @Test(arguments: [false, true])
+        func aScaleSetCatflapCreatedOrFoundWithItsLabelsIsDeletedWhenTheLabelsChange(found: Bool) async throws {
+            let github = try StandInGitHub()
+            defer { github.stop() }
+            if found { github.existingScaleSet(labels: ["catflap-mac", "catflap-linux"]) }
+            let memory = ScaleSetMemory(file: nil), clock = ManualClock(), logged = Logged()
+            for accepts in [["catflap-linux"], ["fast"]] {
+                let scheduler = GitHubScheduler(
+                    target: try github.target(name: "catflap-mac", accepts: accepts), token: github.pat, freeSlots: { 1 },
+                    clock: clock, pollGap: .zero, memory: memory, log: { logged.add($0) })
+                let run = Task { await scheduler.run { _ in } }
+                try await waitFor { github.isSessionOpen }
+                run.cancel()
+                await run.value
+            }
+            #expect(github.count("DELETE", "/runnerscalesets/7") == 1)
+            #expect(github.createdLabels.suffix(1) == [["catflap-mac", "fast"]])
+        }
+
+        @Test func theScaleSetsCatflapCreatedAreKeptInAFile() throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let file = f.root.appending(path: "Catflap/scale-sets.json")
+            let target = try GitHubTarget(options: ["organization": "acme", "name": "my-mac"], guest: .linux, accepts: [])
+            try ScaleSetMemory(file: file).remember(12, for: target)
+            #expect(ScaleSetMemory(file: file).id(for: target) == 12)
+            try ScaleSetMemory(file: file).remember(nil, for: target)
+            #expect(ScaleSetMemory(file: file).id(for: target) == nil)
+        }
+
+        @Test func rememberCallsAtOnceOnOneMemoryLoseNoEntry() async throws {
+            let root = FileManager.default.temporaryDirectory.appending(path: "catflap-test-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appending(path: "Catflap/scale-sets.json")
+            let memory = ScaleSetMemory(file: file)
+            let targets = try (1...20).map {
+                try GitHubTarget(options: ["organization": "acme", "name": "mac\($0)"], guest: .linux, accepts: [])
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for (i, target) in targets.enumerated() { group.addTask { try memory.remember(i + 1, for: target) } }
+                try await group.waitForAll()
+            }
+            let restarted = ScaleSetMemory(file: file)
+            #expect(targets.map { restarted.id(for: $0) } == Array(1...20))
+        }
+
+        /// A set it could not write down is not its own after a restart, so it is never deleted.
+        @Test func aSetWhoseWriteFailsIsNotKnownAfterARestart() throws {
+            let root = FileManager.default.temporaryDirectory.appending(path: "catflap-test-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let folder = root.appending(path: "Catflap")
+            let file = folder.appending(path: "scale-sets.json")
+            let old = try GitHubTarget(options: ["organization": "acme", "name": "old"], guest: .linux, accepts: [])
+            let new = try GitHubTarget(options: ["organization": "acme", "name": "new"], guest: .linux, accepts: [])
+            try ScaleSetMemory(file: file).remember(5, for: old)
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+            #expect(throws: (any Error).self) { try ScaleSetMemory(file: file).remember(12, for: new) }
+            let restarted = ScaleSetMemory(file: file)
+            #expect(restarted.id(for: new) == nil)
+            #expect(restarted.id(for: old) == 5)
         }
 
         /// The header is the jobs the set can hold now: GitHub holds the rest for other sets.
@@ -1278,7 +1516,7 @@ extension VMSuites {
         let clock = ManualClock(), logged = Logged()
         let scheduler = GitHubScheduler(
             target: try github.target(), token: github.pat, freeSlots: { 2 }, clock: clock, pollGap: .zero,
-            log: { logged.add($0) })
+            memory: ScaleSetMemory(file: nil), log: { logged.add($0) })
         let run = Task { await scheduler.run { _ in } }
         _ = try await scheduler.nextOffer()
         run.cancel()

@@ -81,9 +81,10 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 **Because:** `NSImage` renders the SVG masks blurred. Measured: the drawn glyphs differ from a resvg render of the SVGs only in edge antialiasing. Decided while building.
 
 ### Pause stops asking, not running
-**Chose:** while paused, the dispatcher asks no scheduler for an offer and drops an ask in flight. Running VMs go on to their end.
+**Chose:** while paused, the dispatcher asks no scheduler for an offer and drops an ask in flight. An offer that comes as the ask is dropped ends as stopped, so its scheduler removes its runner. Running VMs go on to their end.
 **Over:** stopping VMs on pause.
 **Because:** a pause should not throw away work. Decided while building (issue 8).
+**Given up:** the job of an offer dropped that way waits for GitHub to give it to a runner again.
 
 ### A save never changes work under way
 **Chose:** a save stops, restarts and resizes no VM that runs or starts. Each keeps the caps it started with. New caps apply to the next VM. `VMs at once` set below the number running stops nothing; no VM starts until the count is under the cap. A save that changes only caps touches no scheduler. A changed GitHub entry restarts only its own scheduler, and a new token restarts all. The dispatcher tells them apart by the scheduler object: `MenuBar` hands it the ones it keeps. A replaced scheduler's VMs go on, and the start limit no longer stops them, since the old scheduler can no longer say their job started. The job limit still holds.

@@ -490,10 +490,13 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
     }
 
-    /// The scheduler's next offer, in a task a pause can drop.
+    /// The scheduler's next offer, in a task a pause can drop. An offer that
+    /// comes after the drop ends as stopped, so the scheduler can clean up.
     private func ask(_ scheduler: any Scheduler) async throws -> Offer {
         let id = UUID()
-        let task = Task { try await untrusted { try await scheduler.nextOffer() } }
+        let task = Task {
+            try await untrusted { try await scheduler.nextOffer() } dropped: { self.tell(scheduler, $0.id, .stopped) }
+        }
         asking[id] = task
         defer { asking[id] = nil }
         return try await withTaskCancellationHandler {
@@ -646,8 +649,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 output: { [output] in output(id, $0) })
             // Stopped after the job was over is not a timeout. The scheduler's
             // result decides: a job that succeeded finished and only its VM was
-            // slow; one taken back or cancelled was stopped; a started job that
-            // failed or has no known result lost its runner.
+            // slow; one cancelled, or over before it started, was stopped; a
+            // started job that failed or has no known result lost its runner.
             if outcome == .timedOut, let result = over.result {
                 switch (began.isSet, result) {
                 case (true, .succeeded):

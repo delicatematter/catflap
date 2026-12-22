@@ -196,7 +196,7 @@ case "serve":
     let settings: Settings
     let setup: SetupScript?
     let schedulers: [any Scheduler]
-    let slots = FreeSlots()
+    let slots = FreeSlots(), memory = ScaleSetMemory.inContainer()
     do {
         settings =
             path == "-"
@@ -206,7 +206,7 @@ case "serve":
         // A tool in a terminal may wait on the keychain prompt; the app never does.
         let token = try settings.schedulers.contains { $0.kind == "github" } ? GitHubCredential().token() : nil
         schedulers = try settings.schedulers.map {
-            try makeScheduler($0, guest: .linux, accepts: settings.labels.linux, slots: slots, token: token, log: log)
+            try makeScheduler($0, guest: .linux, accepts: settings.labels.linux, slots: slots, memory: memory, token: token, log: log)
         }
     } catch {
         fail("\(error)")

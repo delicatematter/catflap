@@ -4,10 +4,19 @@ import os
 /// Runs `body` in its own task and returns its result, or throws
 /// CancellationError as soon as the caller is cancelled. The task is then
 /// cancelled and abandoned, so a body that ignores cancellation holds nothing.
-package func untrusted<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+/// A result that comes after that goes to `dropped`, so the caller can release it.
+/// A failure that comes after it is discarded.
+package func untrusted<T: Sendable>(
+    _ body: @escaping @Sendable () async throws -> T, dropped: @escaping @Sendable (T) -> Void = { _ in }
+) async throws -> T {
     let result = OneShot<T>()
     let task = Task.detached {
-        do { result.set(.success(try await body())) } catch { result.set(.failure(error)) }
+        do {
+            let value = try await body()
+            if !result.set(.success(value)) { dropped(value) }
+        } catch {
+            result.set(.failure(error))
+        }
     }
     return try await withTaskCancellationHandler {
         try await result.value()
@@ -28,14 +37,17 @@ package final class OneShot<T: Sendable>: Sendable {
 
     package init() {}
 
-    package func set(_ r: Result<T, Error>) {
-        let waiter = state.withLock { s -> CheckedContinuation<T, Error>? in
-            guard s.result == nil else { return nil }
+    /// False if a result was set before.
+    @discardableResult
+    package func set(_ r: Result<T, Error>) -> Bool {
+        let (first, waiter) = state.withLock { s -> (Bool, CheckedContinuation<T, Error>?) in
+            guard s.result == nil else { return (false, nil) }
             s.result = r
             defer { s.waiter = nil }
-            return s.waiter
+            return (true, s.waiter)
         }
         waiter?.resume(with: r)
+        return first
     }
 
     package func value() async throws -> T {

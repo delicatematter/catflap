@@ -5,7 +5,8 @@ import Foundation
 /// runner config per job: one a message names, or a counted runner for one
 /// only the statistics show. See docs/architecture/github.md.
 public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
-    static var maxAvailable: Int { 100 }
+    /// Jobs remembered with no runner, of each kind.
+    static var maxWaiting: Int { 100 }
     /// How long a stop waits for the VMs to end before it removes their runners anyway.
     static var stopWait: Duration { .seconds(5) }
     static var apiVersion: String { "6.0-preview" }
@@ -22,6 +23,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private let http: GitHubHTTP
     /// The least time between polls, whatever GitHub answers.
     private let pollGap: Duration
+    private let memory: ScaleSetMemory
 
     private var admin: (url: URL, token: String, expires: Date)?
     private var renewedAt: C.Instant?
@@ -96,17 +98,21 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     public init(
         target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int,
-        paused: @escaping @Sendable () -> Bool = { false }, clock: C, log: @escaping @Sendable (String) -> Void
+        paused: @escaping @Sendable () -> Bool = { false }, clock: C, memory: ScaleSetMemory,
+        log: @escaping @Sendable (String) -> Void
     ) {
-        self.init(target: target, token: token, freeSlots: freeSlots, paused: paused, clock: clock, pollGap: .seconds(1), log: log)
+        self.init(
+            target: target, token: token, freeSlots: freeSlots, paused: paused, clock: clock, pollGap: .seconds(1),
+            memory: memory, log: log)
     }
 
     init(
         target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int,
         paused: @escaping @Sendable () -> Bool = { false }, clock: C, pollGap: Duration,
-        log: @escaping @Sendable (String) -> Void
+        memory: ScaleSetMemory, log: @escaping @Sendable (String) -> Void
     ) {
         self.pollGap = pollGap
+        self.memory = memory
         self.target = target
         self.token = token
         self.freeSlots = freeSlots
@@ -160,7 +166,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             await removeRegistration(registration, why: "its VM was stopped during its job")
             return
         }
-        if !stopping, !runner.done {
+        // Stopped by Catflap or the owner, as a pause does to an offer: that
+        // says nothing about the next runner, so it waits for nothing.
+        if !stopping, !runner.done, ending != .stopped {
             // Online until the start limit and given no job: another runner would get none either.
             if ending == .outcome(.timedOut) { held = gitHubWaiting } else { holdOff() }
         }
@@ -186,6 +194,10 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 let wait = sessionBackoff.next()
                 log("\(error); trying again in \(wait)")
                 await closeSession()
+                // The set may be gone: deleted by its owner, or by another Mac of the same name.
+                // Safe on any 404: the find returns the same set if it is still there, and a
+                // create comes only when none is found, under this backoff.
+                if (error as? GitHubError)?.status == 404 { scaleSetID = nil }
                 try? await clock.sleep(for: wait)
             }
         }
@@ -261,6 +273,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     /// `HTTP 403`, or a few constant words: never an address or a body.
     static func problem(_ error: any Error) -> String {
+        if let taken = error as? ScaleSetTaken { return "scale set name \(taken.name) in use" }
         guard let e = error as? GitHubError else { return "failed" }
         if let status = e.status { return "HTTP \(status)" }
         let known = [
@@ -307,6 +320,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     private func dropSignal(_ signal: Signal, _ id: UUID) {
         signals[signal]?.removeValue(forKey: id)?.resume(throwing: CancellationError())
+        if signals[signal]?.isEmpty == true { signals[signal] = nil }
     }
 
     private func fire(_ signal: Signal) {
@@ -365,6 +379,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             return
         }
         assigned.append(job)
+        if assigned.count > Self.maxWaiting { assigned.removeFirst() }
     }
 
     /// GitHub's jobs for the set that no runner has started. GitHub's running
@@ -413,7 +428,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 !available.contains(where: { $0.job == id }), !assigned.contains(where: { $0.job == id })
             else { return }
             available.append(Waiting(job: id, request: request, label: label))
-            if available.count > Self.maxAvailable { available.removeFirst() }
+            if available.count > Self.maxWaiting { available.removeFirst() }
         case "JobAssigned":
             // Assigned to the scale set, whoever acquired it: also a job GitHub
             // assigned by itself, or requeued after a runner did not take it.
@@ -423,10 +438,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             forget(id)
             guard let name = m.runner, runners[name] != nil else { return }
             // Another runner kept for this job is free for any other.
-            for (other, r) in runners where other != name && r.job == id && !r.started {
-                runners[other]?.job = nil
-                runners[other]?.label = nil
-            }
+            for (other, r) in runners where other != name && r.job == id && !r.started { free(other) }
             runners[name]?.job = id
             // A counted runner never named reads `?` rather than `Waiting for a job` while its job runs.
             if m.repositoryName != nil || m.jobDisplayName != nil || runners[name]?.label == nil {
@@ -438,25 +450,37 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             fire(Signal(runner: name, done: false))
         case "JobCompleted":
             forget(id)
-            // With no runner name, GitHub took the assignment back before a runner of ours took it.
-            let names =
-                m.runner.map { runners[$0] == nil ? [] : [$0] }
-                ?? runners.filter { $0.value.job == id && !$0.value.started }.map(\.key)
-            for name in names {
-                if let i = ready.firstIndex(where: { $0.id.raw == name }) {
-                    ready.remove(at: i)
-                    if let registration = runners.removeValue(forKey: name)?.registration {
-                        Task { await removeRegistration(registration, why: "it took no job") }
-                    }
-                    continue
-                }
-                runners[name]?.done = true
-                runners[name]?.result = JobResult(word: m.result)
-                fire(Signal(runner: name, done: true))
-            }
+            guard let name = m.runner else { return takeBack(id) }
+            guard runners[name] != nil else { return }
+            runners[name]?.done = true
+            runners[name]?.result = JobResult(word: m.result)
+            fire(Signal(runner: name, done: true))
         default:
             return
         }
+    }
+
+    /// GitHub took the assignment back before a runner of ours took it. A
+    /// runner kept for it is free: GitHub may give it any job of the set
+    /// within a second, so it is not stopped. One not handed over goes.
+    private func takeBack(_ job: String) {
+        for (name, r) in runners where r.job == job && !r.started && !r.done {
+            if let i = ready.firstIndex(where: { $0.id.raw == name }) {
+                ready.remove(at: i)
+                if let registration = runners.removeValue(forKey: name)?.registration {
+                    Task { await removeRegistration(registration, why: "it took no job") }
+                }
+                continue
+            }
+            free(name)
+            if !assigned.isEmpty { assign(assigned.removeFirst()) }
+        }
+    }
+
+    /// Free for any job of the set: no job and no label, as a counted runner.
+    private func free(_ name: String) {
+        runners[name]?.job = nil
+        runners[name]?.label = nil
     }
 
     /// Read only from the message, so no job costs a GitHub call. The workflow
@@ -498,13 +522,15 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         runners[name] = Runner(job: job?.job)
         do {
             let (config, registration) = try await generateConfig(name)
-            guard runners[name] != nil, !stopping else {
+            // Over already: GitHub named it in a `JobCompleted` while the config came.
+            guard let runner = runners[name], !runner.done, !stopping else {
                 runners[name] = nil
                 if let registration { await removeRegistration(registration, why: "it took no job") }
                 return
             }
             runners[name]?.registration = registration
-            let label = runners[name]?.label ?? job?.label ?? .counted
+            // Freed meanwhile, it has no job and is offered as counted.
+            let label = runner.job == nil ? .counted : runner.label ?? job?.label ?? .counted
             deliver(Offer(id: Offer.ID(name), label: label, config: Data(config.utf8)))
         } catch {
             runners[name] = nil
@@ -630,7 +656,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     }
 
     /// GitHub sets labels only on create, so a set with other labels is
-    /// deleted and created again.
+    /// deleted and created again, if Catflap created it. A set found with the
+    /// wanted labels counts as created here: an install from before the
+    /// memory keeps its set.
     private func findOrCreateScaleSet() async throws -> Int {
         let path = "_apis/runtime/runnerscalesets"
         let found = try await service(
@@ -641,20 +669,30 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         guard list.count <= 1 else { throw GitHubError(step: "find the scale set: more than one", status: nil) }
         if list.count == 1, let set = list.value.first {
             let wanted = Set(target.labels.map { $0.lowercased() })
-            guard let labels = set.labels, !labels.isEmpty, Set(labels.map { $0.name.lowercased() }) != wanted else {
+            guard let labels = set.labels, !labels.isEmpty else { return set.id }
+            if Set(labels.map { $0.name.lowercased() }) == wanted {
+                if memory.id(for: target) != set.id { remember(set.id) }
                 return set.id
             }
+            guard memory.id(for: target) == set.id else { throw ScaleSetTaken(name: target.name) }
             log("the scale set \(target.name) has other labels; deleting it")
             let step = "delete the scale set"
             let deleted = try await service("DELETE", "\(path)/\(set.id)", step: step)
             guard deleted.status == 204 || deleted.status == 404 else { throw GitHubError(step: step, status: deleted.status) }
+            remember(nil)
         }
 
         let created = try await service(
             "POST", path, body: try JSONEncoder().encode(NewScaleSet(target)), step: "create the scale set")
         guard created.status == 200 else { throw GitHubError(step: "create the scale set", status: created.status) }
         log("created the scale set \(target.name) with \(target.labels.joined(separator: ", "))")
-        return try decodeGitHub(ScaleSet.self, created.body, step: "create the scale set").id
+        let id = try decodeGitHub(ScaleSet.self, created.body, step: "create the scale set").id
+        remember(id)
+        return id
+    }
+
+    private func remember(_ id: Int?) {
+        do { try memory.remember(id, for: target) } catch { log("could not save which scale set Catflap created") }
     }
 
     private func refreshSession() async throws {
@@ -852,6 +890,14 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         } catch {
             if !(error is CancellationError) { log("\(error)") }
         }
+    }
+}
+
+/// A set of this name that Catflap did not create has other labels.
+struct ScaleSetTaken: Error, CustomStringConvertible {
+    var name: String
+    var description: String {
+        "the scale set \(name) has other labels and Catflap did not create it; delete it on GitHub or pick another name"
     }
 }
 
