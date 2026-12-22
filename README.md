@@ -96,3 +96,7 @@ How the two compare: [docs/architecture/guests.md](docs/architecture/guests.md).
 ## Docs
 
 [INVARIANTS.md](INVARIANTS.md), [docs/architecture/](docs/architecture/README.md).
+
+## License
+
+[MIT](LICENSE).
