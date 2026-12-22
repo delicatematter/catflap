@@ -29,12 +29,19 @@ for d in /dev/disk[0-9] /dev/disk[0-9][0-9]; do
 	break
 done
 
-# The newest GitHub runner for macOS arm64.
-tag=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^location: .*/tag/v||ip')
-[ -n "$tag" ] || { echo "catflap: no runner release found"; exit 1; }
+# The newest GitHub runner for macOS arm64. Not pinned: GitHub stops sending
+# jobs to a runner 63 days after a newer release. Its release notes list each
+# package's SHA-256.
+release=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest)
+tag=$(printf %s "$release" | jq -r '.tag_name | ltrimstr("v")')
+sha=$(printf %s "$release" | jq -r '.body' | sed -n 's/.*<!-- BEGIN SHA osx-arm64 -->\([0-9a-f]\{64\}\)<!-- END SHA osx-arm64 -->.*/\1/p')
+if [ -z "$tag" ] || [ -z "$sha" ]; then echo "catflap: no runner release found"; exit 1; fi
+tarball=/tmp/actions-runner.tar.gz
+curl -fsSL -o "$tarball" "https://github.com/actions/runner/releases/download/v$tag/actions-runner-osx-arm64-$tag.tar.gz"
+echo "$sha  $tarball" | shasum -a 256 -c - >/dev/null || { echo "catflap: the runner $tag does not match the SHA-256 in its release notes"; exit 1; }
 mkdir -p "$home/actions-runner"
-curl -fsSL "https://github.com/actions/runner/releases/download/v$tag/actions-runner-osx-arm64-$tag.tar.gz" |
-	tar -xz -C "$home/actions-runner"
+tar -xz -f "$tarball" -C "$home/actions-runner"
+rm -f "$tarball"
 chown -R "$user:staff" "$home/actions-runner"
 
 # catflap-runner: the job a macOS runner's guest runs. As catflap-with-docker

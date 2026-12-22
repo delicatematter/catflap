@@ -14,6 +14,10 @@ id=${CATFLAP_ID:-com.delicatematter.catflap}
 alpine=3.25.1
 alpine_sha256=ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
 kernel_src="$HOME/Library/Application Support/com.apple.container/kernels/default.kernel-arm64"
+# The kernel 'container system kernel set --recommended' installs: in container
+# 1.8.0, vmlinux-6.18.56-208-debug from Kata 4.3.1. Kata publishes no checksum.
+# After a container update brings a new one, put its SHA-256 here.
+kernel_sha256=98a1005f8cc395e99b85775b9dce2b239190520b102bf549f4225104dcd7f511
 
 app=build/Catflap.app
 host=$app/Contents/XPCServices/$id.vmhost.xpc
@@ -30,8 +34,10 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 
 [ -f "$kernel_src" ] || { echo "no kernel: run 'container system kernel set --recommended'" >&2; exit 1; }
 cp "$kernel_src" "$host/Contents/Resources/kernel"
+kernel_got=$(shasum -a 256 "$host/Contents/Resources/kernel" | cut -d ' ' -f 1)
+[ "$kernel_got" = "$kernel_sha256" ] || { echo "the kernel's SHA-256 is $kernel_got, not kernel_sha256 in scripts/build.sh" >&2; exit 1; }
 # The menu shows it; the kernel is an uncompressed arm64 Image, so its banner is plain text.
-kernel_version=$(LC_ALL=C grep -a -o -m 1 'Linux version [0-9][0-9A-Za-z.+_-]*' "$kernel_src" | cut -d ' ' -f 3)
+kernel_version=$(LC_ALL=C grep -a -o -m 1 'Linux version [0-9][0-9A-Za-z.+_-]*' "$host/Contents/Resources/kernel" | cut -d ' ' -f 3)
 [ -n "$kernel_version" ] || { echo "no version in the kernel" >&2; exit 1; }
 rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
 cp guest/macos-bake.sh guest/macos-job.sh guest/macos-probe.sh "$app/Contents/Resources/"

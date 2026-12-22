@@ -22,3 +22,18 @@ Code: `scripts/build.sh`, `scripts/release.sh`, `scripts/release-test.sh`.
 **Chose:** a menu bar item and no Dock icon or main window ([menubar.md](menubar.md)).
 **Over:** a windowed app.
 **Because:** the app should stay minimal: one `.app` that starts from a download, can start at login, and lives in the menu bar.
+
+### Every downloaded input is checked before use
+**Chose:** each input is checked against a SHA-256 before it is used, and a mismatch stops with one line.
+
+| Input | Checked against | Updates |
+|---|---|---|
+| Alpine minirootfs, in `build.sh` | its SHA-256 in `build.sh` | by hand: version and SHA-256 |
+| Linux kernel, in `build.sh` | its SHA-256 in `build.sh` | by hand, after a `container` update brings a new kernel |
+| GitHub runner for macOS, in the bake | the SHA-256 in its release notes | by itself: always the newest |
+| shellcheck, in CI | its SHA-256 per architecture in `ci.yml` | by hand: version and SHA-256 |
+| `golang:1` and `buildpack-deps:scm` in CI; `ghcr.io/actions/actions-runner:latest` by default | the registry's digests, by the puller | by tag |
+
+**Over:** a pin with a SHA-256 for everything.
+**Because:** a pin freezes what should update. GitHub stops sending jobs to a runner 63 days after a newer release, so the runner and its image follow the newest. The kernel already changes only by hand, and Kata publishes no checksum for it, so a pin costs one line per update. shellcheck's releases publish no checksum, and Debian's older shellcheck flagged a line the newest passes. The CI images run checks with read-only permissions and no secret. A setting may name an image by digest (`image@sha256:…`) to pin it. Decided while building.
+**Given up:** the runner's checksum comes from the same release as the file. It catches a swapped download, not a replaced release.
