@@ -34,7 +34,7 @@ cp "$kernel_src" "$host/Contents/Resources/kernel"
 kernel_version=$(LC_ALL=C grep -a -o -m 1 'Linux version [0-9][0-9A-Za-z.+_-]*' "$kernel_src" | cut -d ' ' -f 3)
 [ -n "$kernel_version" ] || { echo "no version in the kernel" >&2; exit 1; }
 rm -rf "$app/Contents/Resources/setup" && cp -R setup "$app/Contents/Resources/setup"
-cp guest/macos-bake.sh guest/macos-probe.sh "$app/Contents/Resources/"
+cp guest/macos-bake.sh guest/macos-job.sh guest/macos-probe.sh "$app/Contents/Resources/"
 
 iconset=build/AppIcon.iconset
 rm -rf "$iconset" && mkdir "$iconset"

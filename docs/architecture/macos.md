@@ -1,6 +1,6 @@
 # macOS base
 
-The one base every macOS job is cloned from. Code: `MacBase.swift`, `MacSources.swift`, `Sources/CatflapHost/Mac*.swift`, `guest/macos-bake.sh`, `relay/bake/`. Its life, and a job's: [guests.md](guests.md).
+The one base every macOS job is cloned from. Code: `MacBase.swift`, `MacSources.swift`, `Sources/CatflapHost/Mac*.swift`, `guest/macos-bake.sh`, `guest/macos-job.sh`, `relay/bake/`. Its life, and a job's: [guests.md](guests.md).
 
 ```mermaid
 graph LR
@@ -18,7 +18,7 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 | Sealed base | | 29.6 GB on disk |
 
 ### One base, always the newest
-**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check.
+**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script builds the base again, and downloads the restore image again.
 **Over:** a version per workflow, or several bases.
 **Because:** a clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
 The version the catalog gives the base's build is what the menu shows as `machine` ([menubar.md](menubar.md)). It is kept in memory by build, so a kept older base shows its own; a base no catalog read named since launch shows `macOS` alone.
@@ -42,13 +42,13 @@ The version the catalog gives the base's build is what the menu shows as `machin
 **Revisit if:** Apple's guest setup can run a script.
 
 ### What the bake adds
-**Chose:** the Command Line Tools, the newest GitHub runner for macOS arm64 in `~runner/actions-runner`, `catflap-runner`, the LaunchDaemon `catflap-job`, the LaunchAgent `catflap-session`, a fixed address, and Remote Login off. `catflap-job` runs at each boot: it reads the config disk, runs its script as `runner`, prints the exit line on `/dev/cu.virtio`, the console, and shuts the guest down. It silences the console first: macOS prints shutdown lines, and an exit line with output after it does not count.
+**Chose:** the Command Line Tools, the newest GitHub runner for macOS arm64 in `~runner/actions-runner`, `catflap-runner`, the LaunchDaemon `catflap-job` from the job script the app passes, the LaunchAgent `catflap-session`, a fixed address, and Remote Login off. `catflap-job` runs at each boot: it reads the config disk, runs its script as `runner`, prints the exit line on `/dev/cu.virtio`, the console, and shuts the guest down. It silences the console first: macOS prints shutdown lines, and an exit line with output after it does not count.
 **Over:** Xcode.
 **Because:** `softwareupdate` offers the Command Line Tools with no Apple Account, but only to root and only with Homebrew's flag file. A clone's relay serves no DHCP, so the address is set in the base, as a Linux guest sets its own.
 
 ### One base, two runners
-**Chose:** the base logs nobody in. A job whose script starts with the line `#catflap-gpu` makes `catflap-job` set `autoLoginUser` and restart the login window. `runner` is logged in, and the LaunchAgent `catflap-session` runs the job in that desktop session. Its output reaches the console through a pipe. Sleep, the screen saver and its password are off in the base.
-**Because:** measured: the switch logs `runner` in within one boot, and a GPU job ends in under 40 s. Apple's guest setup stored the password for that login in `/etc/kcpassword`, readable only by root. A second base would double 37 GB.
+**Chose:** the base logs nobody in. A job whose script starts with the line `#catflap-gpu` makes `catflap-job` set `autoLoginUser` and restart the login window, or end the job with 125 if `runner` is not logged in. The LaunchAgent `catflap-session` runs the job in that desktop session. Its output reaches the console through a pipe. Sleep, the screen saver and its password are off in the base.
+**Because:** measured: a GPU job ends in under 40 s. In a slow boot the login window starts late and one restart misses it: 4 of 17 VMs. Apple's guest setup stored the password for that login in `/etc/kcpassword`, readable only by root. A second base would double 37 GB.
 
 ### Xcode is a copy of the Mac's
 **Chose:** a checkbox `Xcode`, off by default, and disabled while `macOS guests` is off or the Mac has no `/Applications/Xcode.app`. On, the app checks the bundle, writes it as a tar archive to the VM host, and the first start gets that archive as a read-only disk. `catflap-job` is not involved: the bake script extracts it to `/Applications`, accepts the license and runs Xcode's first launch. The archive is deleted when the base is sealed. Turning `Xcode` on or off builds the base again at once, a newer Xcode at the next daily refresh. Both download the restore image again.

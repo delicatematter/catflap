@@ -6,12 +6,19 @@ import os
 extension MacBase.Parts {
     /// The signed app's: Apple's images, `/usr/bin/ssh`, and the bake script in its bundle.
     public static func bundled(_ supervisor: Supervisor) -> MacBase.Parts? {
-        let script = Bundle.main.bundleURL.appending(path: "Contents/Resources/macos-bake.sh")
-        guard let text = try? String(contentsOf: script, encoding: .utf8), let me = Bundle.main.executableURL else { return nil }
+        let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
+        guard let bake = try? String(contentsOf: resources.appending(path: "macos-bake.sh"), encoding: .utf8),
+            let job = try? String(contentsOf: resources.appending(path: "macos-job.sh"), encoding: .utf8),
+            let me = Bundle.main.executableURL
+        else { return nil }
         return MacBase.Parts(
-            supervisor: supervisor, source: AppleRestoreImages(), baker: SSHBaker(askpass: me), script: text,
-            sleep: { try await ContinuousClock().sleep(for: $0) })
+            supervisor: supervisor, source: AppleRestoreImages(), baker: SSHBaker(askpass: me),
+            script: bakeScript(bake, job: job), sleep: { try await ContinuousClock().sleep(for: $0) })
     }
+
+    /// The bake is one `sh -c` over SSH and the guest cannot read the bundle,
+    /// so the job script rides along in `CATFLAP_JOB`.
+    static func bakeScript(_ bake: String, job: String) -> String { "CATFLAP_JOB=\(shellQuote(job))\n" + bake }
 }
 
 /// Apple's catalog of macOS restore images, the one Virtualization.framework

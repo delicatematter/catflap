@@ -134,9 +134,10 @@ final class HostConnection: VMHost, @unchecked Sendable {
             }
         }
         state.images = XPCObject.string(reply.raw, "images").split(separator: "\n").map(String.init)
-        if let xcode = xpc_dictionary_get_value(reply.raw, "xcode"), xpc_get_type(xcode) == XPC_TYPE_DICTIONARY {
-            xpc_dictionary_apply(xcode) { key, value in
-                if let v = xpc_string_get_string_ptr(value) { state.xcode[String(cString: key)] = String(cString: v) }
+        for (field, path) in [("xcode", \MacState.xcode), ("bake", \MacState.bake)] {
+            guard let dict = xpc_dictionary_get_value(reply.raw, field), xpc_get_type(dict) == XPC_TYPE_DICTIONARY else { continue }
+            xpc_dictionary_apply(dict) { key, value in
+                if let v = xpc_string_get_string_ptr(value) { state[keyPath: path][String(cString: key)] = String(cString: v) }
                 return true
             }
         }

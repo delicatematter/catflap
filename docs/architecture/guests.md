@@ -62,7 +62,7 @@ flowchart LR
 
 - `catflap-job` is a LaunchDaemon. It reads the config disk at boot and runs its script as the user `runner`.
 - The script starts `catflap-runner`, which hands the one-job config in `CATFLAP_OFFER` to GitHub's runner.
-- On the GPU runner, `catflap-job` logs `runner` in. The LaunchAgent `catflap-session` runs the script in that desktop session.
+- On the GPU runner, `catflap-job` logs `runner` in, or ends the job with 125. The LaunchAgent `catflap-session` runs the script in that desktop session.
 - `catflap-job` prints `catflap-exit N` on the console and shuts the guest down.
 
 ## Runners

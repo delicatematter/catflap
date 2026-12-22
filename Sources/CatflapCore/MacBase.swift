@@ -1,4 +1,5 @@
 import CatflapShared
+import CryptoKit
 import Foundation
 import os
 
@@ -55,7 +56,7 @@ public actor MacBase {
         public var supervisor: Supervisor
         public var source: any ImageSource
         public var baker: any Baker
-        /// `guest/macos-bake.sh`, from the app's bundle.
+        /// What `bakeScript` makes.
         public var script: String
         public var sleep: @Sendable (Duration) async throws -> Void
         public var xcode: any XcodeSource
@@ -92,6 +93,9 @@ public actor MacBase {
     private nonisolated let wantsXcode = OSAllocatedUnfairLock(initialState: false)
     private nonisolated let onChange = OSAllocatedUnfairLock<@Sendable () -> Void>(initialState: {})
     private var loop: Task<Void, Never>?
+    /// A base the VM host sealed without its digest. Without this, each refresh
+    /// would download and install the image again.
+    private var unrecorded: (build: String, bake: String)?
 
     public init(_ parts: Parts, log: @escaping @Sendable (String) -> Void) {
         self.parts = parts
@@ -169,9 +173,11 @@ public actor MacBase {
         setBase(old)
         let xcode = wantsXcode.withLock { $0 } ? parts.xcode.installed() : nil
         do {
-            // A base of the newest macOS that holds another Xcode, or none it should, is built again.
-            let stale = state.bases[image.build] == nil || state.xcode[image.build] != xcode
-            if stale { try await build(image, downloaded: state.images.contains(image.build), xcode: xcode) }
+            // A base of the newest macOS with another Xcode or bake script, or none it should, is built again.
+            let bake = Self.digest(parts.script)
+            let otherBake = state.bake[image.build] != bake && !(unrecorded?.build == image.build && unrecorded?.bake == bake)
+            let stale = state.bases[image.build] == nil || state.xcode[image.build] != xcode || otherBake
+            if stale { try await build(image, downloaded: state.images.contains(image.build), xcode: xcode, bake: bake) }
             if stale || state.bases.count > 1 || !state.images.isEmpty {
                 try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: nil) }
             }
@@ -186,7 +192,7 @@ public actor MacBase {
         }
     }
 
-    private func build(_ image: RestoreImage, downloaded: Bool, xcode: String?) async throws {
+    private func build(_ image: RestoreImage, downloaded: Bool, xcode: String?, bake: String) async throws {
         let build = image.build
         try validateBuild(build)
         log("macOS base: building macOS \(image.version) (\(build))")
@@ -212,7 +218,7 @@ public actor MacBase {
             try await copyXcode(xcode, into: build)
             took("copied Xcode \(xcode)")
         }
-        try await setUp(build)
+        try await setUp(build, bake: bake)
         took("set up and baked")
         show(Progress(step: .baking, percent: nil))
         let note = log
@@ -221,8 +227,13 @@ public actor MacBase {
         }
         took("checked a clone")
         let supervisor = parts.supervisor, host = supervisor.host
-        let size = try await supervisor.ask(.ignore) { try await host.macState() }.bases[build] ?? 0
+        let sealed = try await supervisor.ask(.ignore) { try await host.macState() }
+        let size = sealed.bases[build] ?? 0
         log("macOS base: macOS \(build) sealed, \(String(format: "%.1f", Double(size) / 1e9)) GB on disk")
+        if sealed.bake[build] != bake {
+            log("macOS base: the VM host did not record the bake script, so the base is not built again for it until Catflap restarts")
+            unrecorded = (build, bake)
+        }
         show(nil)
     }
 
@@ -293,15 +304,16 @@ public actor MacBase {
 
     /// The first start: Apple's guest setup makes the guest user with a
     /// password that only this run knows, then the bake script runs over SSH
-    /// and the guest shuts down. The VM host seals the base on its exit line.
-    private func setUp(_ build: String) async throws {
+    /// and the guest shuts down. The VM host seals the base on its exit line,
+    /// with `bake` recorded.
+    private func setUp(_ build: String, bake: String) async throws {
         show(Progress(step: .settingUp, percent: nil))
         let password = Self.password()
         let baker = parts.baker, script = parts.script, log = log
         let failed = Latch()
         let status = OneShot<Int32>()
         let baking = OSAllocatedUnfairLock(initialState: false)
-        try await vm(.macSetup, build, config: Data(password.utf8), limit: Self.setupLimit, failed: failed) { _ in } bake: {
+        try await vm(.macSetup, build, config: Data(password.utf8), setup: bake, limit: Self.setupLimit, failed: failed) { _ in } bake: {
             [self] stream in
             Task {
                 do {
@@ -330,12 +342,12 @@ public actor MacBase {
     /// Runs one VM of the base's life. Anything but exit 0 throws; `failed`
     /// ends the VM early.
     private func vm(
-        _ mode: GuestMode, _ build: String, config: Data, limit: Duration, failed: Latch = Latch(),
+        _ mode: GuestMode, _ build: String, config: Data, setup: String? = nil, limit: Duration, failed: Latch = Latch(),
         output: @escaping @Sendable (Data) -> Void, bake: (@Sendable (FileHandle) -> Void)? = nil
     ) async throws {
         let sleep = parts.sleep
         let request = VMRequest(
-            mode: mode, image: build, setup: nil, config: config, cpus: 4, memoryGiB: 8, diskGiB: 1,
+            mode: mode, image: build, setup: setup, config: config, cpus: 4, memoryGiB: 8, diskGiB: 1,
             lifetime: Self.bootLimit + limit + Supervisor.hostMargin)
         let ran = try await parts.supervisor.runVM(
             UUID(), request, bootLimit: { try await sleep(Self.bootLimit) },
@@ -362,6 +374,11 @@ public actor MacBase {
     private nonisolated func show(_ p: Progress?) {
         shown.withLock { $0 = p }
         onChange.withLock { $0 }()
+    }
+
+    /// SHA-256 in hex, as the base records its bake script.
+    static func digest(_ script: String) -> String {
+        SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// 24 letters and digits: about 143 bits.

@@ -30,8 +30,8 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. Kept only until its base is sealed. |
 | First start | `GuestMode.macSetup` | The macOS base's one boot with a graphics device, in which Apple's guest setup makes the guest user and the bake runs. |
 | Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
-| Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. |
-| `catflap-job` | `/usr/local/libexec/catflap-job` | The macOS base's LaunchDaemon: runs the config disk's script as the guest user, prints the exit line and shuts down. On the GPU runner it logs the guest user in, and `catflap-session` runs the script. |
+| Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. The app passes it the job script. |
+| `catflap-job` | `guest/macos-job.sh`, `/usr/local/libexec/catflap-job` | The macOS base's LaunchDaemon: runs the config disk's script as the guest user, prints the exit line and shuts down. On the GPU runner it logs the guest user in, and `catflap-session` runs the script. A failed login ends the job with 125. |
 | Guest | `Guest` | What a job runs in: Linux, macOS, or macOS with a graphics device. Each is a scale set of its own: `<name>`, `<name>-macos`, `<name>-macos-gpu` ([guests.md](guests.md)). |
 | Clone | `MacStore.clone` | A copy-on-write copy of the macOS base, with a fresh machine identifier, that one VM boots. |
 | Base store | `BaseStore`, `bases/` | The folder of base disks in the VM host's Application Support, with one lock for building them. |

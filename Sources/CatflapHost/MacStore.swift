@@ -15,6 +15,8 @@ public struct MacFiles: Sendable, Equatable {
     public var xcode: URL { folder.appending(path: "xcode.tar") }
     /// The Xcode version the base holds; no file for a base without Xcode.
     public var xcodeVersion: URL { folder.appending(path: "xcode-version") }
+    /// The digest of the bake script the base was baked with.
+    public var bakeDigest: URL { folder.appending(path: "bake-digest") }
 }
 
 /// The macOS base's folder in the VM host's Application Support:
@@ -37,6 +39,7 @@ struct MacStore: Sendable {
                 let build = String(name.dropFirst(5))
                 state.bases[build] = allocated(directory.appending(path: name))
                 if let v = try? String(contentsOf: base(build).xcodeVersion, encoding: .utf8) { state.xcode[build] = v }
+                if let d = try? String(contentsOf: base(build).bakeDigest, encoding: .utf8) { state.bake[build] = d }
             } else if name.hasSuffix(".ipsw") {
                 state.images.append(String(name.dropLast(5)))
             }
@@ -127,8 +130,8 @@ struct MacStore: Sendable {
     func seal(_ build: String) throws {
         let from = building(build), to = base(build)
         unlink(from.xcode.path)
-        if FileManager.default.fileExists(atPath: from.xcodeVersion.path) {
-            guard chmod(from.xcodeVersion.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }
+        for url in [from.xcodeVersion, from.bakeDigest] where FileManager.default.fileExists(atPath: url.path) {
+            guard chmod(url.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }
         }
         for url in [from.disk, from.auxiliary, from.hardwareModel, from.machineIdentifier] {
             guard chmod(url.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }

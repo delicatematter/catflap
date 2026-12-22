@@ -27,12 +27,22 @@ package struct MacState: Sendable, Equatable {
     package var images: [String]
     /// The Xcode a sealed base holds, by build; none for a base without one.
     package var xcode: [String: String]
+    /// The digest of the bake script a sealed base was baked with, by build.
+    package var bake: [String: String]
 
-    package init(bases: [String: UInt64] = [:], images: [String] = [], xcode: [String: String] = [:]) {
+    package init(
+        bases: [String: UInt64] = [:], images: [String] = [], xcode: [String: String] = [:], bake: [String: String] = [:]
+    ) {
         self.bases = bases
         self.images = images
         self.xcode = xcode
+        self.bake = bake
     }
+}
+
+/// A bake script's digest: SHA-256 in hex.
+package func validateDigest(_ digest: String) throws {
+    guard digest.wholeMatch(of: /[0-9a-f]{64}/) != nil else { throw CatflapError("bad bake script digest") }
 }
 
 /// An Xcode version as the base records it, like `27.3 (27C47)`.
@@ -52,7 +62,8 @@ package struct VMRequest: Sendable, Equatable {
     package var mode: GuestMode
     /// In the `mac` modes, the macOS build.
     package var image: String
-    /// The setup script's content: with the image, it names the base.
+    /// The setup script's content: with the image, it names the base. For
+    /// `macSetup`, the bake script's digest, which the sealed base records.
     package var setup: String?
     /// The config disk's payload. For `macSetup`, the guest user's password,
     /// which goes to Apple's guest setup and onto no disk.

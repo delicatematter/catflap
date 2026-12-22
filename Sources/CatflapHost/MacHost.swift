@@ -40,6 +40,10 @@ extension VMHostCore {
         case .macSetup:
             let files = mac.building(build)
             guard FileManager.default.fileExists(atPath: files.disk.path) else { throw CatflapError("macOS \(build) is not installed") }
+            if let digest = request.setup {
+                try validateDigest(digest)
+                try Data(digest.utf8).write(to: files.bakeDigest)
+            }
             sessions[id]?.ending = { keep in
                 if keep { try mac.seal(build) } else { try? FileManager.default.removeItem(at: files.folder) }
             }

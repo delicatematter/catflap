@@ -24,6 +24,8 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
     var cloneLine = "catflap-exit 0\n"
     /// A clone runs, printing nothing, until it is stopped: a job that takes long.
     var cloneHangs = false
+    /// The first start loses the bake script's digest, as an older VM host would not write it.
+    var dropsDigest = false
     /// The bake script's last step: the guest prints its exit line and stops.
     private var _bakeDone = Latch()
     /// The latest first start's; each first start gets its own.
@@ -56,6 +58,7 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
         }
         let console = spec.console
         if spec.setup != nil {
+            if dropsDigest { try FileManager.default.removeItem(at: spec.files.bakeDigest) }
             let done = Latch()
             lock.withLock { _bakeDone = done }
             Task {
@@ -221,14 +224,22 @@ struct Mac {
         store = fixture.root.appending(path: "macos")
         baker = FakeBaker(engine: engine)
         supervisor = fixture.supervisor(FakeEngine(), mac: engine)
-        let lines = lines, supervisor = supervisor
         base = MacBase(
             MacBase.Parts(
                 supervisor: supervisor, source: source, baker: baker, script: "the bake script",
                 sleep: { try await Task.sleep(for: $0) }, xcode: xcode)
-        ) { lines.append(Data("\($0)\n".utf8)) }
+        ) { [lines] in lines.append(Data("\($0)\n".utf8)) }
         let steps = steps, base = base
         base.onProgress { steps.add(base.progress) }
+    }
+
+    /// Another base over the same store, as the next app with another bake script has it.
+    func base(script: String) -> MacBase {
+        MacBase(
+            MacBase.Parts(
+                supervisor: supervisor, source: source, baker: baker, script: script,
+                sleep: { try await Task.sleep(for: $0) }, xcode: xcode)
+        ) { [lines] in lines.append(Data("\($0)\n".utf8)) }
     }
 
     func state() async throws -> MacState { try await supervisor.host.macState() }
@@ -255,7 +266,11 @@ extension VMSuites {
 
             #expect(await m.base.refresh())
 
-            #expect(try await m.state() == MacState(bases: ["26C62": try #require(try await m.state().bases["26C62"])]))
+            #expect(
+                try await m.state()
+                    == MacState(
+                        bases: ["26C62": try #require(try await m.state().bases["26C62"])],
+                        bake: ["26C62": MacBase.digest("the bake script")]))
             #expect(m.files == ["base-26C62"])
             #expect(m.engine.installs == [FakeSource.bytes("26C62")])
             let boots = m.engine.boots
@@ -455,6 +470,50 @@ extension VMSuites {
             #expect(await m.base.refresh())
             #expect(try await m.state().xcode.isEmpty)
             #expect(m.xcode.archives == 2)
+        }
+
+        @Test func aChangedBakeScriptBuildsTheBaseAgain() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+            let next = m.base(script: "a newer bake script")
+
+            #expect(await next.refresh())
+            #expect(await next.refresh())
+
+            #expect(m.baker.asked.map(\.script) == ["the bake script", "a newer bake script"])
+            #expect(try await m.state().bake == ["26C62": MacBase.digest("a newer bake script")])
+            #expect(m.files == ["base-26C62"])
+            // A sealed base keeps no image, so the rebuild downloads it again.
+            #expect(m.source.downloads == 2)
+        }
+
+        @Test func aBaseWithNoBakeScriptDigestIsBuiltAgain() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            try sealFakeBase(m.fixture)
+            #expect(try await m.state().bake.isEmpty)
+
+            #expect(await m.base.refresh())
+
+            #expect(m.engine.installs == [FakeSource.bytes("26C62")])
+            #expect(try await m.state().bake == ["26C62": MacBase.digest("the bake script")])
+            #expect(await m.base.refresh())
+            #expect(m.engine.installs.count == 1, "the rebuilt base is left alone")
+        }
+
+        @Test func aBaseTheHostSealedWithoutItsDigestIsBuiltOnlyOnce() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.engine.dropsDigest = true
+
+            #expect(await m.base.refresh())
+            #expect(await m.base.refresh())
+
+            #expect(try await m.state().bake.isEmpty)
+            #expect(m.engine.installs.count == 1)
+            #expect(m.source.downloads == 1)
+            #expect(m.lines.text.contains("the VM host did not record the bake script"))
         }
 
         @Test(arguments: [false, true])

@@ -246,7 +246,15 @@ struct Fixture {
         ((try? FileManager.default.contentsOfDirectory(atPath: state.path)) ?? []).filter { $0.hasPrefix("catflap-") }
     }
 
-    func remove() { try? FileManager.default.removeItem(at: root) }
+    /// A sealed macOS base's folder is read-only and would stay.
+    func remove() {
+        let all = FileManager.default.enumerator(atPath: root.path)
+        while let path = all?.nextObject() as? String {
+            guard all?.fileAttributes?[.type] as? FileAttributeType == .typeDirectory else { continue }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appending(path: path).path)
+        }
+        try? FileManager.default.removeItem(at: root)
+    }
 }
 
 func job(timeout: Duration = .seconds(30), environment: [String: String] = [:]) -> Job {

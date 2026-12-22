@@ -119,6 +119,9 @@ public enum HostService {
             let xcode = xpc_dictionary_create(nil, nil, 0)
             for (build, version) in state.xcode { xpc_dictionary_set_string(xcode, build, version) }
             xpc_dictionary_set_value(reply, "xcode", xcode)
+            let bake = xpc_dictionary_create(nil, nil, 0)
+            for (build, digest) in state.bake { xpc_dictionary_set_string(bake, build, digest) }
+            xpc_dictionary_set_value(reply, "bake", bake)
         case "macReceive":
             let fd = xpc_dictionary_dup_fd(m, "image")
             guard fd >= 0 else { throw CatflapError("bad image") }
