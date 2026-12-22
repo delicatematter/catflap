@@ -58,20 +58,49 @@ import Testing
 
     func lines(_ r: MenuModel.VMRow) -> [String] { r.details.map { "\($0.key): \($0.value)" } }
 
-    @Test func aRunningJobsDetailsShowItsRepoRefTaskTimeAndMachine() {
+    @Test func aRunningJobsDetailsShowItsRepoRefTaskUsageAndMachine() {
         let r = row(
             job: JobLabel(repository: "acme/app", name: "Swift Tests", ref: "#1245"),
             startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(30 * 60),
             used: .init(cores: 1.5, memoryBytes: 1 << 29), system: "Ubuntu 24.04")
         #expect(
             lines(r) == [
-                "repo: acme/app", "ref: #1245", "task: Swift Tests", "time: 1m 30s / 30m",
-                "machine: Ubuntu 24.04, Linux 6.18.56",
+                "repo: acme/app", "ref: #1245", "task: Swift Tests",
+                "usage: 1.5/4 cpu & 0.5/8GB memory", "machine: Ubuntu 24.04, Linux 6.18.56",
             ])
-        #expect(r.cpu.text == "1.5/4" && r.memory.text == "0.5/8 GB", "use stays on the row")
+        #expect(r.time == "1m 30s / 30m", "the time is on the row only")
         let menu = JobMenu(r.id, hasLog: true) { _ in }
         #expect(menu.items.map(\.title) == ["Show Log", "Stop Job"])
         #expect(menu.items.map(\.isEnabled) == [true, true])
+    }
+
+    @Test func cpuAndMemoryShareOneUsageLineEachWithItsMeter() throws {
+        let r = row(
+            job: JobLabel(repository: "delicatematter/catflap", name: "build", ref: "main"), startedAt: now,
+            used: .init(cores: 0.1, memoryBytes: UInt64(4.7 * Double(1 << 30))))
+        #expect(r.details.map(\.key) == [.repo, .ref, .task, .usage, .machine])
+        #expect(MenuModel.Detail.Key.allCases == [.repo, .ref, .task, .usage, .machine], "no time line")
+        let usage = try #require(r.details.first { $0.key == .usage })
+        #expect(usage.value == "0.1/4 cpu & 4.7/8GB memory")
+        #expect(usage.amounts.map(\.text) == ["0.1/4 cpu", "4.7/8GB memory"])
+        #expect(abs((usage.amounts[0].fraction ?? 0) - 0.1 / 4) < 1e-9)
+        #expect(abs((usage.amounts[1].fraction ?? 0) - 4.7 / 8) < 1e-9)
+        #expect(r.details.first == .init(.repo, "delicatematter/catflap"))
+    }
+
+    @Test func aRunningRowEndsInItsRunTimeOverItsLimit() {
+        #expect(row(startedAt: now.addingTimeInterval(-185)).time == "3m 05s / 30m")
+        #expect(row(startedAt: now.addingTimeInterval(-3723), jobLimit: .seconds(6 * 3600)).time == "1h 02m / 6h")
+        #expect(row().time == "", "a starting row reads only Starting")
+    }
+
+    @Test func aRunningRowGivesTheRoomOfCPUAndMemoryToItsNameAndRef() {
+        let font = NSFont.menuFont(ofSize: 13)
+        let name = RowView.width("app: static binary (arm64)", font), ref = RowView.width("main", font)
+        for time in ["3m 05s / 30m", "29m 59s / 30m"] {
+            let room = RowView.runningLabelWidth(time: time)
+            #expect(RowView.fit(label: name, ref: ref, maxWidth: room) == (name, ref), "\(name) + \(ref) in \(room)")
+        }
     }
 
     /// Issue 53: the name is cut, never the ref; a long branch is cut in the middle.
@@ -93,26 +122,27 @@ import Testing
 
         let font = NSFont.menuFont(ofSize: 13)
         let label = RowView.width(r.label, font)
+        let room = RowView.runningLabelWidth(time: "3m 05s / 30m")
         for shown in ["#2903", "main"] {
             let ref = RowView.width(shown, font)
-            let fit = RowView.fit(label: label, ref: ref, maxWidth: RowView.runningLabelWidth)
+            let fit = RowView.fit(label: label, ref: ref, maxWidth: room)
             #expect(fit.ref == ref)
             #expect(fit.label > 0 && fit.label < label)
-            #expect(fit.label + RowView.refGap + fit.ref <= RowView.runningLabelWidth)
+            #expect(fit.label + RowView.refGap + fit.ref <= room)
         }
         // Issue 55: a usual name and pull request show whole on a running row.
         let name = RowView.width("app: test", font), pr = RowView.width("#2903", font)
         #expect(
-            RowView.fit(label: name, ref: pr, maxWidth: RowView.runningLabelWidth) == (name, pr),
-            "\(name) + \(pr) in \(RowView.runningLabelWidth)")
+            RowView.fit(label: name, ref: pr, maxWidth: room) == (name, pr),
+            "\(name) + \(pr) in \(room)")
         // Wider than a running row's room: the ref alone stays on the line.
-        let wide = RowView.fit(label: label, ref: RowView.width(r.ref ?? "", font), maxWidth: RowView.runningLabelWidth)
-        #expect(wide.ref <= RowView.runningLabelWidth)
+        let wide = RowView.fit(label: label, ref: RowView.width(r.ref ?? "", font), maxWidth: room)
+        #expect(wide.ref <= room)
     }
 
     /// A line whose value is unknown is left out: this job has no repository or ref.
     @Test func aStartingJobSaysStartingAndLeavesOutWhatItDoesNotKnow() {
-        #expect(lines(row()) == ["task: repo · build", "time: Starting", "machine: Linux 6.18.56"])
+        #expect(lines(row()) == ["task: repo · build", "usage: 4 cpu & 8GB memory", "machine: Linux 6.18.56"])
     }
 
     @Test(arguments: [
@@ -143,7 +173,7 @@ import Testing
     }
 
     @Test func aJobPastItsLimitShowsItsWholeRunTime() {
-        #expect(row(startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(60)).details[1].value == "1m 30s / 1m")
+        #expect(row(startedAt: now.addingTimeInterval(-90), jobLimit: .seconds(60)).time == "1m 30s / 1m")
     }
 
     @Test func clickingAJobRowStopsNothingAndOnlyHasASubmenu() throws {
@@ -186,9 +216,11 @@ import Testing
             return menu.items[start...].prefix { detail($0) != nil }.compactMap(detail)
         }
         let running = [
-            "repo: acme/app", "ref: main", "task: a", "time: 1m 00s / 30m", "machine: Linux 6.18.56",
+            "repo: acme/app", "ref: main", "task: a", "usage: 4 cpu & 8GB memory", "machine: Linux 6.18.56",
         ]
-        let starting = ["repo: acme/app", "ref: main", "task: b", "time: Starting", "machine: macOS 26.2 +graphics"]
+        let starting = [
+            "repo: acme/app", "ref: main", "task: b", "usage: 4 cpu & 8GB memory", "machine: macOS 26.2 +graphics",
+        ]
         #expect(try below(0) == running && below(1) == starting && below(2).isEmpty, "shown before the menu opens")
         status.menuWillOpen(menu)
         #expect(try below(0) == running && below(1) == starting)
@@ -307,7 +339,8 @@ import Testing
         let starting = row(label: "a")
         var running = starting
         running.word = nil
-        running.details = [.init(.task, "a"), .init(.time, "10s / 30m")]
+        running.time = "10s / 30m"
+        running.details = [.init(.task, "a"), .init(.machine, "Linux")]
         let menu = NSMenu()
         reconcile(menu, from: [], to: entries([starting]), commands)
         let item = menu.items[1]

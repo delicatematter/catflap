@@ -577,7 +577,33 @@ extension VMSuites {
         func aWorkflowRefGivesThePullRequestOrTheBranchOrTag(ref: String, shown: String?) throws {
             let json = #"{"messageType":"JobAssigned","jobWorkflowRef":""# + ref + #""}"#
             let m = try JSONDecoder().decode(JobMessage.self, from: Data(json.utf8))
-            #expect(GitHubScheduler<ManualClock>.label(m).ref == shown)
+            #expect(GitHubScheduler<ManualClock>.label(m, organization: "acme").ref == shown)
+        }
+
+        /// GitHub sends `repositoryName` without its owner.
+        @Test(arguments: [
+            (#""repositoryName":"app","#, "acme/app"),
+            (#""repositoryName":"delicatematter/catflap","#, "delicatematter/catflap"),
+            ("", "?"),
+        ])
+        func aRepositoryIsNamedWithTheScaleSetsOrganization(field: String, shown: String) throws {
+            let json = #"{"# + field + #""messageType":"JobAssigned"}"#
+            let m = try JSONDecoder().decode(JobMessage.self, from: Data(json.utf8))
+            #expect(GitHubScheduler<ManualClock>.label(m, organization: "delicatematter").repository == shown)
+        }
+
+        @Test func aJobsRepoDetailNamesTheOrganization() async throws {
+            let g = try GitHubServed(maxVMs: 1)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 77, repo: "web", name: "test")])
+            try await waitFor { g.jobBoots.count == 1 }
+            let model = MenuModel(
+                state: await g.state(), running: true, check: .passed, checkLines: [],
+                settings: Settings(image: "a", command: ["b"]), startsAtLogin: false, now: Date())
+            let row = try #require(model.vms.first)
+            #expect(row.label == "web: test")
+            #expect(row.details.first == .init(.repo, "acme/web"))
+            await g.shutDown()
         }
 
         @Test func aRunnerThatStartsAnotherJobTakesItsRef() async throws {

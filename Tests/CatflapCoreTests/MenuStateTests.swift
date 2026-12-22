@@ -249,7 +249,7 @@ extension VMSuites {
             form.cpus = 2
             form.memoryGiB = 4
             try await b.bar.save(form)
-            #expect(b.model().vms.first?.cpu.text == "3 cores" && b.model().vms.first?.memory.text == "5 GB")
+            #expect(b.model().vms.first?.cpu?.text == "3 cpu" && b.model().vms.first?.memory?.text == "5GB memory")
             #expect(b.engine.machines[b.engine.boots.count - 1].stopCalls == 0)
 
             b.engine.exit(b.engine.boots.count - 1)

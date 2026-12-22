@@ -405,7 +405,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     }
 
     private func handle(_ m: JobMessage) async {
-        let label = Self.label(m)
+        let label = Self.label(m, organization: target.organization)
         let id = Self.key(m)
         switch m.messageType {
         case "JobAvailable":
@@ -462,7 +462,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// Read only from the message, so no job costs a GitHub call. The workflow
     /// ref ends in `@refs/pull/2903/merge`, `@refs/heads/main` or `@refs/tags/v1.2`.
     /// A reusable workflow's job carries that workflow's own ref.
-    static func label(_ m: JobMessage) -> JobLabel {
+    /// GitHub names the repository without its owner; the scale set's
+    /// organization owns every repository whose jobs it gets.
+    static func label(_ m: JobMessage, organization: String) -> JobLabel {
         var ref: String?
         if let full = m.jobWorkflowRef?.value, let at = full.range(of: "@refs/") {
             let rest = full[at.upperBound...]
@@ -472,7 +474,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 ref = String(name.1)
             }
         }
-        return JobLabel(repository: m.repositoryName ?? "?", name: m.jobDisplayName ?? "?", ref: ref)
+        let repository = m.repositoryName.map { $0.contains("/") ? $0 : "\(organization)/\($0)" }
+        return JobLabel(repository: repository ?? "?", name: m.jobDisplayName ?? "?", ref: ref)
     }
 
     /// GitHub sends `runnerRequestId` 0 in every message, so it cannot tell jobs

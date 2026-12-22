@@ -19,7 +19,7 @@ Code: `Sources/CatflapMenu/`, `Sources/CatflapMenuUI/` (the SwiftUI files), `Men
 **Because:** tests run against the fake engine and scheduler, with no window server. Decided while building.
 
 ### A row shows use over given, read from outside the VM
-**Chose:** while the menu is open, the app asks the VM host for usage at most every 2 seconds. The host answers outside its actor, like a ping. An ask not answered within 2 seconds gives no reading, and never loses the host: it is only a number to show. The host reads each VM's process from the Mac's own accounting, `proc_pidinfo` with `PROC_PIDTASKINFO`: CPU time, user plus system, and resident memory. Cores in use are the CPU time between two readings over the time between them, so a row shows memory first and cores 2 seconds later. A row shows `1.5/4` beside the CPU meter, and `0.2/8 GB`, each bounded by what was given. The word cores is left out so the row fits the mockup's width with the label as wide as before. A closed menu drops the readings. The totals line sums the same bounded readings: cores in use against the smaller of the Mac's core count and the caps' total (VM limit times cores per VM), as `13.7 of 16 cores`; memory in use against the caps' total, as `36.9 of 48 GB`. Its two meters fill by that use. A line with no reading yet shows the cap alone, `16 cores`, with no meter, as a row shows its given amount.
+**Chose:** while the menu is open, the app asks the VM host for usage at most every 2 seconds. The host answers outside its actor, like a ping. An ask not answered within 2 seconds gives no reading, and never loses the host: it is only a number to show. The host reads each VM's process from the Mac's own accounting, `proc_pidinfo` with `PROC_PIDTASKINFO`: CPU time, user plus system, and resident memory. Cores in use are the CPU time between two readings over the time between them, so a job shows memory first and cores 2 seconds later. Its `usage` line reads `1.5/4 cpu & 0.2/8GB memory`, each bounded by what was given and with a meter before it. A closed menu drops the readings. The totals line sums the same bounded readings: cores in use against the smaller of the Mac's core count and the caps' total (VM limit times cores per VM), as `13.7 of 16 cores`; memory in use against the caps' total, as `36.9 of 48 GB`. Its two meters fill by that use. A line with no reading yet shows the cap alone, `16 cores`, with no meter, as `usage` shows its given amounts, `4 cpu & 8GB memory`.
 **Over:** given amounts only, or anything read from the guest. The totals first added the given caps, so six VMs using 0.1 to 3.8 of 4 cores read `24 of 24 cores`, which is not their use. Issue 59.
 **Because:** the menu shows what runs, what waits, and the CPU and memory in use. Nothing comes from the guest ([invariant 5](../../INVARIANTS.md)). Virtualization.framework has no call for a VM's use or its process.
 **Measured:** inside the VM host's sandbox, with its present entitlements:
@@ -45,15 +45,15 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 
 | Key | Value |
 |---|---|
-| `repo` | `acme/app` |
+| `repo` | `acme/app`: GitHub names the repository without its owner, so the scale set's organization is put before it |
 | `ref` | `#2903`, or the whole branch or tag |
 | `task` | the job's name |
-| `time` | the run time over the time limit, `1m 30s / 30m`; `Starting` while the VM starts |
+| `usage` | CPU and memory, each with a meter, below |
 | `machine` | what the job runs on, below |
 
-A line whose value is unknown is left out. A value is cleaned and cut like a job label, then cut in the middle to fit. Queued jobs and bases stay one line. CPU and memory are left out, since the row shows them, and so is the run id.
+A line whose value is unknown is left out. A value is cleaned and cut like a job label, then cut in the middle to fit. Queued jobs and bases stay one line. The run time over the time limit, `1m 30s / 30m`, ends the row itself, with no meter; the run id is left out.
 **Over:** a click that opens and folds them (issue 55).
-**Given up:** the limit in `time` is the job limit only; the start limit or a scheduler's end can stop a job sooner. A menu with many jobs is long: six lines each.
+**Given up:** the time limit is the job limit only; the start limit or a scheduler's end can stop a job sooner. A menu with many jobs is long: six lines each.
 
 ### `machine` says what the job runs on
 **Chose:** a Linux guest reads `<name> <version>, Linux <kernel>`, like `Ubuntu 24.04, Linux 6.18.56`. The name and version come from the image's system line ([engine.md](engine.md)); until it arrives, or if the image has none, `Linux 6.18.56`. The kernel version is read from the kernel at build time into the app's Info.plist. A macOS guest reads `macOS 27.3`, with ` +graphics` on the GPU runner; the version is the catalog's for the base's build ([macos.md](macos.md)), else `macOS`. Nothing about Xcode.
@@ -71,7 +71,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 
 ### A job's line shows its pull request or branch
 **Chose:** a job's line reads its name, then its ref in the secondary color: `app: build  #2903` for a pull request, else the branch or tag, `app: build  main`. The name leaves out the repository's owner; the details show `acme/app`. A job whose ref is neither shows no ref. Queued, starting, running and recent rows all show it. The name is cut first. A ref past 18 characters is cut in the middle, `feature/r…-cleanup`. A ref wider than the row's whole room is cut in the middle to fit, so the line stays one line. The details list the full ref. A notification names the job as its row does, with its short ref: `app: build (#2903) started`. A VM that has no job yet raises no "started" notification; it is sent when a message names the job. Everything comes from the job's own messages ([github.md](github.md)), so no job costs a GitHub call.
-**Over:** the run id on the line. It has 11 digits: `run 20000000078` takes 112 points, and a running row has 159 for name and ref together. A menu wider than 420 points.
+**Over:** the run id on the line. It has 11 digits: `run 20000000078` takes 112 points, and a running row had 159 for name and ref together beside CPU and memory. A menu wider than 420 points.
 **Given up:** the owner's name on the row. On a running row, `app: test  #2903` shows whole; a longer name is cut, never the ref, and the details show it whole.
 **Not measured:** the menu on screen, since no build was launched.
 
@@ -144,7 +144,7 @@ While Connecting, one line under the state shows the first scheduler's last prob
 **Because:** Idle hid whether a job could reach this Mac, even while connected and fetching. Decided in issue 29.
 
 ### A job has a row from the moment it is handed over
-**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then the run time and use. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. While the macOS base is built, one row `macOS base` reads its step: `Downloading`, `Installing`, `Copying Xcode`, `Setting up` or `Baking`, with a percent where one exists. A queued job and a base have no details and no submenu, so they cannot be stopped.
+**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then its run time over its limit. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. While the macOS base is built, one row `macOS base` reads its step: `Downloading`, `Installing`, `Copying Xcode`, `Setting up` or `Baking`, with a percent where one exists. A queued job and a base have no details and no submenu, so they cannot be stopped.
 
 ### Logs are the last lines in memory
 **Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file.

@@ -49,10 +49,9 @@ final class RowView: NSView {
     static let right: CGFloat = width - 17
     /// A job row's values end here; the submenu arrow takes the key equivalents' place.
     static let valuesRight: CGFloat = right - 16
-    // A running row: room for `12.5/16 GB`, and the meter with `15.9/16`.
-    static let cpuRight = valuesRight - 68 - 10
-    static let timeRight = cpuRight - 76
-    static let runningLabelWidth = timeRight - 44 - textX
+    static let digits = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+    /// A running row's room for its name and ref: all but its time.
+    static func runningLabelWidth(time: String) -> CGFloat { valuesRight - width(time, digits) - 12 - textX }
     static let detailHeight: CGFloat = 18
     static let detailKeyX: CGFloat = textX + 12
     /// Past the widest key, so the values line up.
@@ -98,7 +97,7 @@ final class RowView: NSView {
             NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 6, yRadius: 6).fill()
         }
         let body = NSFont.menuFont(ofSize: 13)
-        let digits = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let digits = Self.digits
         switch row {
         case .header(let word):
             if let icon = NSApp?.applicationIconImage {
@@ -126,17 +125,28 @@ final class RowView: NSView {
             }
         case .vm(let r):
             submenuArrow(primary)
-            name(r.label, r.ref, body, primary, secondary, maxWidth: Self.runningLabelWidth)
-            text(r.time, digits, primary, right: Self.timeRight)
-            amount(r.cpu, digits, primary, right: Self.cpuRight, meterWidth: 22)
-            amount(r.memory, digits, primary, right: Self.valuesRight, meterWidth: nil)
+            name(r.label, r.ref, body, primary, secondary, maxWidth: Self.runningLabelWidth(time: r.time))
+            text(r.time, digits, primary, right: Self.valuesRight)
         case .detail(_, let d, _):
             let font = NSFont.menuFont(ofSize: 12)
             let y = (Self.detailHeight - NSAttributedString(string: d.value, attributes: [.font: font]).size().height) / 2
             text(d.key.rawValue, font, secondary, x: Self.detailKeyX, y: y)
-            text(
-                d.value, font, primary, x: Self.detailValueX, y: y, maxWidth: Self.right - Self.detailValueX,
-                lineBreak: .byTruncatingMiddle)
+            if d.amounts.isEmpty {
+                text(
+                    d.value, font, primary, x: Self.detailValueX, y: y, maxWidth: Self.right - Self.detailValueX,
+                    lineBreak: .byTruncatingMiddle)
+            }
+            // Digits of one width, so a new reading does not move the memory part.
+            let numbers = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            var x = Self.detailValueX
+            for (i, a) in d.amounts.enumerated() {
+                if i > 0 { x += 4 + text("&", font, primary, x: x + 4, y: y) + 4 }
+                if let f = a.fraction {
+                    meter(f, NSRect(x: x, y: Self.detailHeight / 2 - 2, width: 22, height: 4), primary)
+                    x += 27
+                }
+                x += text(a.text, numbers, primary, x: x, y: y)
+            }
         case .totals(let t):
             let half = (Self.right - Self.textX) / 2
             amount(t.cpu, digits, secondary, left: Self.textX)
@@ -238,16 +248,6 @@ final class RowView: NSView {
         a.draw(with: NSRect(x: left, y: y ?? (bounds.height - size.height) / 2, width: w, height: size.height),
                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         return w
-    }
-
-    /// A value with its meter before it, if it has a fraction.
-    private func amount(
-        _ a: MenuModel.Amount, _ font: NSFont, _ color: NSColor, right: CGFloat, meterWidth: CGFloat?
-    ) {
-        let w = text(a.text, font, color, right: right)
-        if let f = a.fraction, let meterWidth {
-            meter(f, NSRect(x: right - w - 5 - meterWidth, y: 9, width: meterWidth, height: 4), color)
-        }
     }
 
     private func amount(_ a: MenuModel.Amount, _ font: NSFont, _ color: NSColor, left: CGFloat) {

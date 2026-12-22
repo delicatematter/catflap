@@ -115,9 +115,8 @@ public struct MenuModel: Sendable, Equatable {
         public var ref: String? = nil
         /// Nil once the VM runs its job.
         public var word: RowWord?
+        /// A running job's run time over its limit, `3m 05s / 30m`; a base's percent.
         public var time: String
-        public var cpu: Amount
-        public var memory: Amount
         /// A VM, starting or running, can be stopped; a queued job or a base disk cannot.
         public var stoppable: Bool
         /// The lines under a starting or running job's row; empty for a queued job or a base.
@@ -127,15 +126,22 @@ public struct MenuModel: Sendable, Equatable {
     /// One line under a job's row. A line whose value is unknown is left out.
     public struct Detail: Sendable, Equatable {
         public enum Key: String, Sendable, CaseIterable {
-            case repo, ref, task, time, machine
+            case repo, ref, task, usage, machine
         }
 
         public var key: Key
         public var value: String
+        /// `usage` only: CPU, then memory, each drawn with its meter; `value` joins them with ` & `.
+        public var amounts: [Amount] = []
 
         public init(_ key: Key, _ value: String) {
             self.key = key
             self.value = value
+        }
+
+        public init(_ key: Key, amounts: [Amount]) {
+            self.init(key, amounts.map(\.text).joined(separator: " & "))
+            self.amounts = amounts
         }
     }
 
@@ -223,19 +229,16 @@ public struct MenuModel: Sendable, Equatable {
             state.building
             ? [
                 VMRow(
-                    id: Self.baseDiskID, label: "Base disk", word: .building, time: "", cpu: Amount(text: "", fraction: nil),
-                    memory: Amount(text: "", fraction: nil), stoppable: false)
+                    id: Self.baseDiskID, label: "Base disk", word: .building, time: "", stoppable: false)
             ] : []
         let mac = macBase.map { p in
             VMRow(
                 id: Self.macBaseID, label: "macOS base", word: RowWord(p.step),
-                time: p.percent.map { "\($0)%" } ?? "", cpu: Amount(text: "", fraction: nil),
-                memory: Amount(text: "", fraction: nil), stoppable: false)
+                time: p.percent.map { "\($0)%" } ?? "", stoppable: false)
         }
         let queued = state.queued.map {
             VMRow(
-                id: $0.id, label: $0.label, ref: $0.job.shortRef, word: .queued, time: "", cpu: Amount(text: "", fraction: nil),
-                memory: Amount(text: "", fraction: nil), stoppable: false)
+                id: $0.id, label: $0.label, ref: $0.job.shortRef, word: .queued, time: "", stoppable: false)
         }
         // Each VM's use, bounded by what it was given.
         var coresUsed: [UUID: Double] = [:], gibUsed: [UUID: Double] = [:]
@@ -246,25 +249,22 @@ public struct MenuModel: Sendable, Equatable {
         }
         vms = base + (mac.map { [$0] } ?? []) + state.vms.map { vm in
             let cores = coresUsed[vm.id], gib = gibUsed[vm.id]
-            var cpu = Amount(text: Self.cores(vm.cpus), fraction: nil)
-            var memory = Amount(text: "\(vm.memoryGiB) GB", fraction: nil)
-            if let cores {
-                // The meter says it is CPU; the word would not fit.
-                cpu = Amount(text: "\(Self.tenths(cores))/\(vm.cpus)", fraction: cores / Double(vm.cpus))
-            }
-            if let gib { memory.text = "\(Self.tenths(gib))/\(memory.text)" }
-            let ran = vm.startedAt.map { now.timeIntervalSince($0) }
-            let limit = Self.duration(Double(vm.jobLimit.components.seconds), whole: true)
-            let lines: [(Detail.Key, String?)] = [
-                (.repo, vm.job.repository), (.ref, vm.job.ref), (.task, vm.job.name),
-                // The time limit runs from the job's start, so a starting VM has none yet.
-                (.time, ran.map { "\(Self.duration($0)) / \(limit)" } ?? RowWord.starting.rawValue),
-                (.machine, Self.machine(vm, kernel: kernel, macOS: macOS)),
+            // With no reading, what was given, with no meter.
+            let cpu = Amount(
+                text: "\(cores.map { "\(Self.tenths($0))/" } ?? "")\(vm.cpus) cpu", fraction: cores.map { $0 / Double(vm.cpus) })
+            let memory = Amount(
+                text: "\(gib.map { "\(Self.tenths($0))/" } ?? "")\(vm.memoryGiB)GB memory",
+                fraction: gib.map { $0 / Double(vm.memoryGiB) })
+            let lines: [Detail?] = [
+                vm.job.repository.map { Detail(.repo, $0) }, vm.job.ref.map { Detail(.ref, $0) }, Detail(.task, vm.job.name),
+                Detail(.usage, amounts: [cpu, memory]), Detail(.machine, Self.machine(vm, kernel: kernel, macOS: macOS)),
             ]
-            let details = lines.compactMap { key, value in value.map { Detail(key, $0) } }
+            // The time limit runs from the job's start, so a starting VM has none yet.
+            let limit = Self.duration(Double(vm.jobLimit.components.seconds), whole: true)
+            let time = vm.startedAt.map { "\(Self.duration(now.timeIntervalSince($0))) / \(limit)" }
             return VMRow(
                 id: vm.id, label: vm.label, ref: vm.job.shortRef, word: vm.startedAt == nil ? .starting : nil,
-                time: ran.map(Self.clock) ?? "", cpu: cpu, memory: memory, stoppable: true, details: details)
+                time: time ?? "", stoppable: true, details: lines.compactMap { $0 })
         } + queued
         // Cores Catflap can really give: the Mac's, or the caps' total if smaller.
         let cpuCap = min(hostCores, settings.maxVMs * settings.cpus), memoryCap = settings.maxVMs * settings.memoryGiB
@@ -301,13 +301,6 @@ public struct MenuModel: Sendable, Equatable {
     static func cores(_ n: Int) -> String { n == 1 ? "1 core" : "\(n) cores" }
 
     static func tenths(_ x: Double) -> String { String(format: "%.1f", x) }
-
-    /// `3:07`, or `1:02:03` past an hour.
-    static func clock(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds))
-        let h = s / 3600, m = s % 3600 / 60, sec = s % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
-    }
 
     /// `14s`, `2m 14s`, `1h 02m`.
     /// `whole` leaves out zero units and padding, for a time limit: `30m`, `1h 30m`, `6h`.

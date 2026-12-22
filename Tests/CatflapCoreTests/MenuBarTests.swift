@@ -275,6 +275,12 @@ final class Checks: @unchecked Sendable {
     }
 }
 
+/// The two amounts of a job's `usage` line.
+extension MenuModel.VMRow {
+    var cpu: MenuModel.Amount? { details.first { $0.key == .usage }?.amounts.first }
+    var memory: MenuModel.Amount? { details.first { $0.key == .usage }?.amounts.last }
+}
+
 @MainActor func until(sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async throws {
     for _ in 0..<150 {
         if condition() { return }
@@ -306,7 +312,7 @@ extension VMSuites {
             #expect(m.word == .running)
             #expect(m.glyph == .cat(2))
             #expect(m.vms.map(\.label) == ["repo · build", "repo · test"])
-            #expect(m.vms.allSatisfy { $0.cpu == .init(text: "3 cores", fraction: nil) && $0.memory.text == "5 GB" })
+            #expect(m.vms.allSatisfy { $0.cpu == .init(text: "3 cpu", fraction: nil) && $0.memory?.text == "5GB memory" })
             #expect(m.totals?.cpu == .init(text: "0.0 of 6 cores", fraction: 0), "no reading yet: zero used, empty meter")
             #expect(m.totals?.memory == .init(text: "0.0 of 10 GB", fraction: 0))
 
@@ -333,12 +339,12 @@ extension VMSuites {
             let vm = b.engine.machines.last!
             let sleepers = b.clock.sleeping
             #expect(vm.usageReads == 0, "nothing is asked while the menu is closed")
-            #expect(b.model().vms[0].cpu == .init(text: "3 cores", fraction: nil))
+            #expect(b.model().vms[0].cpu == .init(text: "3 cpu", fraction: nil))
 
             vm.counted = (.seconds(4), 1 << 30)
             b.bar.menuOpen(true)
-            try await until { b.model().vms[0].memory.text == "1.0/5 GB" }
-            #expect(b.model().vms[0].cpu.text == "3 cores", "one reading gives no time to divide by")
+            try await until { b.model().vms[0].memory?.text == "1.0/5GB memory" }
+            #expect(b.model().vms[0].cpu?.text == "3 cpu", "one reading gives no time to divide by")
 
             vm.counted = (.seconds(7), 3 << 29)
             try await until { b.clock.sleeping == sleepers + 1 }
@@ -346,24 +352,24 @@ extension VMSuites {
             try await until { b.clock.sleeping == sleepers + 1 }
             #expect(vm.usageReads == 1, "no second ask before two seconds have passed")
             b.clock.advance(by: .seconds(1))
-            try await until { b.model().vms[0].memory.text == "1.5/5 GB" }
-            #expect(b.model().vms[0].cpu.text == "3 cores", "the host's clock did not move: no time to divide by")
+            try await until { b.model().vms[0].memory?.text == "1.5/5GB memory" }
+            #expect(b.model().vms[0].cpu?.text == "3 cpu", "the host's clock did not move: no time to divide by")
 
             vm.counted = (.seconds(10), 3 << 29)
             hostClock.withLock { $0 = .seconds(2) }
             b.clock.advance(by: .seconds(2))
-            try await until { b.model().vms[0].cpu.text == "1.5/3" }
-            #expect(b.model().vms[0].cpu.fraction == 0.5)
-            #expect(b.model().vms[0].memory == .init(text: "1.5/5 GB", fraction: nil))
+            try await until { b.model().vms[0].cpu?.text == "1.5/3 cpu" }
+            #expect(b.model().vms[0].cpu?.fraction == 0.5)
+            #expect(b.model().vms[0].memory == .init(text: "1.5/5GB memory", fraction: 0.3))
 
             vm.counted = (.seconds(30), 6 << 30)
             hostClock.withLock { $0 = .seconds(4) }
             b.clock.advance(by: .seconds(2))
-            try await until { b.model().vms[0].cpu.text == "3.0/3" }
-            #expect(b.model().vms[0].memory.text == "5.0/5 GB", "use is bounded by what was given")
+            try await until { b.model().vms[0].cpu?.text == "3.0/3 cpu" }
+            #expect(b.model().vms[0].memory?.text == "5.0/5GB memory", "use is bounded by what was given")
 
             b.bar.menuOpen(false)
-            #expect(b.model().vms[0].cpu.text == "3 cores", "a closed menu keeps no reading")
+            #expect(b.model().vms[0].cpu?.text == "3 cpu", "a closed menu keeps no reading")
             let reads = vm.usageReads
             b.bar.menuOpen(true)
             try await until { b.clock.sleeping == sleepers + 1 }
@@ -389,7 +395,7 @@ extension VMSuites {
             b.bar.menuOpen(true)
             // Given up within the bound, the menu waits for its next ask.
             try await until { host.usageAsks == 1 && b.clock.sleeping == 3 }
-            #expect(b.model().vms.map(\.cpu.text) == ["3 cores"])
+            #expect(b.model().vms.map(\.cpu?.text) == ["3 cpu"])
             #expect(!b.supervisor.loss.isLost && host.abandoned == 0)
             #expect(b.relaunches.afterLoss.isEmpty && b.scheduler.ending("1") == nil, "the job still runs")
             b.bar.menuOpen(false)
@@ -1405,8 +1411,8 @@ extension VMSuites {
                 id: UUID(), label: "e", startedAt: now.addingTimeInterval(-$0), endedAt: now, ending: .outcome(.timedOut))
         }
         let m = model(.init(vms: [vm, long, booting], recent: ended))
-        #expect(m.vms.map(\.time) == ["3:07", "1:02:03", ""], "a starting VM has no time, so its row reads only Starting")
-        #expect(m.vms.map(\.cpu.text) == ["1 core", "4 cores", "4 cores"])
+        #expect(m.vms.map(\.time) == ["3m 07s / 30m", "1h 02m / 30m", ""], "a starting VM has no time, so its row reads only Starting")
+        #expect(m.vms.map(\.cpu?.text) == ["1 cpu", "4 cpu", "4 cpu"])
         #expect(m.recent.map(\.duration) == ["2m 14s", "30m 00s", "9s", "1h 06m"])
     }
 
