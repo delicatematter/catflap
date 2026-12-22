@@ -37,7 +37,17 @@ struct SettingsView: View {
                                     TextField("Org", text: $g.organization)
                                         .focused($focus, equals: .organization(g.id))
                                     Text("Name")
-                                    TextField("Name", text: $g.name)
+                                    HStack {
+                                        TextField("Name", text: $g.name)
+                                        if form.isDuplicate(g.id) { Text("Duplicate").fixedSize() }
+                                    }
+                                }
+                            }
+                            GridRow {
+                                title("Group")
+                                HStack {
+                                    TextField("Group", text: $g.group, prompt: Text(GitHubTarget.defaultGroup))
+                                    if !g.groupIsValid { Text("Not a group").fixedSize() }
                                 }
                             }
                         }
@@ -175,7 +185,7 @@ struct SettingsView: View {
 
     /// Every field title in the form, so each takes the widest one's width
     /// and every field starts at one x.
-    private static let titles = ["Org", "Token", "Accepts"]
+    private static let titles = ["Org", "Group", "Token", "Accepts"]
 
     private func title(_ text: String) -> some View {
         ZStack(alignment: .leading) {

@@ -12,6 +12,8 @@ public struct GitHubTarget: Sendable, Equatable {
     public var guest: Guest
     /// The guest's labels from Settings, sent with the name.
     public var accepts: [String]
+    /// The runner group the scale set lives in, by name: the entry's `group`, else Default.
+    public var group: String
     /// Where its tokens may go.
     var hosts: GitHubHosts
     var api: URL { hosts.api }
@@ -23,6 +25,7 @@ public struct GitHubTarget: Sendable, Equatable {
 
     public static func == (a: GitHubTarget, b: GitHubTarget) -> Bool {
         a.organization == b.organization && a.name == b.name && a.guest == b.guest && a.accepts == b.accepts
+            && a.group == b.group
     }
 
     /// Its name, then each label it accepts, each once, case aside: GitHub matches labels without case.
@@ -53,6 +56,23 @@ public struct GitHubTarget: Sendable, Equatable {
 
     static let labelRule = "a github label must be 1 to 255 bytes, with no space, control or invisible character"
 
+    /// The organization's own group.
+    public static let defaultGroup = "Default"
+    /// Default's id, as in GitHub's client.
+    static let defaultGroupID = 1
+
+    /// A runner group's name may hold spaces, but not at either end, and no
+    /// control, invisible, line or paragraph separator character.
+    public static func isGroup(_ s: String) -> Bool {
+        guard let first = s.unicodeScalars.first, let last = s.unicodeScalars.last else { return false }
+        return !first.properties.isWhitespace && !last.properties.isWhitespace
+            && !s.unicodeScalars.contains {
+                [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+            }
+    }
+
+    static let groupRule = "a runner group must be its name, with no space at either end and no control or invisible character"
+
     public static func isName(_ s: String) -> Bool { s.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil }
 
     /// A Name in Settings: every scale set name made from it, up to `<name>-macos-gpu`, is a name.
@@ -73,14 +93,18 @@ public struct GitHubTarget: Sendable, Equatable {
         guard let organization = options["organization"], let name = options["name"] else {
             throw CatflapError("the github scheduler needs \"organization\" and \"name\"")
         }
-        let unknown = Set(options.keys).subtracting(["organization", "name"])
+        let unknown = Set(options.keys).subtracting(["organization", "name", "group"])
         guard unknown.isEmpty else {
             throw CatflapError("the github scheduler has no option \(Offer.cleanLabel(unknown.sorted()[0]))")
         }
-        try self.init(organization: organization, name: name, guest: guest, accepts: accepts, hosts: try .github())
+        try self.init(
+            organization: organization, name: name, guest: guest, accepts: accepts,
+            group: options["group"] ?? Self.defaultGroup, hosts: try .github())
     }
 
-    init(organization: String, name: String, guest: Guest, accepts: [String], hosts: GitHubHosts) throws {
+    init(
+        organization: String, name: String, guest: Guest, accepts: [String], group: String, hosts: GitHubHosts
+    ) throws {
         guard Self.isOrganization(organization) else {
             throw CatflapError("the github organization must be its name: letters, digits and single hyphens, at most 39")
         }
@@ -88,10 +112,12 @@ public struct GitHubTarget: Sendable, Equatable {
             throw CatflapError("the github name must be 1 to 64 letters, digits, '.', '_' or '-'")
         }
         guard accepts.allSatisfy(Self.isLabel) else { throw CatflapError(Self.labelRule) }
+        guard Self.isGroup(group) else { throw CatflapError(Self.groupRule) }
         self.organization = organization
         self.name = name
         self.guest = guest
         self.accepts = accepts
+        self.group = group
         self.hosts = hosts
     }
 }
@@ -294,14 +320,24 @@ struct NewScaleSet: Encodable {
     struct Setting: Encodable { var disableUpdate = true }
 
     var name: String
-    var runnerGroupId = 1
+    var runnerGroupId: Int
     var labels: [Label]
     var RunnerSetting = Setting()
 
-    init(_ target: GitHubTarget) {
+    init(_ target: GitHubTarget, group: Int) {
         name = target.name
+        runnerGroupId = group
         labels = target.labels.map { Label(name: $0) }
     }
+}
+
+struct RunnerGroupList: Decodable {
+    struct Group: Decodable {
+        var id: Int
+        var name: String
+    }
+    var count: Int
+    var value: [Group]
 }
 
 struct ScaleSetList: Decodable {

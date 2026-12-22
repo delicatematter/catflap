@@ -20,9 +20,10 @@ final class StandInGitHub: @unchecked Sendable {
 
     let pat = "github_pat_standin_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
     let registrationToken = "reg_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-    /// A new id after `deleteScaleSetElsewhere`, so the old one answers 404.
-    var scaleSetID: Int { lock.withLock { setID } }
-    private var setID = 7
+    /// The newest set's id, which the session calls use; with none, the id the next one gets.
+    var scaleSetID: Int { lock.withLock { sets.keys.max() ?? nextSetID } }
+    /// Each set gets a new id, so a deleted set is never mistaken for the one created after it.
+    private var nextSetID = 7
 
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "catflap-standin")
@@ -32,9 +33,8 @@ final class StandInGitHub: @unchecked Sendable {
     private var _requests: [Request] = []
     private var adminTokens: [String] = []
     private var queueTokens: [String] = []
-    private var scaleSetExists = false
-    /// Nil leaves `labels` out of the find answer.
-    private var scaleSetLabels: [String]?
+    /// The scale sets by id: the runner group each lives in, and its labels. Nil labels are left out of the find answer.
+    private var sets: [Int: (group: Int, labels: [String]?)] = [:]
     private var sessionOpen: String?
     private var messages: [(id: Int, body: Data)] = []
     private var nextMessageID = 1
@@ -86,21 +86,27 @@ final class StandInGitHub: @unchecked Sendable {
     var failedCreates = 0
     /// How long a one-job config's answer waits.
     var jitDelay: TimeInterval = 0
+    /// The organization's runner groups besides Default, by name.
+    var runnerGroups: [String: Int] = [:]
+    /// Not nil: every runner group lookup gets this status and body.
+    var runnerGroupAnswer: (status: Int, body: Any)?
 
-    /// A scale set there before the scheduler starts. Nil labels are left out of the find answer.
-    func existingScaleSet(labels: [String]?) {
+    /// A scale set there before the scheduler starts, with its id. Nil labels are left out of the find answer.
+    @discardableResult func existingScaleSet(labels: [String]?, group: Int = GitHubTarget.defaultGroupID) -> Int {
         lock.withLock {
-            scaleSetExists = true
-            scaleSetLabels = labels
+            defer { nextSetID += 1 }
+            sets[nextSetID] = (group, labels)
+            return nextSetID
         }
     }
+
+    /// The id of each set there now, and the group it lives in.
+    var setGroups: [Int: Int] { lock.withLock { sets.mapValues(\.group) } }
 
     /// Its owner, or another Mac with the same name, deleted it: its id and session are gone.
     func deleteScaleSetElsewhere() {
         lock.withLock {
-            scaleSetExists = false
-            scaleSetLabels = nil
-            setID += 1
+            sets = [:]
             sessionOpen = nil
             queueTokens = []
         }
@@ -111,6 +117,13 @@ final class StandInGitHub: @unchecked Sendable {
         requests.filter { $0.method == "POST" && $0.path.hasSuffix("/runnerscalesets") }.map {
             ((try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any])?["labels"] as? [[String: String]] ?? [])
                 .compactMap { $0["name"] }
+        }
+    }
+
+    /// The runner group id of each scale set created, in order.
+    var createdGroups: [Int] {
+        requests.filter { $0.method == "POST" && $0.path.hasSuffix("/runnerscalesets") }.compactMap {
+            (try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any])?["runnerGroupId"] as? Int
         }
     }
 
@@ -146,10 +159,13 @@ final class StandInGitHub: @unchecked Sendable {
 
     func stop() { listener?.cancel() }
 
-    func target(name: String = "catflap-test", guest: Guest = .linux, accepts: [String]? = nil) throws -> GitHubTarget {
+    func target(
+        name: String = "catflap-test", guest: Guest = .linux, accepts: [String]? = nil,
+        group: String = GitHubTarget.defaultGroup
+    ) throws -> GitHubTarget {
         let api = api
         return try GitHubTarget(
-            organization: "acme", name: name, guest: guest, accepts: accepts ?? GuestLabels.standard[guest],
+            organization: "acme", name: name, guest: guest, accepts: accepts ?? GuestLabels.standard[guest], group: group,
             hosts: GitHubHosts(api: api) { $0.scheme == "http" && $0.host() == "127.0.0.1" && $0.port == api.port })
     }
 
@@ -286,7 +302,8 @@ final class StandInGitHub: @unchecked Sendable {
         let length = Int(headers["content-length"] ?? "0") ?? 0
         let body = buf[end.upperBound...]
         guard body.count >= length else { return nil }
-        let parts = URLComponents(string: String(first[1]))
+        // A server reads `+` in a query as a space.
+        let parts = URLComponents(string: String(first[1]).replacingOccurrences(of: "+", with: "%20"))
         var query: [String: String] = [:]
         for item in parts?.queryItems ?? [] { query[item.name] = item.value ?? "" }
         return Request(
@@ -337,10 +354,13 @@ final class StandInGitHub: @unchecked Sendable {
             respond(c, 200, ["url": serviceAddress ?? "\(api.absoluteString)/as/", "token": token])
         case ("GET", set):
             guard auth == admin, r.query["api-version"] == "6.0-preview" else { return respond(c, 401) }
-            let (exists, labels) = lock.withLock { (scaleSetExists, scaleSetLabels) }
-            var found: [String: Any] = ["id": scaleSetID, "name": r.query["name"] ?? ""]
-            if let labels { found["labels"] = labels.map { ["name": $0, "type": "System"] } }
-            respond(c, 200, ["count": exists ? 1 : 0, "value": exists ? [found] : []])
+            let inGroup = lock.withLock { sets.filter { "\($0.value.group)" == r.query["runnerGroupId"] } }
+            let value: [[String: Any]] = inGroup.sorted { $0.key < $1.key }.map { id, set in
+                var found: [String: Any] = ["id": id, "name": r.query["name"] ?? ""]
+                if let labels = set.labels { found["labels"] = labels.map { ["name": $0, "type": "System"] } }
+                return found
+            }
+            respond(c, 200, ["count": value.count, "value": value])
         case ("POST", set):
             guard auth == admin else { return respond(c, 401) }
             if lock.withLock({ () -> Bool in
@@ -350,20 +370,26 @@ final class StandInGitHub: @unchecked Sendable {
                 }
                 return false
             }) { return respond(c, 500) }
-            let labels = ((try? JSONSerialization.jsonObject(with: r.body) as? [String: Any])?["labels"] as? [[String: String]])?
-                .compactMap { $0["name"] }
-            lock.withLock {
-                scaleSetExists = true
-                scaleSetLabels = labels
+            let body = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any]
+            let labels = (body?["labels"] as? [[String: String]])?.compactMap { $0["name"] }
+            let id = lock.withLock {
+                defer { nextSetID += 1 }
+                sets[nextSetID] = (body?["runnerGroupId"] as? Int ?? 0, labels)
+                return nextSetID
             }
-            respond(c, 200, ["id": scaleSetID, "name": "x"])
-        case ("DELETE", "\(set)/\(scaleSetID)"):
+            respond(c, 200, ["id": id, "name": "x"])
+        case ("GET", "/as/_apis/runtime/runnergroups/"):
+            guard auth == admin, r.query["api-version"] == "6.0-preview" else { return respond(c, 401) }
+            if let answer = lock.withLock({ runnerGroupAnswer }) { return respond(c, answer.status, answer.body) }
+            let id = lock.withLock { runnerGroups[r.query["groupName"] ?? ""] }
+            let value: [[String: Any]] = id.map { [["id": $0, "name": r.query["groupName"] ?? "", "isDefaultGroup": false]] } ?? []
+            respond(c, 200, ["count": value.count, "value": value])
+        case ("DELETE", let p) where p.hasPrefix("\(set)/") && Int(p.dropFirst(set.count + 1)) != nil:
             guard auth == admin else { return respond(c, 401) }
+            let id = Int(p.dropFirst(set.count + 1)) ?? 0
             let status = lock.withLock { () -> Int in
-                if deleteStatus == 204 || deleteStatus == 404 {
-                    scaleSetExists = false
-                    scaleSetLabels = nil
-                }
+                guard sets[id] != nil else { return 404 }
+                if deleteStatus == 204 || deleteStatus == 404 { sets[id] = nil }
                 return deleteStatus
             }
             respond(c, status)

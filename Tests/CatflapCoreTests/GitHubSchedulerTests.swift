@@ -17,7 +17,7 @@ struct GitHubServed {
     /// `pollGap` is zero unless a test is about pacing, so polls run without moving the clock.
     init(
         maxVMs: Int = 2, name: String = "catflap-test", accepts: [String]? = nil,
-        engine: FakeEngine = FakeEngine(hang: true),
+        group: String = GitHubTarget.defaultGroup, engine: FakeEngine = FakeEngine(hang: true),
         pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command,
         createdHere: Bool = false, memory: ScaleSetMemory = ScaleSetMemory(file: nil),
         before: (StandInGitHub) -> Void = { _ in }
@@ -28,7 +28,7 @@ struct GitHubServed {
         let clock = ManualClock()
         let logged = logged
         let slots = FreeSlots()
-        target = try github.target(name: name, accepts: accepts)
+        target = try github.target(name: name, accepts: accepts, group: group)
         self.memory = memory
         if createdHere { try memory.remember(github.scaleSetID, for: target) }
         scheduler = GitHubScheduler(
@@ -1296,7 +1296,7 @@ extension VMSuites {
             let calls = g.github.requests.map { "\($0.method) \($0.path)" }
             let deleted = try #require(calls.firstIndex(of: "DELETE /as/_apis/runtime/runnerscalesets/7"))
             let created = try #require(calls.firstIndex(of: "POST /as/_apis/runtime/runnerscalesets"))
-            let opened = try #require(calls.firstIndex(of: "POST /as/_apis/runtime/runnerscalesets/7/sessions"))
+            let opened = try #require(calls.firstIndex(of: "POST /as/_apis/runtime/runnerscalesets/8/sessions"))
             #expect(deleted < created && created < opened)
             #expect(g.github.createdLabels == [["catflap-mac", "catflap-linux"]])
             #expect(
@@ -1313,6 +1313,134 @@ extension VMSuites {
             try await g.waitForPolls()
             #expect(g.github.createdLabels == [["my-mac", "fast", "catflap"]])
             #expect(g.lines.contains("github: created the scale set my-mac with my-mac, fast, catflap"))
+            await g.shutDown()
+        }
+
+        @Test(arguments: ["Default", "default"])
+        func theDefaultGroupTakesNoLookup(group: String) async throws {
+            let g = try GitHubServed(name: "my-mac", group: group)
+            try await g.waitForPolls()
+            #expect(g.github.count("GET", "/runnergroups/") == 0)
+            #expect(g.github.requests.first { $0.path.hasSuffix("/runnerscalesets") }?.query["runnerGroupId"] == "1")
+            #expect(g.github.createdGroups == [1])
+            await g.shutDown()
+        }
+
+        @Test func aNamedGroupIsLookedUpAndTheSetFoundAndCreatedInIt() async throws {
+            let g = try GitHubServed(name: "my-mac", group: "Mac + VMs") { $0.runnerGroups = ["Mac + VMs": 3] }
+            try await waitForAsync { await g.state().connections == [.connected] }
+            #expect(g.github.requests.first { $0.path.hasSuffix("/runnergroups/") }?.query["groupName"] == "Mac + VMs")
+            #expect(g.github.requests.first { $0.path.hasSuffix("/runnerscalesets") }?.query["runnerGroupId"] == "3")
+            #expect(g.github.createdGroups == [3])
+            await g.shutDown()
+        }
+
+        @Test func anUnknownGroupIsAProblemAndNoOtherGroupIsUsed() async throws {
+            let g = try GitHubServed(name: "my-mac", group: "Public") { $0.runnerGroups = ["Public repos": 3] }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: no runner group Public")] }
+            #expect(g.github.count("GET", "/runnerscalesets") == 0)
+            #expect(g.github.createdGroups.isEmpty)
+            #expect(g.github.count("POST", "/sessions") == 0)
+            #expect(
+                g.lines.contains {
+                    $0.hasPrefix("github: no runner group Public on GitHub; create it or change Group in Settings; trying again")
+                }, "\(g.lines)")
+            await g.shutDown()
+        }
+
+        /// No answer but one group of exactly the typed name is used.
+        @Test(arguments: [
+            (200, #"{"count": 1, "value": [{"id": 3, "name": "public"}]}"#, "no runner group Public"),
+            (200, #"{"count": 2, "value": [{"id": 3, "name": "Public"}, {"id": 4, "name": "public"}]}"#, "more than one runner group Public"),
+            (200, #"{"count": 1, "value": [{"id": 0, "name": "Public"}]}"#, "unusable answer"),
+            (200, #"{"count": 1, "value": []}"#, "unusable answer"),
+            (403, "{}", "HTTP 403"),
+        ])
+        func aGroupAnswerThatIsNotExactlyTheNamedGroupIsRefused(status: Int, body: String, problem: String) async throws {
+            let json = try JSONSerialization.jsonObject(with: Data(body.utf8))
+            let g = try GitHubServed(name: "my-mac", group: "Public") { $0.runnerGroupAnswer = (status, json) }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: \(problem)")] }
+            #expect(g.github.count("GET", "/runnerscalesets") == 0)
+            #expect(g.github.createdGroups.isEmpty)
+            await g.shutDown()
+        }
+
+        /// A name is unique only within a group: the set left behind would keep taking jobs with no session.
+        @Test func aSetCatflapCreatedIsDeletedWhenItsGroupChanges() async throws {
+            let github = try StandInGitHub()
+            defer { github.stop() }
+            github.runnerGroups = ["Public": 3]
+            let memory = ScaleSetMemory(file: nil), clock = ManualClock(), logged = Logged()
+            for group in ["Default", "Public"] {
+                let scheduler = GitHubScheduler(
+                    target: try github.target(name: "my-mac", group: group), token: github.pat, freeSlots: { 1 },
+                    clock: clock, pollGap: .zero, memory: memory, log: { logged.add($0) })
+                let run = Task { await scheduler.run { _ in } }
+                try await waitFor { github.isSessionOpen }
+                run.cancel()
+                await run.value
+            }
+            #expect(github.count("DELETE", "/runnerscalesets/7") == 1)
+            #expect(github.createdGroups == [1, 3])
+            #expect(github.setGroups == [8: 3])
+            #expect(logged.lines.contains("github: deleted the scale set my-mac Catflap created in another runner group"))
+        }
+
+        /// The new group already has a set of the name, adopted or kept: the old one still goes.
+        @Test(arguments: [["my-mac", "catflap-linux"], nil] as [[String]?])
+        func aSetCatflapCreatedIsDeletedWhenTheNewGroupHasOne(labels: [String]?) async throws {
+            let memory = ScaleSetMemory(file: nil)
+            try memory.remember(7, for: GitHubTarget(options: ["organization": "acme", "name": "my-mac"], guest: .linux, accepts: []))
+            let g = try GitHubServed(name: "my-mac", group: "Public", memory: memory) {
+                $0.runnerGroups = ["Public": 3]
+                $0.existingScaleSet(labels: ["my-mac", "catflap-linux"], group: 1)
+                $0.existingScaleSet(labels: labels, group: 3)
+            }
+            try await waitForAsync { await g.state().connections == [.connected] }
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 1)
+            #expect(g.github.createdGroups.isEmpty)
+            #expect(g.github.setGroups == [8: 3])
+            #expect(g.memory.id(for: g.target) == (labels == nil ? nil : 8))
+            await g.shutDown()
+        }
+
+        @Test func anUnknownGroupLeavesTheRememberedSetAlone() async throws {
+            let memory = ScaleSetMemory(file: nil)
+            try memory.remember(7, for: GitHubTarget(options: ["organization": "acme", "name": "my-mac"], guest: .linux, accepts: []))
+            let g = try GitHubServed(name: "my-mac", group: "Public", memory: memory) {
+                $0.existingScaleSet(labels: ["my-mac", "catflap-linux"])
+            }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: no runner group Public")] }
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
+            #expect(g.github.setGroups == [7: 1])
+            await g.shutDown()
+        }
+
+        @Test(arguments: [403, 500])
+        func aFailedDeleteOfTheOldSetCreatesNothing(status: Int) async throws {
+            let memory = ScaleSetMemory(file: nil)
+            try memory.remember(7, for: GitHubTarget(options: ["organization": "acme", "name": "my-mac"], guest: .linux, accepts: []))
+            let g = try GitHubServed(name: "my-mac", group: "Public", memory: memory) {
+                $0.runnerGroups = ["Public": 3]
+                $0.existingScaleSet(labels: ["my-mac", "catflap-linux"])
+                $0.deleteStatus = status
+            }
+            try await waitForAsync { await g.state().connections == [.notConnected("acme: HTTP \(status)")] }
+            #expect(g.github.createdGroups.isEmpty)
+            #expect(g.github.count("POST", "/sessions") == 0)
+            await g.shutDown()
+        }
+
+        /// Another fleet's set may have this name in another group.
+        @Test func aSetInAnotherGroupThatCatflapDidNotCreateIsLeftAlone() async throws {
+            let g = try GitHubServed(name: "my-mac", group: "Public") {
+                $0.runnerGroups = ["Public": 3]
+                $0.existingScaleSet(labels: ["my-mac", "catflap-linux"], group: 1)
+            }
+            try await waitForAsync { await g.state().connections == [.connected] }
+            #expect(g.github.count("DELETE", "/runnerscalesets/7") == 0)
+            #expect(g.github.createdGroups == [3])
+            #expect(g.github.setGroups == [7: 1, 8: 3])
             await g.shutDown()
         }
 

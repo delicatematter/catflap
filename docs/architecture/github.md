@@ -13,7 +13,7 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 |---|---|---|---|---|
 | 1 | `POST api/orgs/{org}/actions/runners/registration-token` | A registration token | the owner's | REST docs; `client.go:907`, path `client.go:1078` |
 | 2 | `POST api/actions/runner-registration`, `{url, runner_event: register}` | The AS address and an admin token. Retried on 401 and 403 | `RemoteAuth` registration token | source only, `client.go:1008` |
-| 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=1&name=N` | Find the scale set and its labels | admin | source only, `client.go:431` |
+| 3 | `GET AS/_apis/runtime/runnerscalesets?runnerGroupId=G&name=N` | Find the scale set and its labels | admin | source only, `client.go:431` |
 | 4 | `POST AS/_apis/runtime/runnerscalesets` | Create it: name, labels = name and guest labels, runner updates off | admin | source only, `client.go:585` |
 | 5 | `POST AS/.../{id}/sessions`, `{ownerName}` | Open the message session: queue address and queue token | admin | source only, `session_client.go:44` |
 | 6 | `GET queue[?lastMessageId=N]`, header `X-ScaleSetMaxCapacity` | Long poll: held about 50 s (GitHub's behavior), 202 when nothing came. The header is the jobs the set can hold now | queue | source only, `session_client.go:147` |
@@ -23,9 +23,10 @@ Checked against github.com/actions/scaleset at f7a32d45 (2026-12-16). `api` is `
 | 10 | `PATCH AS/.../{id}/sessions/{sessionId}` | A new queue token after a 401 | admin | source only, `session_client.go:81` |
 | 11 | `DELETE AS/.../{id}/sessions/{sessionId}` | Close the session at shutdown | admin | source only, `session_client.go:74` |
 | 12 | `DELETE AS/_apis/distributedtask/pools/0/agents/{runnerId}` | Remove a runner that took no job; the id is `runner.id` in call 9's answer | admin | source only, `client.go:881` |
-| 13 | `DELETE AS/_apis/runtime/runnerscalesets/{id}` | Delete a scale set Catflap created whose labels are not the wanted ones, before call 4 | admin | source only, `client.go:657` |
+| 13 | `DELETE AS/_apis/runtime/runnerscalesets/{id}` | Delete a scale set Catflap created whose labels or runner group are not the wanted ones, before call 4 | admin | source only, `client.go:657` |
+| 14 | `GET AS/_apis/runtime/runnergroups/?groupName=X` | The id `G` of a runner group other than Default (id 1), before call 3 | admin | source only, `client.go:526` |
 
-Not used: runner groups (the default group is id 1, as in the client's example), GitHub App tokens, and a PATCH of a scale set's labels: measured, it answers 200 and changes nothing.
+Not used: GitHub App tokens, and a PATCH of a scale set's labels: measured, it answers 200 and changes nothing.
 
 ### Most of it is public preview
 **Chose:** calls 2 to 11 although only call 1 is documented. The client's README says "Public Preview".
@@ -58,6 +59,13 @@ Not used: runner groups (the default group is id 1, as in the client's example),
 **Given up:** another Mac or an admin using the same name and labels can have its set adopted, and later deleted. An install from before the file whose labels changed in the same update must delete its old set by hand.
 **Not measured:** organization level; what happens to jobs queued for a set when it is deleted.
 **Logs:** `github: the scale set my-mac has other labels; deleting it`, `github: created the scale set my-mac with my-mac, catflap-linux`, `github: the scale set my-mac has other labels and Catflap did not create it; delete it on GitHub or pick another name; trying again in 5.0 seconds`.
+
+### An entry's scale sets live in the runner group it names
+**Chose:** an optional `group` on each GitHub entry, Default when left out. `default` in any case is Default too, id 1, with no call. Any other name is looked up (call 14), and only a group of exactly that name is used; anything else fails the start and never falls back to another group. A name is unique only within a group (github.com/actions/scaleset at f7a32d45, `client.go:584`), so the set this Mac created in its old group is deleted (call 13) when the group changes. Two entries with the same organization and name are refused: in different groups they would delete each other's sets, since the memory knows a set by organization and name.
+**Over:** a group per guest: the public-repository need is the organization's. The group's id in the settings, which the owner cannot see on GitHub. Falling back to Default, which would quietly take no jobs from a public repository.
+**Because:** a runner group lets in only private repositories by default, Default included (GitHub's page "Managing access to self-hosted runners using groups"). A public repository reaches a self-hosted runner only through a group set to allow it. That group holds only the Mac's sets, since each job runs in a VM that is thrown away; the server's runners stay in Default. The owner's steps: [docs/github.md](../github.md).
+**Not measured:** call 14 against GitHub, and whether its name match ignores case. An answer naming a group of another case reads as `no runner group`.
+**Logs:** `github: no runner group Public on GitHub; create it or change Group in Settings; trying again in 5.0 seconds`, `github: deleted the scale set my-mac Catflap created in another runner group`.
 
 ### The capacity header is what the set can hold now
 **Chose:** each poll sends `X-ScaleSetMaxCapacity` as the larger of GitHub's `totalAssignedJobs` and the set's jobs not over (with a runner or waiting for one) plus the free slots of its guest. Linux sets share the settings' most VMs, the two macOS sets share the macOS limit. A paused or stopping Mac reads no free slot. The header is logged when it changes: `github: capacity header 3`.

@@ -53,3 +53,17 @@ runs-on: catflap-linux
 A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the settings say otherwise. It can use Docker. Like a container, it has `localhost`, `/dev/fd` and `/dev/shm`, and `/tmp` is on its disk. It reaches the internet, and nothing on your Mac or your local network.
 
 The menu bar app also takes macOS jobs. Turn on `macOS guests` in its Settings, and once the base is built, `runs-on: catflap-macos` works on any such Mac. `GPU runner` adds `catflap-macos-gpu`, whose guest has a graphics device. Each has its own Accepts field. A macOS guest has the Command Line Tools and no Xcode: [ci.md](architecture/ci.md) gives the `swift test` command line that works there.
+
+## 5. Take jobs from a public repository
+
+A runner group lets in only private repositories by default, and every runner starts in the Default group. To take a public repository's jobs, make a group for this Mac's runners. GitHub's page "Managing access to self-hosted runners using groups" says organization owners on the Team plan can create more groups. Not checked on a Free organization.
+
+1. In your organization's **Settings**, open **Actions**, then **Runner groups**, then **New runner group**.
+2. Name it, like `Catflap`.
+3. Give it the repositories that may use it, and set it to allow public repositories.
+4. Create the group.
+5. In Catflap's Settings, type the name in **Group** under your organization, and save. For `catflap serve`, add `"group": "Catflap"` to the entry's `options`.
+
+Catflap then deletes its scale set in the old group and creates one in the new. Changing the group restarts that entry: jobs still running after a few seconds are cut off, as with a change of organization or name. Keep your other runners in Default, so public repositories reach only the Mac's VMs.
+
+Whatever the group, protect a public repository with two organization settings under **Actions**, **General**: require approval before workflows from outside contributors run, and make the default workflow token read-only.

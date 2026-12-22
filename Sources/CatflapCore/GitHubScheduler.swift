@@ -274,6 +274,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// `HTTP 403`, or a few constant words: never an address or a body.
     static func problem(_ error: any Error) -> String {
         if let taken = error as? ScaleSetTaken { return "scale set name \(taken.name) in use" }
+        if let group = error as? RunnerGroupError { return group.problem }
         guard let e = error as? GitHubError else { return "failed" }
         if let status = e.status { return "HTTP \(status)" }
         let known = [
@@ -604,6 +605,9 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             if renewals != before { pastFloor = false }
             var parts = URLComponents(url: conn.url.appending(path: path), resolvingAgainstBaseURL: false)
             parts?.queryItems = query + [URLQueryItem(name: "api-version", value: Self.apiVersion)]
+            // URLComponents leaves `+`, which a server reads as a space.
+            let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            parts?.percentEncodedQuery = encoded
             guard let url = parts?.url else { throw GitHubError(step: "\(step): bad address", status: nil) }
             let answer = try await http.send(
                 method, url,
@@ -661,13 +665,20 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// memory keeps its set.
     private func findOrCreateScaleSet() async throws -> Int {
         let path = "_apis/runtime/runnerscalesets"
-        let found = try await service(
-            "GET", path, query: [.init(name: "runnerGroupId", value: "1"), .init(name: "name", value: target.name)],
+        let group = try await runnerGroupID()
+        let answer = try await service(
+            "GET", path, query: [.init(name: "runnerGroupId", value: "\(group)"), .init(name: "name", value: target.name)],
             step: "find the scale set")
-        guard found.status == 200 else { throw GitHubError(step: "find the scale set", status: found.status) }
-        let list = try decodeGitHub(ScaleSetList.self, found.body, step: "find the scale set")
+        guard answer.status == 200 else { throw GitHubError(step: "find the scale set", status: answer.status) }
+        let list = try decodeGitHub(ScaleSetList.self, answer.body, step: "find the scale set")
         guard list.count <= 1 else { throw GitHubError(step: "find the scale set: more than one", status: nil) }
-        if list.count == 1, let set = list.value.first {
+        let found = list.count == 1 ? list.value.first : nil
+        // A name is unique only within a group, so a set this Mac left in another group would keep taking jobs.
+        // A quit between this delete and a create leaves no set until the next start.
+        if let old = memory.id(for: target), old != found?.id, try await deleteScaleSet(old) {
+            log("deleted the scale set \(target.name) Catflap created in another runner group")
+        }
+        if let set = found {
             let wanted = Set(target.labels.map { $0.lowercased() })
             guard let labels = set.labels, !labels.isEmpty else { return set.id }
             if Set(labels.map { $0.name.lowercased() }) == wanted {
@@ -676,19 +687,42 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             }
             guard memory.id(for: target) == set.id else { throw ScaleSetTaken(name: target.name) }
             log("the scale set \(target.name) has other labels; deleting it")
-            let step = "delete the scale set"
-            let deleted = try await service("DELETE", "\(path)/\(set.id)", step: step)
-            guard deleted.status == 204 || deleted.status == 404 else { throw GitHubError(step: step, status: deleted.status) }
-            remember(nil)
+            _ = try await deleteScaleSet(set.id)
         }
 
         let created = try await service(
-            "POST", path, body: try JSONEncoder().encode(NewScaleSet(target)), step: "create the scale set")
+            "POST", path, body: try JSONEncoder().encode(NewScaleSet(target, group: group)), step: "create the scale set")
         guard created.status == 200 else { throw GitHubError(step: "create the scale set", status: created.status) }
         log("created the scale set \(target.name) with \(target.labels.joined(separator: ", "))")
         let id = try decodeGitHub(ScaleSet.self, created.body, step: "create the scale set").id
         remember(id)
         return id
+    }
+
+    /// False when GitHub had no such set.
+    private func deleteScaleSet(_ id: Int) async throws -> Bool {
+        let step = "delete the scale set"
+        let deleted = try await service("DELETE", "_apis/runtime/runnerscalesets/\(id)", step: step)
+        guard deleted.status == 204 || deleted.status == 404 else { throw GitHubError(step: step, status: deleted.status) }
+        remember(nil)
+        return deleted.status == 204
+    }
+
+    /// Default takes no call. Any other name is looked up each time a set is
+    /// found; only a group of exactly that name is used, never another.
+    private func runnerGroupID() async throws -> Int {
+        if target.group.lowercased() == GitHubTarget.defaultGroup.lowercased() { return GitHubTarget.defaultGroupID }
+        let step = "find the runner group"
+        let answer = try await service(
+            "GET", "_apis/runtime/runnergroups/", query: [.init(name: "groupName", value: target.group)], step: step)
+        guard answer.status == 200 else { throw GitHubError(step: step, status: answer.status) }
+        let list = try decodeGitHub(RunnerGroupList.self, answer.body, step: step)
+        guard list.count <= 1, list.value.count <= 1 else { throw RunnerGroupError.several(target.group) }
+        guard list.count == list.value.count else { throw GitHubError(step: "\(step): unusable answer", status: nil) }
+        // GitHub's match may ignore case: a group of another name is not the one typed.
+        guard let group = list.value.first, group.name == target.group else { throw RunnerGroupError.missing(target.group) }
+        guard group.id >= 1 else { throw GitHubError(step: "\(step): unusable answer", status: nil) }
+        return group.id
     }
 
     private func remember(_ id: Int?) {
@@ -899,6 +933,22 @@ struct ScaleSetTaken: Error, CustomStringConvertible {
     var description: String {
         "the scale set \(name) has other labels and Catflap did not create it; delete it on GitHub or pick another name"
     }
+}
+
+/// The runner group the entry names is not on GitHub, or not just once.
+enum RunnerGroupError: Error, CustomStringConvertible {
+    case missing(String)
+    case several(String)
+
+    /// What the entry's line reads.
+    var problem: String {
+        switch self {
+        case .missing(let name): "no runner group \(Offer.cleanLabel(name))"
+        case .several(let name): "more than one runner group \(Offer.cleanLabel(name))"
+        }
+    }
+
+    var description: String { "\(problem) on GitHub; create it or change Group in Settings" }
 }
 
 struct Backoff {

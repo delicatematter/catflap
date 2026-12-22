@@ -165,15 +165,19 @@ final class Checks: @unchecked Sendable {
         private var list: [FakeScheduler] = []
         private var _names: [String] = []
         private var _accepts: [[String]] = []
+        private var _groups: [String?] = []
         var all: [FakeScheduler] { lock.withLock { list } }
         /// Each made scheduler's labels besides its name.
         var accepts: [[String]] { lock.withLock { _accepts } }
+        /// Each made scheduler's `group` option.
+        var groups: [String?] { lock.withLock { _groups } }
         /// Each made scheduler's runner name and guest, as "name guest".
         var names: [String] { lock.withLock { _names } }
         func add(_ s: FakeScheduler, _ entry: SchedulerSettings, guest: Guest, accepts: [String]) {
             lock.withLock {
                 list.append(s)
                 _accepts.append(accepts)
+                _groups.append(entry.options["group"])
                 _names.append("\(entry.options["name"] ?? "") \(guest.rawValue)")
             }
         }
@@ -202,6 +206,7 @@ final class Checks: @unchecked Sendable {
     var made: [FakeScheduler] { schedulers.all }
     var madeNames: [String] { schedulers.names }
     var madeAccepts: [[String]] { schedulers.accepts }
+    var madeGroups: [String?] { schedulers.groups }
     var scheduler: FakeScheduler { made.last! }
 
     init(
@@ -554,6 +559,30 @@ extension VMSuites {
             try await until { b.made.count == 3 }
             #expect(b.madeAccepts.last == [])
             #expect(try b.file.load().labels.linux == [])
+            await b.shutDown()
+        }
+
+        @Test func aChangedGroupRemakesTheRunnerAndAnEmptyOneMeansDefault() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            #expect(b.madeGroups == [nil])
+
+            var form = b.bar.form()
+            #expect(form.github[0].group == "")
+            form.github[0].group = " Public repos "
+            #expect(b.bar.canSave(form))
+            try await b.bar.save(form)
+            try await until { b.made.count == 2 }
+            #expect(b.madeGroups.last == "Public repos")
+            #expect(b.bar.form().github[0].group == "Public repos")
+
+            form = b.bar.form()
+            form.github[0].group = ""
+            try await b.bar.save(form)
+            try await until { b.made.count == 3 }
+            #expect(b.madeGroups.last == .some(nil))
             await b.shutDown()
         }
 
@@ -1753,6 +1782,53 @@ extension VMSuites {
         form[labels: .macOSGPU] = String(repeating: "a", count: 256)
         #expect(!form.labelsAreValid(.macOSGPU) && form.labelsAreValid(.linux))
         #expect(!form.isComplete)
+    }
+
+    @Test func aGroupWithAControlOrInvisibleCharacterBlocksSave() {
+        var form = SettingsForm(settings)
+        for bad in ["a\u{7}b", "a\u{200B}b", "a\nb"] {
+            form.github[0].group = bad
+            #expect(!form.github[0].groupIsValid && !form.isComplete, "\(bad)")
+        }
+        form.github[0].group = "  "
+        #expect(form.github[0].groupIsValid && form.isComplete, "empty means Default")
+    }
+
+    /// Two such entries in different groups would delete each other's scale sets.
+    @Test func aSecondEntryWithTheSameOrganizationAndNameBlocksSave() {
+        var form = SettingsForm(settings)
+        let id = form.add()
+        form.github[1].organization = " EXAMPLE "
+        form.github[1].name = "Cats"
+        form.github[1].group = "Public"
+        #expect(form.isDuplicate(id) && !form.isDuplicate(form.github[0].id) && !form.isComplete)
+        form.github[1].name = "dogs"
+        #expect(!form.isDuplicate(id) && form.isComplete)
+    }
+
+    @Test func aFileWithTwoEntriesOfTheSameOrganizationAndNameIsRefused() {
+        let file = #"""
+            {"image": "alpine:3", "command": ["true"], "schedulers": [
+              {"kind": "github", "options": {"organization": "acme", "name": "mac"}},
+              {"kind": "github", "options": {"organization": "ACME", "name": "Mac", "group": "Public"}}]}
+            """#
+        do {
+            _ = try Settings.parse(Data(file.utf8))
+            Issue.record("parsed")
+        } catch {
+            #expect("\(error)" == "settings: two github entries have the organization ACME and name Mac")
+        }
+    }
+
+    @Test func anEntrysGroupIsItsOptionAndDefaultWhenLeftOut() throws {
+        let base = ["organization": "acme", "name": "mac"]
+        #expect(try GitHubTarget(options: base, guest: .linux, accepts: []).group == "Default")
+        #expect(try GitHubTarget(options: base.merging(["group": "Public repos"]) { $1 }, guest: .linux, accepts: []).group == "Public repos")
+        for bad in ["", " x", "a\u{7}b", "a\u{2028}b", "a\u{2029}b", "x\u{3000}", "\u{85}x"] {
+            #expect(throws: CatflapError.self, "\(bad)") {
+                try GitHubTarget(options: base.merging(["group": bad]) { $1 }, guest: .linux, accepts: [])
+            }
+        }
     }
 
     @Test func theFormSplitsOnEveryCharacterALabelMayNotHold() {

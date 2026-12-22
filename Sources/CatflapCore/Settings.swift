@@ -114,6 +114,14 @@ public struct Settings: Sendable, Equatable {
         for guest in Guest.allCases where Self.runs(guest, macOS: macOS, gpu: macOSGPU) {
             guard labels[guest].allSatisfy(GitHubTarget.isLabel) else { throw CatflapError("settings: \(GitHubTarget.labelRule)") }
         }
+        var keys = Set<String>()
+        for s in schedulers where s.kind == "github" {
+            let (organization, name) = (s.options["organization"] ?? "", s.options["name"] ?? "")
+            guard keys.insert(ScaleSetMemory.key(organization: organization, name: name)).inserted else {
+                throw CatflapError(
+                    "settings: two github entries have the organization \(Offer.cleanLabel(organization)) and name \(Offer.cleanLabel(name))")
+            }
+        }
     }
 
     /// `guest` runs. Only a running guest's labels are checked, so an off one keeps any.
@@ -346,10 +354,19 @@ public struct SettingsForm: Sendable, Equatable {
         public var id = UUID()
         public var organization: String
         public var name: String
+        /// The runner group's name; empty means Default.
+        public var group: String
 
-        public init(organization: String = "", name: String = defaultName) {
+        public init(organization: String = "", name: String = defaultName, group: String = "") {
             self.organization = organization
             self.name = name
+            self.group = group
+        }
+
+        /// Empty, or a name Catflap can look up.
+        public var groupIsValid: Bool {
+            let g = group.trimmingCharacters(in: .whitespaces)
+            return g.isEmpty || GitHubTarget.isGroup(g)
         }
     }
 
@@ -376,7 +393,8 @@ public struct SettingsForm: Sendable, Equatable {
         token = TokenField(stored: tokenStored)
         defaultName = machine
         github = settings.schedulers.filter { $0.kind == "github" }.map {
-            GitHub(organization: $0.options["organization"] ?? "", name: $0.options["name"] ?? "")
+            GitHub(
+                organization: $0.options["organization"] ?? "", name: $0.options["name"] ?? "", group: $0.options["group"] ?? "")
         }
         if github.isEmpty { github = [GitHub(name: machine)] }
         typedLabels = Dictionary(uniqueKeysWithValues: Guest.allCases.map { ($0, settings.labels[$0].joined(separator: " ")) })
@@ -431,8 +449,8 @@ public struct SettingsForm: Sendable, Equatable {
 
     /// The entries with more than the default, trimmed: what a save would keep.
     var entries: [[String]] {
-        github.map { [$0.organization, $0.name].map { $0.trimmingCharacters(in: .whitespaces) } }
-            .filter { $0 != ["", ""] && $0 != ["", defaultName] }
+        github.map(Self.trimmed)
+            .filter { $0 != ["", "", ""] && $0 != ["", defaultName, ""] }
     }
 
     private var caps: [(String, Int)] {
@@ -442,10 +460,27 @@ public struct SettingsForm: Sendable, Equatable {
         ]
     }
 
-    /// Every kept entry has a valid organization and name, every cap is in
-    /// its range, and every label is valid.
+    /// An entry with the organization and name of one above it.
+    public func isDuplicate(_ id: UUID) -> Bool {
+        guard let i = github.firstIndex(where: { $0.id == id }), entries.contains(Self.trimmed(github[i])) else { return false }
+        return github[..<i].contains { key($0) == key(github[i]) }
+    }
+
+    private func key(_ g: GitHub) -> String {
+        let t = Self.trimmed(g)
+        return ScaleSetMemory.key(organization: t[0], name: t[1])
+    }
+
+    private static func trimmed(_ g: GitHub) -> [String] {
+        [g.organization, g.name, g.group].map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Every kept entry has a valid organization, name and group and no
+    /// duplicate, every cap is in its range, and every label is valid.
     public var isComplete: Bool {
-        entries.allSatisfy { GitHubTarget.isOrganization($0[0]) && GitHubTarget.isOwnName($0[1]) }
+        entries.allSatisfy {
+            GitHubTarget.isOrganization($0[0]) && GitHubTarget.isOwnName($0[1]) && ($0[2].isEmpty || GitHubTarget.isGroup($0[2]))
+        } && !github.contains { isDuplicate($0.id) }
             && caps.allSatisfy { Settings.ranges[$0.0]?.contains($0.1) ?? false } && Guest.allCases.allSatisfy(labelsAreValid)
     }
 
@@ -472,7 +507,8 @@ public struct SettingsForm: Sendable, Equatable {
         s.macOSXcode = macOSXcode
         for guest in Guest.allCases { s.labels[guest] = labels(guest) }
         let github = try entries.map { e in
-            let options = ["organization": e[0], "name": e[1]]
+            var options = ["organization": e[0], "name": e[1]]
+            if !e[2].isEmpty { options["group"] = e[2] }
             _ = try GitHubTarget(options: options, guest: .linux, accepts: [])
             return SchedulerSettings(kind: "github", options: options)
         }

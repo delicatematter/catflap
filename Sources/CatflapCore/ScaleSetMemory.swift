@@ -21,7 +21,10 @@ public final class ScaleSetMemory: Sendable {
         ScaleSetMemory(file: URL.applicationSupportDirectory.appending(path: "Catflap/scale-sets.json"))
     }
 
-    private static func key(_ t: GitHubTarget) -> String { "\(t.organization)/\(t.name)".lowercased() }
+    /// Two entries with one key in different groups would delete each other's sets, so Settings refuses them.
+    static func key(organization: String, name: String) -> String { "\(organization)/\(name)".lowercased() }
+
+    private static func key(_ t: GitHubTarget) -> String { key(organization: t.organization, name: t.name) }
 
     func id(for target: GitHubTarget) -> Int? { ids.withLock { $0[Self.key(target)] } }
 
