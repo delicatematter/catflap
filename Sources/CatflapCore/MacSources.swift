@@ -25,8 +25,19 @@ extension MacBase.Parts {
 /// reads. The app reads it itself: the VM host has no network.
 public struct AppleRestoreImages: ImageSource {
     static let catalog = URL(string: "https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml")!
+    /// The most bytes one range asks for: the most the app holds when the
+    /// VM host reads slower than the network delivers.
+    static let chunk: Int64 = 64 << 20
 
-    public init() {}
+    let chunk: Int64
+    let configuration: @Sendable () -> URLSessionConfiguration
+
+    public init() { self.init(chunk: Self.chunk, configuration: { .ephemeral }) }
+
+    init(chunk: Int64, configuration: @escaping @Sendable () -> URLSessionConfiguration) {
+        self.chunk = chunk
+        self.configuration = configuration
+    }
 
     public func newest() async throws -> RestoreImage {
         let (data, response) = try await URLSession.shared.data(from: Self.catalog)
@@ -44,53 +55,91 @@ public struct AppleRestoreImages: ImageSource {
         return response.expectedContentLength
     }
 
+    /// One range at a time: URLSession reads the network as fast as it comes
+    /// and queues it for the delegate, which waits on the pipe. With one ask
+    /// for the whole image, the app peaked at 10 GB.
     public func download(_ image: RestoreImage, to: FileHandle, got: @escaping @Sendable (Int64) -> Void) async throws {
         let writer = Streamer(to: to, got: got)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = URLSession(configuration: .ephemeral, delegate: writer, delegateQueue: queue)
+        let session = URLSession(configuration: configuration(), delegate: writer, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
-        let task = session.dataTask(with: image.url)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                writer.done.withLock { $0 = c }
-                task.resume()
+        var at: Int64 = 0, total = Int64.max
+        while at < total {
+            var ask = URLRequest(url: image.url)
+            ask.setValue("bytes=\(at)-\(at + min(chunk, total - at) - 1)", forHTTPHeaderField: "Range")
+            let task = session.dataTask(with: ask)
+            total = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Int64, Error>) in
+                    writer.start(at: at, total: total == .max ? nil : total, done: c)
+                    task.resume()
+                }
+            } onCancel: {
+                task.cancel()
             }
-        } onCancel: {
-            task.cancel()
+            at = writer.written
         }
     }
 }
 
-/// Writes each chunk as it arrives, so the image never lands in the app's
-/// own container.
+/// Writes each chunk of a range as it arrives, so the image never lands in
+/// the app's own container.
 private final class Streamer: NSObject, URLSessionDataDelegate, Sendable {
+    struct Range {
+        var at: Int64 = 0
+        /// Past the range's last byte, from its `Content-Range`.
+        var end: Int64 = 0
+        /// The image's length, from the first `Content-Range`.
+        var total: Int64?
+        var error: Error?
+        var done: CheckedContinuation<Int64, Error>?
+    }
+
     let to: FileHandle
     let got: @Sendable (Int64) -> Void
-    let done = OSAllocatedUnfairLock<CheckedContinuation<Void, Error>?>(initialState: nil)
-    private let state = OSAllocatedUnfairLock<(total: Int64, error: Error?)>(initialState: (0, nil))
+    private let state = OSAllocatedUnfairLock(initialState: Range())
 
     init(to: FileHandle, got: @escaping @Sendable (Int64) -> Void) {
         self.to = to
         self.got = got
     }
 
+    var written: Int64 { state.withLock { $0.at } }
+
+    func start(at: Int64, total: Int64?, done: CheckedContinuation<Int64, Error>) {
+        state.withLock { $0 = Range(at: at, end: at, total: total, done: done) }
+    }
+
     func urlSession(
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse
     ) async -> URLSession.ResponseDisposition {
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            state.withLock { $0.error = CatflapError("the restore image did not load") }
-            return .cancel
+        let http = response as? HTTPURLResponse
+        let range = http?.value(forHTTPHeaderField: "Content-Range")?.wholeMatch(of: /bytes ([0-9]{1,18})-([0-9]{1,18})\/([0-9]{1,18})/)
+        let first = range.flatMap { Int64($0.1) }, last = range.flatMap { Int64($0.2) }, length = range.flatMap { Int64($0.3) }
+        return state.withLock { s in
+            // A 200 is the whole image in one go: what this asks in ranges to avoid.
+            guard http?.statusCode == 206, let first, let last, let total = length, first == s.at, last >= first, last < total,
+                s.total ?? total == total
+            else {
+                s.error = CatflapError("the restore image did not load")
+                return .cancel
+            }
+            s.end = last + 1
+            s.total = total
+            return .allow
         }
-        return .allow
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard state.withLock({ $0.at + Int64(data.count) <= $0.end }) else {
+            state.withLock { $0.error = CatflapError("the restore image came longer than asked") }
+            return dataTask.cancel()
+        }
         do {
             try to.write(contentsOf: data)
             got(state.withLock { s in
-                s.total += Int64(data.count)
-                return s.total
+                s.at += Int64(data.count)
+                return s.at
             })
         } catch {
             state.withLock { $0.error = CatflapError("the VM host stopped taking the restore image") }
@@ -99,9 +148,15 @@ private final class Streamer: NSObject, URLSessionDataDelegate, Sendable {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let mine = state.withLock { $0.error }
-        let c = done.withLock { c in defer { c = nil }; return c }
-        if let error = mine ?? error { c?.resume(throwing: error) } else { c?.resume() }
+        let (c, result) = state.withLock { s -> (CheckedContinuation<Int64, Error>?, Result<Int64, Error>) in
+            defer { s.done = nil }
+            if let error = s.error ?? error { return (s.done, .failure(error)) }
+            guard s.at == s.end, let total = s.total else {
+                return (s.done, .failure(CatflapError("the restore image came short")))
+            }
+            return (s.done, .success(total))
+        }
+        c?.resume(with: result)
     }
 }
 

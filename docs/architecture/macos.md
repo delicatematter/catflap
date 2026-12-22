@@ -30,6 +30,7 @@ The version the catalog gives the base's build is what the menu shows as `machin
 **Chose:** the app reads Apple's catalog, the one Virtualization.framework reads, and streams the image through a pipe to the VM host. The host writes it in its container under a temporary name, and names it only once every byte is there.
 **Over:** `VZMacOSRestoreImage.fetchLatestSupported` in the VM host, or a download into the app's container.
 **Because:** the VM host has no network ([invariant 7](../../INVARIANTS.md)), and the app must not link Virtualization ([isolation.md](isolation.md)). A copy between the two containers would hold 26 GB twice. Decided while building.
+The app asks for the image in ranges of 64 MiB, one at a time, so it holds at most one range. URLSession reads the network as fast as it comes and queues it for the delegate, which waits on the pipe. With one ask for the whole image, the app peaked at 10 GB in a base rebuild. A CDN that ignores the range fails the download.
 
 ### The restore image stays beside the base
 **Chose:** the whole image of the base's build stays in the VM host's container. A build that fails after the install tries again with it; one whose install fails deletes it, so the next try downloads it again. A rebuild of the same build, for a changed bake script, job script or Xcode, installs from it and downloads nothing. A newer build's image replaces it when its download starts. The log line of a sealed base gives the size of both.
