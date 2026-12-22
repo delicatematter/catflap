@@ -108,7 +108,7 @@ final class FakeEngine: Engine, @unchecked Sendable {
             Task {
                 try? await Task.sleep(for: delay)
                 await gate?.wait()
-                console.write(Data(prep.utf8))
+                try? console.write(contentsOf: Data(prep.utf8))
                 machine.stopped.open()
             }
             return machine
@@ -123,13 +123,13 @@ final class FakeEngine: Engine, @unchecked Sendable {
                     let end = lseek(config, 0, SEEK_END)
                     guard pread(config, &mark, mark.count, end - 4096) == mark.count, mark == Array("catflap-stop".utf8)
                     else { continue }
-                    console.write(Data("catflap-exit 143\n".utf8))
+                    try? console.write(contentsOf: Data("catflap-exit 143\n".utf8))
                     machine.stopped.open()
                     return
                 }
             }
         }
-        spec.console.write(Data(console.utf8))
+        try? spec.console.write(contentsOf: Data(console.utf8))
         if !hang { machine.stopped.open() }
         return machine
     }
@@ -137,7 +137,7 @@ final class FakeEngine: Engine, @unchecked Sendable {
     /// Boot `number`'s guest exits with `code`, as a job that ended.
     func exit(_ number: Int, code: Int32 = 0) {
         let (boot, machine) = lock.withLock { (_boots[number], _machines[number]) }
-        boot.spec.console.write(Data("catflap-exit \(code)\n".utf8))
+        try? boot.spec.console.write(contentsOf: Data("catflap-exit \(code)\n".utf8))
         machine.stopped.open()
     }
 }

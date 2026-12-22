@@ -178,6 +178,130 @@ extension VMSuites {
             await m.shutDown()
         }
 
+        /// A base build takes its slot from the supervisor, as the build does.
+        @Test func aDispatcherStartedAgainBesideABuildStartsOneMacOSJob() async throws {
+            let fixture = try Fixture()
+            try sealFakeBase(fixture)
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let engine = FakeEngine(hang: true)
+            let supervisor = fixture.supervisor(engine, mac: mac)
+            try await supervisor.macSlots.takeForBuild()
+            let first = try Served(engine: engine, fixture: fixture, supervisor: supervisor)
+            first.task.cancel()
+            _ = await first.task.result
+
+            let macOS = FakeScheduler(), gpu = FakeScheduler(), slots = FreeSlots()
+            let second = try Served(
+                engine: engine, schedulers: [GuestScheduler(macOS, guest: .macOS), GuestScheduler(gpu, guest: .macOSGPU)],
+                fixture: fixture, supervisor: supervisor, slots: slots)
+            try await waitFor { macOS.asked == 1 && gpu.asked == 1 }
+            #expect(slots.free(.macOS) == 1 && slots.building(.macOS) && !slots.building(.linux))
+            macOS.add("1")
+            try await waitFor { mac.boots.count == 1 }
+            gpu.add("2")
+            try await waitForAsync { await second.state().queued.map(\.job.text) == ["job 2"] }
+            #expect(mac.boots.count == 1)
+
+            supervisor.macSlots.endBuild()
+            try await waitFor { mac.boots.count == 2 }
+            #expect(!slots.building(.macOS))
+            await second.shutDown()
+        }
+
+        @Test func aPauseDoesNotHoldABuild() async throws {
+            let m = try MacServed()
+            await m.served.dispatcher.setPaused(true)
+            let slots = m.served.supervisor.macSlots
+            try await slots.takeForBuild()
+            #expect(slots.building && slots.free == Dispatcher<ManualClock>.macVMs - 1)
+            slots.endBuild()
+            #expect(slots.free == Dispatcher<ManualClock>.macVMs)
+            await m.shutDown()
+        }
+
+        @Test func aBuildGoesAheadOfAWaitingJobAndGivesItsSlotBack() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            let slots = m.served.supervisor.macSlots
+            try await waitFor { m.macOS.asked == 1 && m.gpu.asked == 1 }
+            m.macOS.add("1")
+            // Asked again while a slot was free, so job 3 is taken and waits for a slot.
+            try await waitFor { m.clones.count == 1 && m.macOS.asked == 2 }
+            m.gpu.add("2")
+            try await waitFor { m.clones.count == 2 }
+            let build = Task { try await slots.takeForBuild() }
+            try await waitFor { slots.buildsWaiting == 1 }
+            m.macOS.add("3")
+            try await waitForAsync { await m.served.state().queued.map(\.job.text) == ["job 3"] }
+
+            await m.served.dispatcher.stop(try #require(await m.served.state().vms.first { $0.job.text == "job 1" }?.id))
+            try await build.value
+            #expect(slots.building && m.clones.count == 2)
+            #expect(await m.served.state().queued.map(\.job.text) == ["job 3"])
+
+            slots.endBuild()
+            try await waitFor { m.clones.count == 3 }
+            await m.shutDown()
+        }
+
+        @Test func aBuildCancelledWhileItWaitsTakesNoSlot() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            let slots = m.served.supervisor.macSlots
+            m.macOS.add("1")
+            m.gpu.add("2")
+            try await waitFor { m.clones.count == 2 }
+            let build = Task { try await slots.takeForBuild() }
+            try await waitFor { slots.buildsWaiting == 1 }
+            build.cancel()
+            await #expect(throws: CancellationError.self) { try await build.value }
+            #expect(slots.buildsWaiting == 0)
+
+            await m.served.dispatcher.stop(try #require(await m.served.state().vms.first { $0.job.text == "job 1" }?.id))
+            try await waitFor { slots.free == 1 }
+            #expect(!slots.building)
+            m.macOS.add("3")
+            try await waitFor { m.clones.count == 3 }
+            await m.shutDown()
+        }
+
+        /// A cancel and a freed slot racing for one waiting build resume it once, and no slot is lost.
+        @Test func aCancelRacingAFreedSlotResumesAWaitingBuildOnce() async throws {
+            let slots = MacSlots()
+            #expect(slots.take() && slots.take())
+            for _ in 0..<500 {
+                let build = Task { try await slots.takeForBuild() }
+                try await waitFor { slots.buildsWaiting == 1 }
+                async let freed: Void = slots.give()
+                build.cancel()
+                await freed
+                if (try? await build.value) != nil { slots.endBuild() }
+                #expect(slots.free == 1 && !slots.building && slots.buildsWaiting == 0)
+                #expect(slots.take())
+            }
+        }
+
+        /// Stopping every VM, as Quit does, frees the slot a waiting build needs.
+        @Test func aBuildWaitingWhenTheDispatcherStopsGetsItsSlot() async throws {
+            let mac = FakeMacEngine()
+            mac.cloneHangs = true
+            let m = try MacServed(mac: mac)
+            let slots = m.served.supervisor.macSlots
+            m.macOS.add("1")
+            m.gpu.add("2")
+            try await waitFor { m.clones.count == 2 }
+            let build = Task { try await slots.takeForBuild() }
+            m.served.task.cancel()
+            _ = await m.served.task.result
+            try await build.value
+            #expect(slots.building && slots.free == 1)
+            slots.endBuild()
+            m.served.fixture.remove()
+        }
+
         /// What each scale set's capacity header counts as free.
         @Test func bothMacOSRunnersReadTheOneMacOSFreeCountAndAPauseReadsNone() async throws {
             let mac = FakeMacEngine()

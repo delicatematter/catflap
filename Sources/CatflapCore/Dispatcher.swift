@@ -135,7 +135,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public static var cleanupGrace: Duration { .seconds(10) }
     public static var diskRecheck: Duration { Supervisor.diskRecheck }
     /// Virtualization.framework runs at most two macOS guests at once.
-    public static var macVMs: Int { 2 }
+    public static var macVMs: Int { MacSlots.most }
     /// What a macOS guest runs: the base's runner, given `CATFLAP_OFFER`.
     static var macCommand: [String] { ["/usr/local/libexec/catflap-runner"] }
 
@@ -160,8 +160,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     /// Below zero after `apply` lowered the cap while more VMs ran.
     private var free: Int { didSet { publishSlots() } }
-    /// macOS guests have slots of their own, over both macOS runners.
-    private var macFree = Dispatcher.macVMs { didSet { publishSlots() } }
+    /// macOS guests have slots of their own, over both macOS runners and a base build.
+    private var macFree: Int { supervisor.macSlots.free }
     private let slots: FreeSlots
     private var macVMs: Set<UUID> = []
     /// The bytes each VM may still write: a Linux scratch disk whole, a macOS
@@ -218,7 +218,9 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     ) {
         self.slots = slots
         self.recheck = recheck
-        slots.set(linux: settings.maxVMs, mac: Self.macVMs, paused: false, low: [], stopping: false)
+        slots.set(
+            linux: settings.maxVMs, mac: supervisor.macSlots.free, building: supervisor.macSlots.building, paused: false,
+            low: [], stopping: false)
         self.ended = ended
         self.announce = announce
         self.supervisor = supervisor
@@ -232,6 +234,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         free = settings.maxVMs
         (states, publish) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         publish.yield(state)
+        supervisor.macSlots.onChange { [weak self] in Task { await self?.macSlotsChanged() } }
     }
 
     /// Runs the isolation check and prepares the base, then runs until
@@ -512,7 +515,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             // to the start, so none can start in between.
             let room = await readRoom(mac: mac)
             guard short(mac: mac, room) == nil else {
-                if mac { macFree += 1 } else { free += 1 }
+                if mac { supervisor.macSlots.give() } else { free += 1 }
                 setRoom(room)
                 // Catflap's own doing: it says nothing about the scheduler's next runner.
                 log("refused \(name: offer.label.cleaned.text): low on disk")
@@ -576,7 +579,9 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     // MARK: Slots
 
     private func publishSlots() {
-        slots.set(linux: free, mac: macFree, paused: state.paused, low: low, stopping: stopping)
+        slots.set(
+            linux: free, mac: macFree, building: supervisor.macSlots.building, paused: state.paused, low: low,
+            stopping: stopping)
         // The word only where the disk is what holds a job: a kind at its cap could start none anyway.
         let shown = low.contains { ($0 ? macFree : free) > 0 }
         if state.lowOnDisk != shown {
@@ -668,8 +673,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         defer { timer.cancel() }
         while true {
             if stopping || Task.isCancelled { return false }
-            if mac, macFree > 0 {
-                macFree -= 1
+            if mac, supervisor.macSlots.take() {
+                publishSlots()
                 return true
             }
             if !mac, free > 0 {
@@ -683,7 +688,18 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     private func releaseSlot(_ id: UUID) {
         disks[id] = nil
-        if macVMs.remove(id) != nil { macFree += 1 } else { free += 1 }
+        if macVMs.remove(id) != nil {
+            supervisor.macSlots.give()
+            publishSlots()
+        } else {
+            free += 1
+        }
+        wakeAll()
+    }
+
+    /// A base build took or gave back a macOS slot.
+    private func macSlotsChanged() {
+        publishSlots()
         wakeAll()
     }
 

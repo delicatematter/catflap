@@ -261,6 +261,7 @@ struct Served {
     /// The dispatcher's look at the disk each `diskRecheck`, on a clock of its own.
     let diskClock = ManualClock()
     let dispatcher: Dispatcher<ManualClock>
+    let supervisor: Supervisor
     let task: Task<Void, Error>
 
     init(
@@ -283,6 +284,7 @@ struct Served {
         let logged = logged, clock = clock, diskClock = diskClock
         var supervisor = supervisor ?? fixture.supervisor(engine)
         supervisor.freeDisk = { try await space.read() }
+        self.supervisor = supervisor
         dispatcher = Dispatcher(
             supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers ?? [fake],
             clock: clock, check: { check }, log: { logged.add($0) },

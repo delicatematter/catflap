@@ -19,7 +19,8 @@ struct GitHubServed {
         maxVMs: Int = 2, name: String = "catflap-test", accepts: [String]? = nil,
         group: String = GitHubTarget.defaultGroup, engine: FakeEngine = FakeEngine(hang: true),
         pollGap: Duration = .zero, hold: TimeInterval = 0.2, command: [String] = Settings.standard.command,
-        createdHere: Bool = false, memory: ScaleSetMemory = ScaleSetMemory(file: nil),
+        createdHere: Bool = false, memory: ScaleSetMemory = ScaleSetMemory(file: nil), building: Bool = false,
+        lowOnDisk: Bool = false,
         before: (StandInGitHub) -> Void = { _ in }
     ) throws {
         github = try StandInGitHub()
@@ -33,7 +34,7 @@ struct GitHubServed {
         if createdHere { try memory.remember(github.scaleSetID, for: target) }
         scheduler = GitHubScheduler(
             target: target, token: github.pat, freeSlots: { slots.free(.linux) }, paused: { slots.paused },
-            clock: clock, pollGap: pollGap, memory: memory, log: { logged.add($0) })
+            lowOnDisk: { lowOnDisk }, building: { building }, clock: clock, pollGap: pollGap, memory: memory, log: { logged.add($0) })
         served = try Served(
             maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command, slots: slots)
     }
@@ -500,6 +501,27 @@ extension VMSuites {
             try await waitForAsync { await g.state().connections == [.connected] }
             #expect(g.github.createdLabels.count == 2)
             #expect(g.github.count("POST", "/runnerscalesets/8/sessions") == 1)
+            await g.shutDown()
+        }
+
+        @Test func aJobWaitingBesideABaseBuildSaysSo() async throws {
+            let g = try GitHubServed(maxVMs: 1, building: true)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 2)])
+            try await waitFor { g.jobBoots.count == 1 }
+            try await g.waitForPolls(2)
+            #expect(g.logged.lines.contains("github: job 2 waits: macOS base is being built"), "\(g.logged.lines)")
+            await g.shutDown()
+        }
+
+        /// The owner can free disk; he cannot speed up a build.
+        @Test func aJobWaitingBesideABuildWhileLowOnDiskSaysLowOnDisk() async throws {
+            let g = try GitHubServed(maxVMs: 1, building: true, lowOnDisk: true)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 1), g.github.job("JobAssigned", 2)])
+            try await waitFor { g.jobBoots.count == 1 }
+            try await g.waitForPolls(2)
+            #expect(g.logged.lines.contains("github: job 2 waits: low on disk"), "\(g.logged.lines)")
             await g.shutDown()
         }
 
@@ -1063,6 +1085,25 @@ extension VMSuites {
             try await waitFor { g.jobBoots.count == 3 }
             try await g.waitForPolls(3)
             #expect(g.jobBoots.count == 3, "booted: it waits for a job")
+            await g.shutDown()
+        }
+
+        /// Seen live: the one working runner of the set kept starting jobs while the others failed at once.
+        @Test func aJobStartingOnARunnerFromBeforeTheFailureDoesNotEndThePause() async throws {
+            let g = try GitHubServed(maxVMs: 3, engine: FakeEngine(hang: true, failBoots: [2]))
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 101)])
+            try await waitFor { g.jobBoots.count == 1 }
+            let first = try #require(g.github.runnerNames.first)
+            g.github.assignWithoutMessage([102])
+            g.github.push([])
+            try await waitFor { g.jobBoots.count == 2 && g.github.removedRunners.count == 1 }
+
+            g.github.push([g.github.job("JobStarted", 101, runner: first)])
+            try await g.waitForPolls(3)
+            #expect(g.jobBoots.count == 2)
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.jobBoots.count == 3 }
             await g.shutDown()
         }
 

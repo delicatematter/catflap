@@ -42,6 +42,8 @@ public protocol Baker: Sendable {
 /// and the image.
 public actor MacBase {
     public enum Step: String, Sendable, CaseIterable {
+        /// Waiting for a macOS slot.
+        case queued = "Queued"
         case downloading = "Downloading", installing = "Installing", copyingXcode = "Copying Xcode"
         case settingUp = "Setting up", baking = "Baking"
     }
@@ -231,6 +233,10 @@ public actor MacBase {
             try await download(image, size: imageSize)
             took("downloaded")
         }
+        // One slot for the whole build, so a busy macOS set cannot hold it back between steps.
+        let slots = parts.supervisor.macSlots
+        try await slots.takeForBuild { [self] in show(Progress(step: .queued, percent: nil)) }
+        defer { slots.endBuild() }
         show(Progress(step: .installing, percent: 0))
         do {
             try await vm(.macInstall, build, config: Data(), limit: Self.installLimit) { [self] data in

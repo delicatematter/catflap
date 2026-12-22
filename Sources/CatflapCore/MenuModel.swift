@@ -99,6 +99,7 @@ public struct MenuModel: Sendable, Equatable {
         init(_ step: MacBase.Step) {
             self =
                 switch step {
+                case .queued: .queued
                 case .downloading: .downloading
                 case .installing: .installing
                 case .copyingXcode: .copyingXcode

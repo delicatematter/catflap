@@ -64,7 +64,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Offer | `Offer` | One waiting job from a scheduler: an id, a label to show, and bytes for the VM's config disk. |
 | Job label | `JobLabel` | What a scheduler tells of a job, to show: repository, name, job ref and run. |
 | Job ref | `JobLabel.ref` | `#2903` when a job runs for a pull request, else its branch or tag. Shown after the name on a row ([menubar.md](menubar.md)). |
-| Slot | `Dispatcher`, `FreeSlots` | Room for one VM under the settings' most VMs at once. An offer is taken only while one is free. `FreeSlots` is the copy of the free count that schedulers read. |
+| Slot | `Dispatcher`, `MacSlots`, `FreeSlots` | Room for one VM: a Linux one under the settings' most VMs at once, or one of the Mac's two macOS guests, which a base build also takes. An offer is taken only while one is free. `FreeSlots` is the copy of the free counts that schedulers read. |
 | Dispatcher | `Dispatcher` | Asks schedulers for offers while a slot is free, runs each in a fresh VM, and publishes the state the menu shows. |
 | Settings | `Settings`, `SettingsFile`, `catflap serve --config` | What `catflap serve` and the menu bar app run: image, setup script, command, VM size, limits, most VMs at once, and the schedulers. Holds no secret. |
 | Ending | `Ending` | How an offer's VM ended, as its scheduler hears it: an outcome, stopped by Catflap, failed, or runner lost. |

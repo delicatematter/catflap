@@ -63,7 +63,8 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
             lock.withLock { _bakeDone = done }
             Task {
                 await done.wait()
-                console.write(Data("catflap-exit 0\n".utf8))
+                // A real VM writes nothing once stopped; this one can outlive its run and find the console closed.
+                try? console.write(contentsOf: Data("catflap-exit 0\n".utf8))
                 machine.stopped.open()
             }
         } else {
@@ -80,7 +81,7 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
                     try? await Task.sleep(for: .milliseconds(20))
                 }
                 if hangs { return }
-                console.write(Data(line.utf8))
+                try? console.write(contentsOf: Data(line.utf8))
                 machine.stopped.open()
             }
         }
@@ -296,6 +297,40 @@ extension VMSuites {
             #expect(try await m.supervisor.leftovers().isEmpty)
         }
 
+        @Test func aBuildHoldsOneMacOSSlotThroughEveryStepAndGivesItBack() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            let slots = m.supervisor.macSlots, held = Collected()
+            m.base.onProgress { [base = m.base] in
+                if let p = base.progress { held.append(Data("\(p.step.rawValue) \(slots.free) \(slots.building)\n".utf8)) }
+            }
+
+            #expect(await m.base.refresh())
+
+            let lines = held.text.split(separator: "\n").filter { !$0.hasPrefix("Downloading") }
+            // Each step shows before its VM starts, so a slot per step would read 2 free here.
+            #expect(lines.contains("Setting up 1 true") && lines.contains("Baking 1 true"), "\(lines)")
+            #expect(lines.allSatisfy { $0.hasSuffix(" 1 true") }, "\(lines)")
+            #expect(slots.free == 2 && !slots.building)
+        }
+
+        @Test func aBuildWaitingForASlotReadsQueuedAndGoesAheadOfAJob() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            let slots = m.supervisor.macSlots
+            #expect(slots.take() && slots.take())
+            let refresh = Task { await m.base.refresh() }
+            // Shown only once the build is queued.
+            try await eventually { m.base.progress?.step == .queued }
+            #expect(slots.buildsWaiting == 1)
+
+            slots.give()
+            #expect(!slots.take(), "the build took the freed slot")
+            #expect(await refresh.value)
+            #expect(slots.free == 1)
+            slots.give()
+        }
+
         @Test func aSealedBaseIsReadOnlyAndACloneHasAFreshIdentifierAndNoNamedFiles() async throws {
             let m = try Mac()
             defer { m.remove() }
@@ -442,6 +477,28 @@ extension VMSuites {
             try await eventually { m.base.ready }
             #expect(m.files == ["26C62.ipsw", "base-26C62"])
             await m.base.turn(false)
+        }
+
+        /// It holds no slot while it waits for room, and reads Queued only once it waits for a slot.
+        @Test func aBuildHeldForDiskThenWaitsForASlot() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            let slots = m.supervisor.macSlots
+            #expect(slots.take() && slots.take())
+            m.space.set(gib: 0)
+            await m.base.turn(true)
+            try await eventually { m.lines.text.contains("macOS base: low on disk") }
+            #expect(slots.buildsWaiting == 0 && m.base.progress == nil)
+
+            m.space.set(gib: 1000)
+            try await eventually { m.base.progress?.step == .queued }
+            #expect(slots.buildsWaiting == 1 && m.engine.boots.isEmpty)
+
+            slots.give()
+            try await eventually { m.base.ready }
+            #expect(slots.free == 1 && !slots.building)
+            await m.base.turn(false)
+            slots.give()
         }
 
         @Test func turningItOffDeletesTheBaseAndTheImage() async throws {

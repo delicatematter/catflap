@@ -113,6 +113,95 @@ final class HostLoss: Sendable {
     }
 }
 
+/// The Mac's macOS guests: Virtualization.framework runs at most two at once.
+/// One count for everything a supervisor runs, so a dispatcher started again
+/// still counts a base build that outlived the one before it.
+final class MacSlots: Sendable {
+    static let most = 2
+
+    private struct State {
+        var free = MacSlots.most
+        var building = false
+        var builds: [(id: UUID, c: CheckedContinuation<Void, Error>)] = []
+        var changed: @Sendable () -> Void = {}
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var free: Int { state.withLock { $0.free } }
+    /// A base build holds a slot.
+    var building: Bool { state.withLock { $0.building } }
+
+    /// Called after each change of `free` or `building`. One dispatcher at a time listens.
+    func onChange(_ f: @escaping @Sendable () -> Void) { state.withLock { $0.changed = f } }
+
+    /// A job's slot, if one is free.
+    func take() -> Bool {
+        let changed = state.withLock { s -> (@Sendable () -> Void)? in
+            guard s.free > 0 else { return nil }
+            s.free -= 1
+            return s.changed
+        }
+        changed?()
+        return changed != nil
+    }
+
+    /// A slot freed while a build waits goes to the build, ahead of any job.
+    func give() {
+        let (build, changed) = state.withLock { s in
+            if s.builds.isEmpty {
+                s.free = min(s.free + 1, Self.most)
+                return (nil as CheckedContinuation<Void, Error>?, s.changed)
+            }
+            s.building = true
+            return (s.builds.removeFirst().c, s.changed)
+        }
+        build?.resume()
+        changed()
+    }
+
+    /// A base build's slot, for the whole build: it waits ahead of any job.
+    /// `waiting` is called once it is queued. `endBuild` gives the slot back.
+    func takeForBuild(waiting: @Sendable () -> Void = {}) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                // Decided under the lock: once queued, only `give` or `onCancel` resumes it.
+                let (took, changed) = state.withLock { s -> (Bool?, @Sendable () -> Void) in
+                    if Task.isCancelled { return (false, {}) }
+                    guard s.free > 0 else {
+                        s.builds.append((id, c))
+                        return (nil, {})
+                    }
+                    s.free -= 1
+                    s.building = true
+                    return (true, s.changed)
+                }
+                switch took {
+                case true?:
+                    c.resume()
+                    changed()
+                case false?: c.resume(throwing: CancellationError())
+                case nil: waiting()
+                }
+            }
+        } onCancel: {
+            let queued = state.withLock { s -> CheckedContinuation<Void, Error>? in
+                guard let i = s.builds.firstIndex(where: { $0.id == id }) else { return nil }
+                return s.builds.remove(at: i).c
+            }
+            queued?.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Builds waiting for a slot.
+    var buildsWaiting: Int { state.withLock { $0.builds.count } }
+
+    func endBuild() {
+        state.withLock { $0.building = false }
+        give()
+    }
+}
+
 /// Runs VMs in the VM host, each with one relay and a console here, on this
 /// process's clock, and nothing a job wrote left afterwards on any path out.
 public struct Supervisor: Sendable {
@@ -132,6 +221,7 @@ public struct Supervisor: Sendable {
     /// GitHub; one powered off leaves it in progress for minutes. Zero: no ask.
     var stopGrace: Duration = .zero
     let loss = HostLoss()
+    let macSlots = MacSlots()
     /// The relays of the runs going on now: not leftovers.
     let liveRelays = OSAllocatedUnfairLock(initialState: Set<pid_t>())
 

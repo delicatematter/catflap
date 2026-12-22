@@ -19,6 +19,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private let freeSlots: @Sendable () -> Int
     private let paused: @Sendable () -> Bool
     private let lowOnDisk: @Sendable () -> Bool
+    /// A macOS base build holds a slot of this set's guest.
+    private let building: @Sendable () -> Bool
     private let clock: C
     private let log: @Sendable (String) -> Void
     private let http: GitHubHTTP
@@ -49,6 +51,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// After a runner ended with no job in another way, no counted runner starts before this.
     private var retryAt: C.Instant?
     private var retry = Backoff(first: .seconds(5), most: .seconds(120))
+    /// How many hold-offs came so far.
+    private var holds = 0
     /// Runs the pump when `retryAt` passes: the next poll answer can be 50 s away.
     private var wake: Task<Void, Never>?
     /// The first poll has answered, so a job its batch names gets a named runner.
@@ -90,6 +94,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         /// Handed to the dispatcher, so it will hear how the VM ended.
         var handed = false
         var result = JobResult.unknown
+        /// `holds` when it was made.
+        var holds = 0
     }
 
     private struct Signal: Hashable {
@@ -100,17 +106,19 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     public init(
         target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int,
         paused: @escaping @Sendable () -> Bool = { false }, lowOnDisk: @escaping @Sendable () -> Bool = { false },
-        clock: C, memory: ScaleSetMemory, log: @escaping @Sendable (String) -> Void
+        building: @escaping @Sendable () -> Bool = { false }, clock: C, memory: ScaleSetMemory,
+        log: @escaping @Sendable (String) -> Void
     ) {
         self.init(
-            target: target, token: token, freeSlots: freeSlots, paused: paused, lowOnDisk: lowOnDisk, clock: clock,
-            pollGap: .seconds(1), memory: memory, log: log)
+            target: target, token: token, freeSlots: freeSlots, paused: paused, lowOnDisk: lowOnDisk,
+            building: building, clock: clock, pollGap: .seconds(1), memory: memory, log: log)
     }
 
     init(
         target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int,
         paused: @escaping @Sendable () -> Bool = { false }, lowOnDisk: @escaping @Sendable () -> Bool = { false },
-        clock: C, pollGap: Duration, memory: ScaleSetMemory, log: @escaping @Sendable (String) -> Void
+        building: @escaping @Sendable () -> Bool = { false }, clock: C, pollGap: Duration, memory: ScaleSetMemory,
+        log: @escaping @Sendable (String) -> Void
     ) {
         self.pollGap = pollGap
         self.memory = memory
@@ -119,6 +127,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         self.freeSlots = freeSlots
         self.paused = paused
         self.lowOnDisk = lowOnDisk
+        self.building = building
         self.clock = clock
         self.log = { log("github: \($0)") }
         http = GitHubHTTP(hosts: target.hosts)
@@ -401,6 +410,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     }
 
     private func holdOff() {
+        holds += 1
         let at = clock.now.advanced(by: retry.next())
         retryAt = at
         wake?.cancel()
@@ -448,8 +458,11 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                 runners[name]?.label = label
             }
             runners[name]?.started = true
-            retry.reset()
-            retryAt = nil
+            // A runner from before the latest hold-off says nothing about whether the next VM can start.
+            if runners[name]?.holds == holds {
+                retry.reset()
+                retryAt = nil
+            }
             fire(Signal(runner: name, done: false))
         case "JobCompleted":
             forget(id)
@@ -522,7 +535,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private func makeOffer(_ job: Waiting?) async {
         let name = "catflap-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
         // Held before the call, so a JobAssigned that comes meanwhile adds no second runner.
-        runners[name] = Runner(job: job?.job)
+        runners[name] = Runner(job: job?.job, holds: holds)
         do {
             let (config, registration) = try await generateConfig(name)
             // Over already: GitHub named it in a `JobCompleted` while the config came.
@@ -652,7 +665,10 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     /// One line per job that waits after a batch, so a silent wait explains itself.
     private func logWaiting() {
-        let why = paused() ? "paused" : lowOnDisk() ? "low on disk" : waiter == nil ? "no VM slot" : "one job at a time"
+        // Low on disk before the build: the owner can act on that one.
+        let why =
+            paused() ? "paused" : lowOnDisk() ? "low on disk"
+            : waiter == nil ? (building() ? "macOS base is being built" : "no VM slot") : "one job at a time"
         for job in assigned + available where !loggedWaiting.contains(job.job) {
             loggedWaiting.insert(job.job)
             log("job \(job.request) waits: \(why)")
