@@ -69,6 +69,22 @@ job_root() { # root script
 	exec unshare -m sh -c 'cd "$1" && mount --move . / && exec chroot . /bin/sh "$2"' sh "$1" "$2"
 }
 
+# Runs the job and returns its status. A stop the Mac marks in the config
+# disk's last block sends the job TERM. The watcher outlives the job, so it
+# writes nothing: a read cut short by poweroff would print an error after the
+# exit line, which then would not count.
+run_job() { # root script
+	job_root "$1" "$2" 0<&0 &
+	job=$!
+	(
+		until [ "$(blockdev --flushbufs /dev/vdc && tail -c 4096 /dev/vdc | head -c 12)" = catflap-stop ]; do
+			sleep 1
+		done
+		kill -TERM $job
+	) >/dev/null 2>&1 &
+	wait $job
+}
+
 ip link set lo up
 ip link set eth0 up
 ip addr add 192.168.127.2/24 dev eth0
@@ -150,17 +166,7 @@ run)
 			config /dev/vdc
 		} >/mnt/dev/shm/.catflap-job
 	) || finish 125
-	# A stop the Mac marks in the config disk's last block sends the job TERM;
-	# the VM ends when the job does.
-	job_root /mnt /dev/shm/.catflap-job 0<&0 &
-	job=$!
-	(
-		until [ "$(blockdev --flushbufs /dev/vdc && tail -c 4096 /dev/vdc | head -c 12)" = catflap-stop ]; do
-			sleep 1
-		done
-		kill -TERM $job
-	) &
-	wait $job
+	run_job /mnt /dev/shm/.catflap-job
 	finish $?
 	;;
 check)

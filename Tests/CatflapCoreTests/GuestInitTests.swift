@@ -260,3 +260,52 @@ struct NamespaceRoot {
         #expect(asked.last?.hasPrefix("mount") == true)
     }
 }
+
+/// The guest init's `run_job`, then the exit line, as the run mode ends.
+/// Stand-ins: `job_root` waits until the stop watcher has read the config disk
+/// once, then exits 3; `tail` prints the read error that a poweroff causes,
+/// and the stop mark once the exit line is out, so the watcher ends.
+@Suite struct GuestRunJobTests {
+    @Test func theStopWatcherWritesNothingSoTheExitLineStaysLast() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "catflap-runjob-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir.appending(path: "bin"), withIntermediateDirectories: true)
+        let d = dir.path
+        let stands = [
+            "blockdev": "exit 0\n",
+            "tail": "echo 'tail: read error: I/O error' >&2\ntouch '\(d)/read'\n[ ! -f '\(d)/ended' ] || echo catflap-stop\n",
+        ]
+        for (name, body) in stands {
+            let url = dir.appending(path: "bin/\(name)")
+            try ("#!/bin/sh\n" + body).write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let initScript = try String(contentsOf: repo.appending(path: "guest/init"), encoding: .utf8)
+        guard let start = initScript.range(of: "run_job() {"),
+            let end = initScript.range(of: "\n}\n", range: start.upperBound..<initScript.endIndex)
+        else { throw CatflapError("no run_job in the guest init") }
+        let script = """
+            job_root() { until [ -f '\(d)/read' ]; do sleep 0.01; done; exit 3; }
+            \(initScript[start.lowerBound..<end.upperBound])
+            run_job /mnt /job
+            code=$?
+            printf '\\ncatflap-exit %s\\n' $code
+            touch '\(d)/ended'
+
+            """
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+        sh.arguments = ["-c", script]
+        sh.environment = ["PATH": "\(d)/bin:/usr/bin:/bin"]
+        let out = Pipe()
+        sh.standardOutput = out
+        sh.standardError = out
+        try sh.run()
+        // Ends when every writer has closed the console, the watcher included.
+        let console = out.fileHandleForReading.readDataToEndOfFile()
+        sh.waitUntilExit()
+        #expect(String(decoding: console, as: UTF8.self) == "\ncatflap-exit 3\n")
+    }
+}
