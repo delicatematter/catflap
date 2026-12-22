@@ -1,6 +1,6 @@
 # CI
 
-Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, with read-only permissions and no secret. The Linux jobs ask for `catflap`, this Mac only, until they are proven on the Kubernetes runner that also carries `catflap-linux`. A newer push to a pull request cancels the older run.
+Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, with read-only permissions and no secret. The Linux jobs ask for `catflap-linux`, which this Mac and the Kubernetes runner both carry. A newer push to a pull request cancels the older run.
 
 ### Linux checks run in a job container
 **Chose:** the `relay` job (gofmt, vet, test) runs in `golang:1`, the `shell` job (syntax, shellcheck) in `buildpack-deps:scm` with the newest shellcheck release. Both images are multi-arch and unpinned.

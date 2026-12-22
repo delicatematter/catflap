@@ -18,7 +18,7 @@ concurrency:
 jobs:
   relay:
     name: relay (gofmt, vet, test)
-    runs-on: catflap
+    runs-on: catflap-linux
     timeout-minutes: 15
     container: golang:1
     defaults:
@@ -40,7 +40,7 @@ jobs:
 
   shell:
     name: shell (syntax, shellcheck)
-    runs-on: catflap
+    runs-on: catflap-linux
     timeout-minutes: 10
     container: buildpack-deps:scm
     steps:
