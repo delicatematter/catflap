@@ -65,5 +65,5 @@ Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `1
 ### The forwarders are vendored and changed
 **Chose:** the packages from gvisor-tap-vsock live in `relay/third_party/` with upstream's license and a NOTICE that lists each change.
 **Over:** the upstream module unchanged.
-**Because:** every dial must go through the deny check, and the ICMP forwarder, NAT table, EC2 metadata switch and port forwarder had to go. Decided while building.
+**Because:** every dial must go through the deny check, and the ICMP forwarder, NAT table, EC2 metadata switch and port forwarder had to go. The changes also cap flows and their buffers ([limits.md](limits.md#the-relay-caps-a-vms-flows)). Decided while building.
 **Revisit if:** upstream offers a dial hook and a way to leave those parts out.

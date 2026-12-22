@@ -68,6 +68,9 @@ func Serve(ctx context.Context, conn net.Conn, with ...func(*stack.Stack)) error
 	}
 	s.SetRouteTable([]tcpip.Route{{Destination: sn, NIC: 1}})
 
+	if err := forwarder.SetBuffers(s); err != nil {
+		return err
+	}
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, forwarder.TCP(s).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, forwarder.UDP(s).HandlePacket)
 

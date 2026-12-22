@@ -287,3 +287,34 @@ func TestAnAllowedAddressIsPublicIPv4OffTheMacsNetworks(t *testing.T) {
 		t.Fatal("no address was allowed: the test proves nothing")
 	}
 }
+
+func TestADialThatWaitsTooLongForARouteCheckIsRefused(t *testing.T) {
+	saved := routePermits
+	t.Cleanup(func() { routePermits = saved })
+	routePermits = make(chan struct{}, 1)
+	routePermits <- struct{}{}
+	looked := false
+	standIn(t, nil, oneWayOut)
+	route = func(netip.Prefix) (int, error) {
+		looked = true
+		return 7, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	c, err := Dial(ctx, "udp", "1.1.1.1:53")
+	if err == nil {
+		c.Close()
+		t.Fatal("the dial went through without a route check")
+	}
+	if !errors.Is(err, ErrRefused) {
+		t.Errorf("%v, want ErrRefused", err)
+	}
+	if looked {
+		t.Error("the route was looked up past the permits")
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("the dial waited %v past its context", waited)
+	}
+}

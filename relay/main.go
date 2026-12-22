@@ -9,12 +9,16 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/delicatematter/catflap/relay/bake"
+	"github.com/delicatematter/catflap/relay/deny"
+	"github.com/delicatematter/catflap/relay/third_party/gvisor-tap-vsock/forwarder"
 	"github.com/delicatematter/catflap/relay/third_party/gvisor-tap-vsock/network"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -26,6 +30,9 @@ func main() {
 	baking := flag.Bool("bake", false, "serve DHCP and join descriptor 4 to the guest's SSH port")
 	flag.Parse()
 	log.SetLevel(log.WarnLevel)
+	if err := capOpenFiles(openFiles); err != nil {
+		log.Fatalf("open-file limit: %v", err)
+	}
 	conn, err := net.FileConn(os.NewFile(3, "vm"))
 	if err != nil {
 		log.Fatalf("fd 3: %v", err)
@@ -51,6 +58,26 @@ func main() {
 		with = append(with, func(s *stack.Stack) { bake.Serve(ctx, s, app) })
 	}
 	log.Fatal(network.Serve(ctx, conn, with...))
+}
+
+// openFiles is what the relay can hold at once: one host socket per flow, the
+// routing sockets deny opens at once, and 64 for the relay's own. Its own are
+// under ten: stdio, the VM socket, the bake stream and the Go runtime's.
+const openFiles = forwarder.MaxTCPFlows + forwarder.MaxUDPFlows + deny.MaxRouteSockets + 64
+
+// capOpenFiles sets the soft and hard limit to n. A lowered hard limit cannot
+// be raised again. A hard limit already below n is an error: the caps would
+// not hold.
+func capOpenFiles(n uint64) error {
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		return err
+	}
+	if lim.Max < n {
+		return fmt.Errorf("the hard limit is %d, and the flow caps need %d", lim.Max, n)
+	}
+	lim.Max, lim.Cur = n, n
+	return syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim)
 }
 
 // watchParent returns at the first tick on which parent() is no longer start.

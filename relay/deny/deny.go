@@ -105,6 +105,14 @@ func onLink(addr netip.Addr) bool {
 
 var errNoRoute = errors.New("no route")
 
+// MaxRouteSockets is the most dials that check routes at once, so the relay's
+// open files stay countable. A dial holds one routing socket at a time, each
+// for a second at most. A dial past the count waits, until its context ends.
+const MaxRouteSockets = 64
+
+// routePermits is a variable so tests can stand in a smaller count.
+var routePermits = make(chan struct{}, MaxRouteSockets)
+
 // The kernel's routing table: the index of the interface its route for dst
 // leaves through. A /32 asks for the route the kernel would use for that
 // address, a shorter prefix for exactly that route. A variable so tests can
@@ -148,7 +156,7 @@ func leaves(addr netip.Addr) (int, bool) {
 	return out, true
 }
 
-var dialer = net.Dialer{Control: control}
+var dialer = net.Dialer{ControlContext: control}
 
 // Dial connects like net.Dialer.DialContext. The check runs on the address the
 // socket is about to connect to, after any name lookup, so a name or an alias
@@ -164,12 +172,18 @@ func Allowed(addr netip.Addr) bool {
 	return ok
 }
 
-func control(_, address string, c syscall.RawConn) error {
+func control(ctx context.Context, _, address string, c syscall.RawConn) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return ErrRefused
 	}
+	select {
+	case routePermits <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrRefused, ctx.Err())
+	}
 	out, ok := leaves(ap.Addr())
+	<-routePermits
 	if !ok {
 		return ErrRefused
 	}

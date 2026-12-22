@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 var routeSeq atomic.Int32
@@ -24,9 +25,9 @@ func kernelRoute(dst netip.Prefix) (int, error) {
 		return 0, err
 	}
 	defer syscall.Close(fd)
-	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 1}); err != nil {
-		return 0, err
-	}
+	// One second for the whole lookup: the read timeout restarts on every
+	// other process's message, so each read gets only what is left.
+	deadline := time.Now().Add(time.Second)
 
 	seq := routeSeq.Add(1)
 	addrs := int32(syscall.RTA_DST | syscall.RTA_IFP)
@@ -56,6 +57,14 @@ func kernelRoute(dst netip.Prefix) (int, error) {
 	pid := int32(os.Getpid())
 	buf := make([]byte, 2048)
 	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return 0, syscall.ETIMEDOUT
+		}
+		tv := syscall.NsecToTimeval(left.Nanoseconds())
+		if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
+			return 0, err
+		}
 		n, err := syscall.Read(fd, buf)
 		if err != nil {
 			return 0, err

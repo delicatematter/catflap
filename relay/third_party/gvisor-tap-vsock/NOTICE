@@ -11,6 +11,23 @@ forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
 - The NAT table, the EC2 metadata switch and the port forwarder are removed.
 - A refused UDP dial logs at debug level, not error.
 - TCP closes its outbound connection if the VM side fails.
+- TCP and UDP each carry at most 1,024 flows at once (slots.go, Catflap's
+  own). Past that a new TCP connection gets a reset and a new UDP flow is
+  dropped. A UDP flow takes its place after its endpoint is made.
+- tcp.go and udp.go build their forwarders in tcpForwarder and udpForwarder,
+  which take the places, the UDP idle time and the dial, so tests can pass
+  their own.
+- NewUDPProxy takes the idle time and wraps its listener in
+  autoStoppingListener itself; the listener takes the idle time too. The
+  UDPConnTrackTimeout constant is removed. A UDP flow ends after 30 s idle,
+  not 90 s.
+- A UDP flow closes its proxy, and so its host socket, when it ends (p.Close()
+  in place of ep.Close()), before it frees its place.
+- A UDP proxy whose dial fails with nothing tracked stops at once. A UDP dial
+  gives up after 5 s.
+- The UDP reply loop closes its host socket before it leaves the table.
+- TCP connections get a fixed 256 KiB send and receive buffer, and UDP flows
+  a 64 KiB receive buffer (buffers.go, Catflap's own; set from network/).
 
 network/ replaces upstream pkg/virtualnetwork with only the gateway and the
 TCP and UDP forwarders: no ICMP, no DNS or DHCP server, no NAT, no port

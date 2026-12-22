@@ -18,8 +18,6 @@ import (
 )
 
 const (
-	// UDPConnTrackTimeout is the timeout used for UDP connection tracking
-	UDPConnTrackTimeout = 90 * time.Second
 	// UDPBufSize is the buffer size for the UDP proxy
 	UDPBufSize = 65507
 )
@@ -57,28 +55,32 @@ type UDPProxy struct {
 	dialer         func(from net.Addr) (net.Conn, error)
 	connTrackTable connTrackMap
 	connTrackLock  sync.Mutex
+	idle           time.Duration
 }
 
-// NewUDPProxy creates a new UDPProxy.
-func NewUDPProxy(listener udpConn, dialer func(from net.Addr) (net.Conn, error)) (*UDPProxy, error) {
+// NewUDPProxy creates a new UDPProxy. It stops once nothing crossed the
+// listener for idle.
+func NewUDPProxy(listener udpConn, idle time.Duration, dialer func(from net.Addr) (net.Conn, error)) (*UDPProxy, error) {
 	return &UDPProxy{
-		listener:       listener,
+		listener:       &autoStoppingListener{underlying: listener, idle: idle},
 		connTrackTable: make(connTrackMap),
 		dialer:         dialer,
+		idle:           idle,
 	}, nil
 }
 
 func (proxy *UDPProxy) replyLoop(proxyConn net.Conn, clientAddr net.Addr, clientKey *connTrackKey) {
 	defer func() {
+		// Closed before it leaves the table, so a new dial never runs beside it.
+		proxyConn.Close()
 		proxy.connTrackLock.Lock()
 		delete(proxy.connTrackTable, *clientKey)
 		proxy.connTrackLock.Unlock()
-		proxyConn.Close()
 	}()
 
 	readBuf := make([]byte, UDPBufSize)
 	for {
-		_ = proxyConn.SetReadDeadline(time.Now().Add(UDPConnTrackTimeout))
+		_ = proxyConn.SetReadDeadline(time.Now().Add(proxy.idle))
 	again:
 		read, err := proxyConn.Read(readBuf)
 		if read == 0 && err == nil {
@@ -90,8 +92,7 @@ func (proxy *UDPProxy) replyLoop(proxyConn net.Conn, clientAddr net.Addr, client
 				// This will happen if the last write failed
 				// (e.g: nothing is actually listening on the
 				// proxied port on the container), ignore it
-				// and continue until UDPConnTrackTimeout
-				// expires:
+				// and continue until the idle time passes:
 				goto again
 			}
 			return
@@ -128,7 +129,13 @@ func (proxy *UDPProxy) Run() {
 			proxyConn, err = proxy.dialer(from)
 			if err != nil {
 				log.Debugf("Can't proxy a datagram to udp: %s\n", err)
+				// With nothing tracked, stop: else every datagram the VM
+				// sends to a refused address keeps the flow's place.
+				empty := len(proxy.connTrackTable) == 0
 				proxy.connTrackLock.Unlock()
+				if empty {
+					break
+				}
 				continue
 			}
 			proxy.connTrackTable[*fromKey] = proxyConn
@@ -136,7 +143,7 @@ func (proxy *UDPProxy) Run() {
 		}
 		proxy.connTrackLock.Unlock()
 		for i := 0; i != read; {
-			_ = proxyConn.SetReadDeadline(time.Now().Add(UDPConnTrackTimeout))
+			_ = proxyConn.SetReadDeadline(time.Now().Add(proxy.idle))
 			written, err := proxyConn.Write(readBuf[i:read])
 			if err != nil {
 				log.Errorf("Can't proxy a datagram to udp: %s\n", err)
@@ -167,15 +174,16 @@ type udpConn interface {
 
 type autoStoppingListener struct {
 	underlying udpConn
+	idle       time.Duration
 }
 
 func (l *autoStoppingListener) ReadFrom(b []byte) (int, net.Addr, error) {
-	_ = l.underlying.SetReadDeadline(time.Now().Add(UDPConnTrackTimeout))
+	_ = l.underlying.SetReadDeadline(time.Now().Add(l.idle))
 	return l.underlying.ReadFrom(b)
 }
 
 func (l *autoStoppingListener) WriteTo(b []byte, addr net.Addr) (int, error) {
-	_ = l.underlying.SetReadDeadline(time.Now().Add(UDPConnTrackTimeout))
+	_ = l.underlying.SetReadDeadline(time.Now().Add(l.idle))
 	return l.underlying.WriteTo(b, addr)
 }
 
