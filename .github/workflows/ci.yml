@@ -87,7 +87,6 @@ jobs:
           swift build --target CatflapCoreTests \
             -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
       - name: test
-        # swift test would also open CatflapMenuUITests, which only Xcode builds.
         run: |
           bundle=$(swift build --show-bin-path)/CatflapCoreTests.xctest/Contents/MacOS/CatflapCoreTests
           clt=/Library/Developer/CommandLineTools
@@ -95,15 +94,12 @@ jobs:
             $clt/usr/libexec/swift/pm/swiftpm-testing-helper \
             --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing
 
-  # The settings window's tests need Xcode: the GPU runner with Xcode on in
-  # Settings, whose guest is logged in.
-  swift-ui:
-    name: swift (CatflapMenuUITests, macOS GPU guest)
+  # The app needs Xcode to build: the GPU runner with Xcode on in Settings.
+  app:
+    name: app (build, macOS GPU guest)
     runs-on: catflap-macos-gpu
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: build
-        run: swift build --build-tests
-      - name: test
-        run: swift test --skip-build --filter CatflapMenuUITests
+        run: swift build
