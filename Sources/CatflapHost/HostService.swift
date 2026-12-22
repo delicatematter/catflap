@@ -110,6 +110,10 @@ public enum HostService {
             }
         case "probe":
             for p in await core.probe() { xpc_dictionary_set_string(reply, p.target, p.result) }
+        case "freeDisk":
+            let free = try core.freeDisk()
+            xpc_dictionary_set_uint64(reply, "now", free.now)
+            xpc_dictionary_set_uint64(reply, "purging", free.purging)
         case "macState":
             let state = await core.macState()
             let bases = xpc_dictionary_create(nil, nil, 0)

@@ -221,8 +221,11 @@ final class Checks: @unchecked Sendable {
         self.engine = engine
         baker = FakeBaker(engine: macEngine)
         supervisor =
-            host.map { Supervisor(host: $0, relay: fixture.relay, hostBundle: fixture.root, grace: grace) }
-            ?? fixture.supervisor(engine, mac: macEngine, grace: grace, now: hostNow)
+            host.map {
+                var s = Supervisor(host: $0, relay: fixture.relay, hostBundle: fixture.root, grace: grace)
+                s.freeDisk = { Space.plenty }
+                return s
+            } ?? fixture.supervisor(engine, mac: macEngine, grace: grace, now: hostNow)
         file = SettingsFile(url: fixture.root.appending(path: "settings.json"))
         try file.save(
             Settings(
@@ -1471,6 +1474,12 @@ extension VMSuites {
         #expect(m.word == .paused && m.glyph == .flap && m.actions.first == .resume)
         let checking = model(.init(paused: true), running: false)
         #expect(checking.word == .checking && checking.glyph == .flap && checking.actions.first == .startAtLogin)
+    }
+
+    @Test func lowOnDiskShowsItsWordUnlessPaused() {
+        #expect(model(.init(lowOnDisk: true)).word == .lowOnDisk)
+        #expect(model(.init(vms: [.init(id: UUID(), label: "j", startedAt: nil, cpus: 1, memoryGiB: 1)], lowOnDisk: true)).word == .lowOnDisk)
+        #expect(model(.init(paused: true, lowOnDisk: true)).word == .paused)
     }
 
     @Test func theBlockedLinesAreTheChecksOwnFailingLinesCleanedAndCut() {

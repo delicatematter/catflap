@@ -57,6 +57,19 @@ package func validateImage(_ image: String) throws {
     else { throw CatflapError("bad image reference") }
 }
 
+/// Bytes free on the volume of the VMs' disks.
+package struct FreeDisk: Sendable, Equatable {
+    /// Free now.
+    package var now: UInt64
+    /// Also counting what macOS can purge when space is needed.
+    package var purging: UInt64
+
+    package init(now: UInt64, purging: UInt64) {
+        self.now = now
+        self.purging = purging
+    }
+}
+
 /// One VM the app asks the VM host for.
 package struct VMRequest: Sendable, Equatable {
     package var mode: GuestMode
@@ -78,6 +91,8 @@ package struct VMRequest: Sendable, Equatable {
 
     /// Sparse, so it takes only the image's size on the Mac.
     package static let prepDiskGiB = 16
+    /// The macOS base's disk. A clone shares its blocks, but a job may write all of it.
+    package static let macDiskGiB = 96
 
     package init(
         mode: GuestMode, image: String, setup: String?, config: Data, cpus: Int, memoryGiB: Int, diskGiB: Int,
@@ -159,6 +174,7 @@ package protocol VMHost: Sendable {
     /// Gives up on a host that stopped answering. It stops its VMs and exits.
     func abandon()
     func macState() async throws -> MacState
+    func freeDisk() async throws -> FreeDisk
     /// Stores the restore image of `build`: `size` bytes read from `from`
     /// until it ends. Anything else leaves no image.
     func macReceive(build: String, size: Int64, from: FileHandle) async throws

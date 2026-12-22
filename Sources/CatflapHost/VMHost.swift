@@ -85,6 +85,16 @@ actor VMHostCore: VMHost {
 
     nonisolated func ping() {}
 
+    nonisolated func freeDisk() throws -> FreeDisk {
+        let values = try stateDirectory.resourceValues(forKeys: [
+            .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+        ])
+        guard let now = values.volumeAvailableCapacity, let purging = values.volumeAvailableCapacityForImportantUsage,
+            now >= 0, purging >= 0
+        else { throw CatflapError("the volume gave no free space") }
+        return FreeDisk(now: UInt64(now), purging: UInt64(max(purging, Int64(now))))
+    }
+
     func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
         deadlines.start(id, lifetime: request.lifetime)
         if finished.remove(id) != nil {

@@ -134,6 +134,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 | Checking | the first isolation check has not ended |
 | Blocked | the check failed |
 | Paused | paused |
+| Low on disk | a scheduler waits for room on the Mac's disk ([limits.md](limits.md)) |
 | Running | a job has a row |
 | Pending Configuration | no GitHub entry, or no token |
 | Connecting | a scheduler has not opened its job session, or is retrying |

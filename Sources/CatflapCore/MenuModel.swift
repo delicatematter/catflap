@@ -63,7 +63,7 @@ extension CheckCategory {
 /// The views draw this and nothing else.
 public struct MenuModel: Sendable, Equatable {
     public enum Word: String, Sendable {
-        case running = "Running", paused = "Paused", checking = "Checking", blocked = "Blocked"
+        case running = "Running", paused = "Paused", checking = "Checking", blocked = "Blocked", lowOnDisk = "Low on disk"
         case pending = "Pending Configuration", connecting = "Connecting", waiting = "Waiting for jobs"
     }
 
@@ -222,7 +222,9 @@ public struct MenuModel: Sendable, Equatable {
                 ? .checking
                 : state.paused
                     ? .paused
-                    : jobs > 0 ? .running : !configured ? .pending : down.isEmpty ? .waiting : .connecting
+                    : state.lowOnDisk
+                        ? .lowOnDisk
+                        : jobs > 0 ? .running : !configured ? .pending : down.isEmpty ? .waiting : .connecting
         problem = word == .connecting ? down.lazy.compactMap { $0 }.first : nil
         glyph = blocked ? .blocked : jobs == 0 || checking ? .flap : .cat(jobs)
         let base =

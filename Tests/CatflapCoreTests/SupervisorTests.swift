@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Testing
+import os
 
 @testable import CatflapCore
 @testable import CatflapHost
@@ -227,7 +228,9 @@ struct Fixture {
     func supervisor(
         _ host: XPCHost, grace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) -> Supervisor {
-        Supervisor(host: host.connection(), relay: relay, hostBundle: root, grace: grace)
+        var s = Supervisor(host: host.connection(), relay: relay, hostBundle: root, grace: grace)
+        s.freeDisk = { Space.plenty }
+        return s
     }
 
     /// Its macOS store is `macos`, beside `bases`.
@@ -657,4 +660,26 @@ func waitFor(_ condition: () -> Bool) async throws {
         try await Task.sleep(for: .milliseconds(100))
     }
     Issue.record("condition not met in 15s")
+}
+
+/// The Mac's free disk as a test sets it: plenty until it says.
+final class Space: Sendable {
+    static let plenty = FreeDisk(now: .max, purging: .max)
+    /// Nil: the volume cannot be read.
+    private let free = OSAllocatedUnfairLock<FreeDisk?>(initialState: Space.plenty)
+    /// A read waits for it when set.
+    private let gate = OSAllocatedUnfairLock<Latch?>(initialState: nil)
+
+    func read() async throws -> FreeDisk {
+        if let gate = gate.withLock({ $0 }) { await gate.wait() }
+        guard let f = free.withLock({ $0 }) else { throw CatflapError("no such volume") }
+        return f
+    }
+    func set(gib: Int) { set(bytes: UInt64(gib) << 30) }
+    /// Free now and counting what macOS can purge, alike.
+    func set(bytes: UInt64?) { free.withLock { $0 = bytes.map { FreeDisk(now: $0, purging: $0) } } }
+    func set(_ f: FreeDisk) { free.withLock { $0 = f } }
+    /// Reads wait until `open`.
+    func close() { gate.withLock { $0 = Latch() } }
+    func open() { gate.withLock { g in g?.open(); g = nil } }
 }

@@ -144,6 +144,7 @@ final class StuckHost: VMHost, @unchecked Sendable {
     }
 
     func macState() async throws -> MacState { MacState() }
+    func freeDisk() async throws -> FreeDisk { Space.plenty }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
     func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {}
     func macKeep(base: String?, image: String?) async throws {}
@@ -179,6 +180,7 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     func ping() async throws { try await inner.ping() }
     func abandon() { inner.abandon() }
     func macState() async throws -> MacState { try await inner.macState() }
+    func freeDisk() async throws -> FreeDisk { try await inner.freeDisk() }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {
         try await inner.macReceive(build: build, size: size, from: from)
     }
@@ -233,6 +235,15 @@ struct StuckServed {
 
 extension VMSuites {
     @Suite struct VMHostTests {
+        @Test func theVMHostReadsTheFreeDiskOfItsVolume() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            var s = fixture.supervisor(FakeEngine())
+            s.freeDisk = nil
+            let free = try await s.readFreeDisk().get()
+            #expect(free.now > 0 && free.purging >= free.now)
+        }
+
         @Test func whenTheVMHostDiesItsJobFailsAndItsSlotIsFree() async throws {
             let fixture = try Fixture()
             let engine = FakeEngine(hang: true)

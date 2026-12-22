@@ -16,15 +16,22 @@ struct MacServed {
     let gpu = FakeScheduler()
     let slots = FreeSlots()
 
-    init(mac: FakeMacEngine = FakeMacEngine()) throws {
+    /// `macStateFails`: the VM host cannot say what the base takes.
+    /// `baseBytes`: what the base's disk holds.
+    init(mac: FakeMacEngine = FakeMacEngine(), space: Space = Space(), macStateFails: Bool = false, baseBytes: Int = 0)
+        throws
+    {
         let fixture = try Fixture()
         try sealFakeBase(fixture)
+        if baseBytes > 0 { try Data(count: baseBytes).write(to: fixture.root.appending(path: "macos/base-26C62/disk.img")) }
         self.mac = mac
         let engine = FakeEngine(hang: true)
+        var supervisor = fixture.supervisor(engine, mac: mac)
+        if macStateFails { supervisor.host = NoMacStateHost(supervisor.host) }
         served = try Served(
             engine: engine,
             schedulers: [linux, GuestScheduler(macOS, guest: .macOS), GuestScheduler(gpu, guest: .macOSGPU)],
-            fixture: fixture, supervisor: fixture.supervisor(engine, mac: mac), slots: slots)
+            fixture: fixture, supervisor: supervisor, slots: slots, space: space)
     }
 
     var clones: [FakeMacEngine.Boot] { mac.boots }
@@ -58,6 +65,67 @@ extension VMSuites {
             #expect(!script.contains(Supervisor.gpuLine))
             #expect(m.served.jobBoots.isEmpty, "no Linux VM ran")
             #expect(try await m.leftovers().isEmpty)
+            await m.shutDown()
+        }
+
+        /// A clone may write all of its disk that the base does not take.
+        @Test func aMacOSJobNeedsRoomForTheBasesDiskLessTheBase() async throws {
+            let space = Space()
+            space.set(gib: Supervisor.diskFloorGiB + VMRequest.macDiskGiB - 1)
+            let m = try MacServed(space: space)
+            m.macOS.add("1")
+            try await waitFor {
+                m.served.logged.lines.contains("low on disk: 115.0 GiB free, 116.0 GiB needed: no new macOS job starts")
+            }
+            #expect(m.clones.isEmpty && m.macOS.asked == 0)
+            #expect(m.slots.free(.macOS) == 0 && m.slots.free(.linux) == 2)
+
+            space.set(gib: Supervisor.diskFloorGiB + VMRequest.macDiskGiB + 1)
+            try await m.served.recheckDisk()
+            try await waitFor { m.macOS.ending("1") != nil }
+            #expect(m.macOS.ending("1") == .outcome(.exited(0)))
+            await m.shutDown()
+        }
+
+        /// The blocks a clone shares with the base are on the Mac already.
+        @Test func aMacOSJobCountsOnlyWhatItsCloneCanWritePastTheBase() async throws {
+            let space = Space()
+            // Short of a whole 96 GiB, enough once the base's 64 MiB are taken off.
+            space.set(bytes: UInt64(Supervisor.diskFloorGiB + VMRequest.macDiskGiB) << 30 - (32 << 20))
+            let m = try MacServed(space: space, baseBytes: 64 << 20)
+            m.macOS.add("1")
+            try await waitFor { m.macOS.ending("1") != nil }
+            #expect(m.macOS.ending("1") == .outcome(.exited(0)))
+            await m.shutDown()
+        }
+
+        @Test func withNoWordOnTheBaseAMacOSJobCountsItsWholeDisk() async throws {
+            let space = Space()
+            // As in the test above, which runs its job.
+            space.set(bytes: UInt64(Supervisor.diskFloorGiB + VMRequest.macDiskGiB) << 30 - (32 << 20))
+            let m = try MacServed(space: space, macStateFails: true, baseBytes: 64 << 20)
+            m.macOS.add("1")
+            try await waitFor { m.served.logged.lines.contains { $0.hasSuffix("no new macOS job starts") } }
+            #expect(m.clones.isEmpty && m.macOS.asked == 0)
+            #expect(await m.served.state().lowOnDisk)
+            await m.shutDown()
+        }
+
+        @Test func aMacOSJobHeldForDiskLeavesALinuxJobRunning() async throws {
+            let space = Space()
+            space.set(gib: 100)
+            let m = try MacServed(space: space)
+            m.macOS.add("1")
+            m.linux.add("2")
+            try await waitFor { m.served.jobBoots.count == 1 }
+            try await waitFor {
+                m.served.logged.lines.contains("low on disk: 100.0 GiB free, 116.0 GiB needed: no new macOS job starts")
+            }
+
+            #expect(m.clones.isEmpty && m.macOS.asked == 0 && m.gpu.asked == 0)
+            #expect(m.slots.lowOnDisk(.macOS) && m.slots.lowOnDisk(.macOSGPU) && !m.slots.lowOnDisk(.linux))
+            #expect(m.slots.free(.macOS) == 0 && m.slots.free(.linux) == 1)
+            #expect(await m.served.state().vms.count == 1)
             await m.shutDown()
         }
 
@@ -208,4 +276,31 @@ extension VMSuites {
             }
         }
     }
+}
+
+/// `inner`, except that it cannot say which macOS bases it holds.
+final class NoMacStateHost: VMHost, @unchecked Sendable {
+    let inner: any VMHost
+    init(_ inner: any VMHost) { self.inner = inner }
+
+    func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
+        try await inner.boot(id, request, network: network, console: console)
+    }
+    func wait(_ id: UUID) async throws -> Bool { try await inner.wait(id) }
+    func requestStop(_ id: UUID) async throws -> Bool { try await inner.requestStop(id) }
+    func finish(_ id: UUID, keepBase: Bool) async throws -> Bool { try await inner.finish(id, keepBase: keepBase) }
+    func leftovers() async throws -> [String] { try await inner.leftovers() }
+    func probe() async throws -> [CheckReport.Probe] { try await inner.probe() }
+    func usage() async throws -> [UUID: VMUsage] { try await inner.usage() }
+    func ping() async throws { try await inner.ping() }
+    func abandon() { inner.abandon() }
+    func macState() async throws -> MacState { throw CatflapError("no macOS state") }
+    func freeDisk() async throws -> FreeDisk { try await inner.freeDisk() }
+    func macReceive(build: String, size: Int64, from: FileHandle) async throws {
+        try await inner.macReceive(build: build, size: size, from: from)
+    }
+    func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {
+        try await inner.macReceiveXcode(build: build, version: version, from: from)
+    }
+    func macKeep(base: String?, image: String?) async throws { try await inner.macKeep(base: base, image: image) }
 }

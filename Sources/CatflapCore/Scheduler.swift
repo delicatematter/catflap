@@ -192,7 +192,7 @@ public func makeScheduler(
         }
         return GitHubScheduler(
             target: target, token: token, freeSlots: { slots.free(guest) }, paused: { slots.paused },
-            clock: ContinuousClock(), memory: memory, log: log)
+            lowOnDisk: { slots.lowOnDisk(guest) }, clock: ContinuousClock(), memory: memory, log: log)
     default:
         throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
     }

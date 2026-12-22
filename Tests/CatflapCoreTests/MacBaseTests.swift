@@ -207,6 +207,7 @@ struct Mac {
     let xcode = FakeXcode()
     let store: URL
     let lines = Collected()
+    let space = Space()
 
     final class Steps: @unchecked Sendable {
         private let lock = NSLock()
@@ -223,11 +224,13 @@ struct Mac {
         fixture = try Fixture()
         store = fixture.root.appending(path: "macos")
         baker = FakeBaker(engine: engine)
-        supervisor = fixture.supervisor(FakeEngine(), mac: engine)
+        var supervisor = fixture.supervisor(FakeEngine(), mac: engine)
+        supervisor.freeDisk = { [space] in try await space.read() }
+        self.supervisor = supervisor
         base = MacBase(
             MacBase.Parts(
                 supervisor: supervisor, source: source, baker: baker, script: "the bake script",
-                sleep: { try await Task.sleep(for: $0) }, xcode: xcode)
+                sleep: { try await Task.sleep(for: $0) }, xcode: xcode, recheck: .milliseconds(20))
         ) { [lines] in lines.append(Data("\($0)\n".utf8)) }
         let steps = steps, base = base
         base.onProgress { steps.add(base.progress) }
@@ -411,6 +414,34 @@ extension VMSuites {
             #expect(m.base.version == "27.4")
             await m.base.turn(false)
             #expect(m.base.version == nil)
+        }
+
+        @Test func aBuildStartsOnlyWithRoomForTheWholeNewBaseAndTheImage() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            // The fake image is under 1 GiB, so it counts as 1.
+            m.space.set(gib: Supervisor.diskFloorGiB + VMRequest.macDiskGiB)
+
+            #expect(await !m.base.refresh())
+            #expect(m.source.downloads == 0 && m.engine.boots.isEmpty)
+            #expect(m.lines.text.contains("macOS base: low on disk: 116.0 GiB free, 117.0 GiB needed"))
+
+            m.space.set(gib: Supervisor.diskFloorGiB + VMRequest.macDiskGiB + 1)
+            #expect(await m.base.refresh())
+        }
+
+        @Test func aBuildHeldForDiskStartsOnceThereIsRoom() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.space.set(gib: 0)
+            await m.base.turn(true)
+            try await eventually { m.lines.text.contains("macOS base: low on disk") }
+            #expect(m.source.downloads == 0)
+
+            m.space.set(gib: 1000)
+            try await eventually { m.base.ready }
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            await m.base.turn(false)
         }
 
         @Test func turningItOffDeletesTheBaseAndTheImage() async throws {

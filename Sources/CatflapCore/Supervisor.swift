@@ -125,6 +125,8 @@ public struct Supervisor: Sendable {
     var grace: @Sendable (Duration) async throws -> Void
     /// This bundle's relays; nil if the processes could not be listed. Tests give their own.
     var listRelays: @Sendable () -> [RelayProcess]?
+    /// Bytes free where the VMs' disks are; nil asks the VM host. Tests give their own.
+    var freeDisk: (@Sendable () async throws -> FreeDisk)?
     /// How long a stopped run waits for its job VM to end by itself once its
     /// guest was asked to end the job. A runner given TERM ends its job on
     /// GitHub; one powered off leaves it in progress for minutes. Zero: no ask.
@@ -144,6 +146,52 @@ public struct Supervisor: Sendable {
     static let pingEvery: Duration = .seconds(5)
     /// Keeping a base prunes old ones; removing a fragmented 16 GiB base took 2.6 s.
     static let keepBaseBound: Duration = .seconds(60)
+    /// What a VM never takes of the Mac's free disk ([limits.md](limits.md)).
+    static let diskFloorGiB = 20
+
+    /// How often the room on the disk is read again, besides when a VM starts or ends.
+    public static let diskRecheck: Duration = .seconds(60)
+
+    func readFreeDisk() async -> Result<FreeDisk, any Error> {
+        do {
+            if let freeDisk { return .success(try await freeDisk()) }
+            let host = host
+            return .success(try await ask(.ignore) { try await host.freeDisk() })
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Nil if the floor is free now, and stays free counting what macOS can
+    /// purge once VMs that can write `bytes` more have done so; else why not,
+    /// for the log. `held`: room must exceed that by `diskSlack` to release a hold.
+    static func shortOfDisk(free read: Result<FreeDisk, any Error>, needing bytes: UInt64, held: Bool = false) -> String? {
+        let slack: UInt64 = held ? diskSlack : 0
+        let floor = UInt64(diskFloorGiB) << 30 + slack
+        let need = floor + bytes
+        let free: FreeDisk
+        switch read {
+        case .success(let f): free = f
+        case .failure(let error): return "free disk cannot be read: \(error)"
+        }
+        func gibs(_ b: UInt64) -> String { String(format: "%.1f", Double(b) / Double(1 << 30)) }
+        if free.now < floor { return "\(gibs(free.now)) GiB free now, \(gibs(floor)) GiB needed" }
+        guard free.purging < need else { return nil }
+        return "\(gibs(free.purging)) GiB free, \(gibs(need)) GiB needed"
+    }
+
+    /// Keeps a hold from flipping each minute as other files on the Mac come and go.
+    static let diskSlack: UInt64 = 1 << 30
+
+    /// What a macOS clone can write past the blocks it shares: its disk less
+    /// what the base `runMac` clones takes on the Mac. The whole disk if that cannot be read.
+    func macCanWrite() async -> UInt64 {
+        let host = host
+        let state = try? await ask(.ignore) { try await host.macState() }
+        let base = state.flatMap { s in Self.cloned(s).flatMap { s.bases[$0] } } ?? 0
+        let disk = UInt64(VMRequest.macDiskGiB) << 30
+        return disk - min(base, disk)
+    }
 
     init(host: any VMHost, relay: URL, hostBundle: URL, grace: @escaping @Sendable (Duration) async throws -> Void) {
         self.host = host
@@ -233,7 +281,7 @@ public struct Supervisor: Sendable {
     ) async throws -> Outcome {
         let host = host
         let state = try await ask(.ignore) { try await host.macState() }
-        guard let build = state.bases.keys.sorted().last else { throw CatflapError("no macOS base") }
+        guard let build = Self.cloned(state) else { throw CatflapError("no macOS base") }
         let gpu = job.guest == .macOSGPU
         let request = VMRequest(
             mode: gpu ? .macGPU : .mac, image: build, setup: nil,
@@ -243,6 +291,9 @@ public struct Supervisor: Sendable {
         else { throw CatflapError("the VM host started no VM") }
         return outcome
     }
+
+    /// The base a macOS job is cloned from.
+    static func cloned(_ state: MacState) -> String? { state.bases.keys.sorted().last }
 
     /// The first line of a GPU runner's script: `catflap-job` logs the guest
     /// user in and runs the script in that desktop session.

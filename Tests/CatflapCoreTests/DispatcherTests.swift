@@ -67,6 +67,8 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     private var _ended: [(Offer.ID, Ending)] = []
 
     var asked: Int { lock.withLock { _asked } }
+    /// An ask waits for an offer.
+    var waiting: Bool { lock.withLock { waiter != nil } }
     var ended: [(Offer.ID, Ending)] { lock.withLock { _ended } }
     /// False: `run` reports only what a test tells it.
     let connects: Bool
@@ -255,6 +257,9 @@ struct Served {
     let scheduler: FakeScheduler
     let clock: ManualClock
     let logged = Logged()
+    let space: Space
+    /// The dispatcher's look at the disk each `diskRecheck`, on a clock of its own.
+    let diskClock = ManualClock()
     let dispatcher: Dispatcher<ManualClock>
     let task: Task<Void, Error>
 
@@ -262,9 +267,11 @@ struct Served {
         maxVMs: Int = 2, engine: FakeEngine = FakeEngine(hang: true), setup: SetupScript? = nil,
         schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true), clock: ManualClock = ManualClock(),
         output: VMOutput? = nil, fixture: Fixture? = nil, supervisor: Supervisor? = nil,
-        command: [String] = ["/usr/local/bin/catflap-with-docker", "run"], slots: FreeSlots = FreeSlots()
+        command: [String] = ["/usr/local/bin/catflap-with-docker", "run"], slots: FreeSlots = FreeSlots(),
+        space: Space = Space()
     ) throws {
         self.clock = clock
+        self.space = space
         let fixture = try fixture ?? Fixture()
         self.fixture = fixture
         self.engine = engine
@@ -273,11 +280,14 @@ struct Served {
         let settings = Settings(
             image: "ghcr.io/actions/actions-runner:latest", command: command,
             cpus: 3, memoryGiB: 5, diskGiB: 7, maxVMs: maxVMs)
-        let logged = logged, clock = clock
+        let logged = logged, clock = clock, diskClock = diskClock
+        var supervisor = supervisor ?? fixture.supervisor(engine)
+        supervisor.freeDisk = { try await space.read() }
         dispatcher = Dispatcher(
-            supervisor: supervisor ?? fixture.supervisor(engine), settings: settings, setup: setup, schedulers: schedulers ?? [fake],
+            supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers ?? [fake],
             clock: clock, check: { check }, log: { logged.add($0) },
-            output: { id, data in _ = output?.feed(id, data) }, ended: { output?.end($0) }, slots: slots)
+            output: { id, data in _ = output?.feed(id, data) }, ended: { output?.end($0) }, slots: slots,
+            recheck: { try await diskClock.sleep(for: Dispatcher<ManualClock>.diskRecheck) })
         let d = dispatcher
         task = Task { try await d.run() }
     }
@@ -286,6 +296,12 @@ struct Served {
     var jobBoots: [FakeEngine.Boot] { engine.boots.filter { $0.mode == "run" } }
 
     func state() async -> Dispatcher<ManualClock>.State { await dispatcher.current }
+
+    /// The next look at the disk, once the dispatcher waits for it.
+    func recheckDisk() async throws {
+        try await waitFor { diskClock.sleeping == 1 }
+        diskClock.advance(by: Dispatcher<ManualClock>.diskRecheck)
+    }
 
     func shutDown() async {
         task.cancel()
@@ -359,6 +375,198 @@ extension VMSuites {
             #expect(s.jobBoots.count == 2)
             #expect(s.scheduler.asked == 2, "no offer is taken while no slot is free")
             #expect(await s.state().vms.count == 2)
+            await s.shutDown()
+        }
+
+        @Test func noOfferIsTakenWhileTheDiskLacksRoomForTheVMsWholeDisk() async throws {
+            let space = Space(), slots = FreeSlots()
+            space.set(gib: Supervisor.diskFloorGiB + 6)
+            let s = try Served(maxVMs: 1, slots: slots, space: space)
+            s.scheduler.add("1")
+            let held = "low on disk: 26.0 GiB free, 27.0 GiB needed: no new Linux job starts"
+            try await waitFor { s.logged.lines.contains(held) }
+
+            #expect(await s.state().lowOnDisk)
+            #expect(s.scheduler.asked == 0 && s.jobBoots.isEmpty)
+            #expect(slots.free(.linux) == 0 && slots.lowOnDisk(.linux), "the scheduler tells GitHub it has no room")
+
+            // Released only with room to spare, so a small change on the Mac does not flip it.
+            space.set(gib: Supervisor.diskFloorGiB + 7)
+            try await s.recheckDisk()
+            try await s.recheckDisk()
+            #expect(s.scheduler.asked == 0)
+            space.set(gib: Supervisor.diskFloorGiB + 8)
+            try await s.recheckDisk()
+            try await waitFor { s.jobBoots.count == 1 }
+            #expect(await !s.state().lowOnDisk, "at its cap, a kind shows no word")
+            #expect(s.logged.lines.contains("room on disk again for a Linux job"))
+            await s.shutDown()
+        }
+
+        @Test func theFloorCountsOnlyWhatIsFreeNow() async throws {
+            let space = Space()
+            space.set(FreeDisk(now: UInt64(Supervisor.diskFloorGiB - 1) << 30, purging: 1000 << 30))
+            let s = try Served(space: space)
+            s.scheduler.add("1")
+            try await waitFor {
+                s.logged.lines.contains("low on disk: 19.0 GiB free now, 20.0 GiB needed: no new Linux job starts")
+            }
+            #expect(s.scheduler.asked == 0)
+            await s.shutDown()
+        }
+
+        @Test func noOfferIsTakenBeforeTheFirstLookAtTheDisk() async throws {
+            let space = Space()
+            space.close()
+            let s = try Served(space: space)
+            s.scheduler.add("1")
+            try await waitFor { s.logged.lines.contains("the base disk is ready") }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(s.scheduler.asked == 0)
+
+            space.open()
+            try await waitFor { s.jobBoots.count == 1 }
+            await s.shutDown()
+        }
+
+        /// A slot freed at the cap is not offered on the word of a read from before.
+        @Test func aVMThatEndsAtTheCapWithTooLittleDiskFreesNoSlot() async throws {
+            let space = Space(), slots = FreeSlots()
+            space.set(gib: Supervisor.diskFloorGiB + 7 + 3)
+            let s = try Served(maxVMs: 1, slots: slots, space: space)
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && slots.lowOnDisk(.linux) }
+            #expect(await !s.state().lowOnDisk, "at its cap, a kind shows no word")
+
+            space.set(gib: Supervisor.diskFloorGiB + 3)
+            let first = try #require(await s.state().vms.first)
+            await s.dispatcher.stop(first.id)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(slots.free(.linux) == 0 && s.scheduler.asked == 1)
+            try await waitForAsync { await s.state().lowOnDisk }
+            #expect(s.scheduler.asked == 1)
+            await s.shutDown()
+        }
+
+        @Test func roomThatReturnsAtTheCapReleasesTheHoldAtTheNextLook() async throws {
+            let space = Space(), slots = FreeSlots()
+            space.set(gib: Supervisor.diskFloorGiB + 7 + 3)
+            let s = try Served(maxVMs: 1, slots: slots, space: space)
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && slots.lowOnDisk(.linux) }
+
+            space.set(gib: 100)
+            try await s.recheckDisk()
+            try await waitFor { !slots.lowOnDisk(.linux) }
+            #expect(s.logged.lines.contains("room on disk again for a Linux job"))
+            #expect(await !s.state().lowOnDisk)
+            await s.shutDown()
+        }
+
+        @Test func aRunningVMsWholeDiskCountsAgainstTheNext() async throws {
+            let space = Space()
+            space.set(gib: Supervisor.diskFloorGiB + 7 + 6)
+            let s = try Served(maxVMs: 2, space: space)
+            s.scheduler.add("1")
+            s.scheduler.add("2")
+            try await waitFor {
+                s.jobBoots.count == 1
+                    && s.logged.lines.contains("low on disk: 33.0 GiB free, 34.0 GiB needed: no new Linux job starts")
+            }
+            #expect(s.scheduler.asked == 1)
+
+            let first = try #require(await s.state().vms.first)
+            await s.dispatcher.stop(first.id)
+            try await waitFor { s.jobBoots.count == 2 }
+            await s.shutDown()
+        }
+
+        @Test func eachChangeOfRoomLogsOneLineHoweverOftenItIsRead() async throws {
+            let space = Space()
+            space.set(gib: 0)
+            let s = try Served(space: space)
+            try await waitFor { s.logged.lines.contains { $0.hasPrefix("low on disk") } }
+            for _ in 0..<3 { try await s.recheckDisk() }
+            space.set(gib: 100)
+            for _ in 0..<3 { try await s.recheckDisk() }
+            try await waitFor { s.scheduler.asked == 1 }
+
+            #expect(s.logged.lines.filter { $0.hasPrefix("low on disk") }.count == 1)
+            #expect(s.logged.lines.filter { $0 == "room on disk again for a Linux job" }.count == 1)
+            await s.shutDown()
+        }
+
+        @Test func aPauseAndAStopWhileHeldForDiskTakeNoOffer() async throws {
+            let space = Space()
+            space.set(gib: 0)
+            let s = try Served(space: space)
+            s.scheduler.add("1")
+            try await waitFor { s.logged.lines.contains { $0.hasPrefix("low on disk") } }
+
+            await s.dispatcher.setPaused(true)
+            await s.dispatcher.setPaused(false)
+            try await s.recheckDisk()
+            #expect(await s.state().lowOnDisk)
+            #expect(s.scheduler.asked == 0 && s.jobBoots.isEmpty)
+            // The run ends while held.
+            await s.shutDown()
+            #expect(s.scheduler.asked == 0)
+        }
+
+        @Test func anAskInFlightIsDroppedWhenTheRoomGoes() async throws {
+            let space = Space(), slots = FreeSlots()
+            let s = try Served(maxVMs: 2, slots: slots, space: space)
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.scheduler.asked == 2 }
+
+            space.set(gib: Supervisor.diskFloorGiB + 7 + 6)
+            try await s.recheckDisk()
+            try await waitFor { slots.free(.linux) == 0 && !s.scheduler.waiting }
+            #expect(await s.state().lowOnDisk)
+            s.scheduler.add("2")
+            #expect(s.jobBoots.count == 1, "no job is taken past the room")
+            #expect(s.scheduler.asked == 2 && s.scheduler.ending("2") == nil, "the offer stays with its scheduler")
+            await s.shutDown()
+        }
+
+        /// An offer taken with room left that another VM then used up.
+        @Test func anOfferThatLostTheRaceForRoomFailsAndHandsItsSlotBack() async throws {
+            let space = Space()
+            let a = FakeScheduler(), b = FakeScheduler()
+            let s = try Served(maxVMs: 1, schedulers: [a, b], space: space)
+            a.add("1")
+            b.add("2")
+            try await waitForAsync {
+                let queued = await s.state().queued.count
+                return s.jobBoots.count == 1 && queued == 1
+            }
+            space.set(gib: Supervisor.diskFloorGiB + 6)
+
+            let first = try #require(await s.state().vms.first)
+            await s.dispatcher.stop(first.id)
+            // Both end as stopped: the VM by its stop, the offer by Catflap's own refusal.
+            try await waitFor { a.ending("1") != nil && b.ending("2") != nil }
+            #expect(a.ending("1") == .stopped && b.ending("2") == .stopped)
+            #expect(s.logged.lines.contains { $0.hasPrefix("refused job ") && $0.hasSuffix(": low on disk") })
+
+            // The slot came back: with room, the next offer runs.
+            space.set(gib: 100)
+            try await s.recheckDisk()
+            a.add("3")
+            b.add("4")
+            try await waitFor { s.jobBoots.count == 2 }
+            await s.shutDown()
+        }
+
+        @Test func freeDiskThatCannotBeReadHoldsEveryJobAndSaysWhy() async throws {
+            let space = Space()
+            space.set(bytes: nil)
+            let s = try Served(space: space)
+            s.scheduler.add("1")
+            try await waitFor {
+                s.logged.lines.contains("low on disk: free disk cannot be read: no such volume: no new Linux job starts")
+            }
+            #expect(s.scheduler.asked == 0)
             await s.shutDown()
         }
 

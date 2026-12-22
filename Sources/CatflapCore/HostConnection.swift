@@ -84,6 +84,11 @@ final class HostConnection: VMHost, @unchecked Sendable {
 
     func ping() async throws { _ = try await ask(message("ping")) }
 
+    func freeDisk() async throws -> FreeDisk {
+        let reply = try await ask(message("freeDisk")).raw
+        return FreeDisk(now: xpc_dictionary_get_uint64(reply, "now"), purging: xpc_dictionary_get_uint64(reply, "purging"))
+    }
+
     func wait(_ id: UUID) async throws -> Bool {
         xpc_dictionary_get_bool(try await ask(message("wait", id)).raw, "stopped")
     }

@@ -60,12 +60,16 @@ public actor MacBase {
         public var script: String
         public var sleep: @Sendable (Duration) async throws -> Void
         public var xcode: any XcodeSource
+        /// How often a build held for disk looks again.
+        public var recheck: Duration
 
         public init(
             supervisor: Supervisor, source: any ImageSource, baker: any Baker, script: String,
-            sleep: @escaping @Sendable (Duration) async throws -> Void, xcode: any XcodeSource = MacXcode()
+            sleep: @escaping @Sendable (Duration) async throws -> Void, xcode: any XcodeSource = MacXcode(),
+            recheck: Duration = Supervisor.diskRecheck
         ) {
             self.xcode = xcode
+            self.recheck = recheck
             self.supervisor = supervisor
             self.source = source
             self.baker = baker
@@ -96,6 +100,8 @@ public actor MacBase {
     /// A base the VM host sealed without its digest. Without this, each refresh
     /// would build the base again.
     private var unrecorded: (build: String, bake: String)?
+    /// The bytes a build held for disk waits for, besides the floor.
+    private var heldFor: UInt64?
 
     public init(_ parts: Parts, log: @escaping @Sendable (String) -> Void) {
         self.parts = parts
@@ -129,6 +135,14 @@ public actor MacBase {
             loop = Task {
                 while !Task.isCancelled {
                     await refresh()
+                    if let need = heldFor {
+                        // Held for disk: build once there is room, as jobs start, not a day later.
+                        repeat {
+                            guard (try? await parts.sleep(parts.recheck)) != nil else { return }
+                        } while Supervisor.shortOfDisk(
+                            free: await parts.supervisor.readFreeDisk(), needing: need, held: true) != nil
+                        continue
+                    }
                     guard (try? await parts.sleep(Self.every)) != nil else { return }
                 }
             }
@@ -156,6 +170,7 @@ public actor MacBase {
     /// True if the base is of the newest image.
     @discardableResult public func refresh() async -> Bool {
         let supervisor = parts.supervisor, host = supervisor.host
+        heldFor = nil
         let image: RestoreImage, state: MacState
         do {
             // First, so a base from before serves while Apple's catalog cannot be read.
@@ -205,8 +220,15 @@ public actor MacBase {
             log("macOS base: \(what) in \(MenuModel.duration(Double((now - at).components.seconds)))")
             at = now
         }
+        let imageSize = downloaded ? 0 : try await parts.source.length(image)
+        // The new base may write its whole disk while the old one stays.
+        let need = UInt64(VMRequest.macDiskGiB + Int((imageSize + (1 << 30) - 1) >> 30)) << 30
+        if let why = Supervisor.shortOfDisk(free: await parts.supervisor.readFreeDisk(), needing: need) {
+            heldFor = need
+            throw CatflapError("low on disk: \(why)")
+        }
         if !downloaded {
-            try await download(image)
+            try await download(image, size: imageSize)
             took("downloaded")
         }
         show(Progress(step: .installing, percent: 0))
@@ -246,10 +268,9 @@ public actor MacBase {
         show(nil)
     }
 
-    private func download(_ image: RestoreImage) async throws {
+    private func download(_ image: RestoreImage, size: Int64) async throws {
         show(Progress(step: .downloading, percent: 0))
         let source = parts.source, supervisor = parts.supervisor, host = supervisor.host
-        let size = try await source.length(image)
         let pipe = Pipe()
         let reader = pipe.fileHandleForReading, writer = pipe.fileHandleForWriting
         // A host that stopped reading must fail the download, not stall it.

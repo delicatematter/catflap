@@ -1,6 +1,6 @@
 # Limits
 
-Code: `Supervisor.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`, and the relay's `forwarder/`.
+Code: `Supervisor.swift`, `Dispatcher.swift`, `MacBase.swift`, `Settings.swift`, `main.swift`, and the relay's `forwarder/`.
 
 ### CPU, memory and disk are VM properties
 Defaults and ranges: 4 CPUs (1-64), 8 GiB memory (1-512), 32 GiB disk (1-2048), 1 VM at once (1-16), job limit 30 min (1-1440), start limit 5 min (1-1440). A prep VM gets 2 CPUs, 2 GiB, a 15 min limit. Each VM of the macOS base gets 4 CPUs and 8 GiB: the install 60 min, the first start 90 min, the clone check 10 min. Its disk is a sparse 96 GiB.
@@ -8,6 +8,14 @@ Defaults and ranges: 4 CPUs (1-64), 8 GiB memory (1-512), 32 GiB disk (1-2048), 
 **Chose:** settings, or `catflap run`'s flags, set a VM's CPU count, memory and disk size. The VM cannot take more.
 **Over:** limits enforced from outside the VM.
 **Because:** the VM is the box. Its size is the most it can use of the Mac's CPU and memory ([isolation.md](isolation.md)).
+
+### A job starts only with room for what it can write
+**Chose:** a job's VM starts only while the Mac's free disk holds 20 GiB, plus what every running VM can still write, plus what the new one can. A Linux job can write its whole scratch disk. A macOS job can write 96 GiB less what the base it is cloned from takes on the Mac. A macOS base is built only with room for 96 GiB and the restore image it downloads.
+The 20 GiB must be free now. The rest may count space macOS can purge when it is needed, its figure for important use. The VM host reads both for its own volume. Catflap reads them again when a VM starts or ends, and once a minute. A kind of job without room is held, also at its cap: no offer is taken, an ask in flight is dropped as a pause drops it, and its free slots read none. A hold is released only with 1 GiB to spare. The header reads `Low on disk` while a held kind has a free slot. The log gets one line when a kind is held and one when it is freed. An offer taken while another VM started ends as stopped, with a log line that names the disk, and its slot goes back. If the free disk cannot be read, every job is held, and the log line names the error. A base build held for disk starts once there is room.
+**Over:** stopping a VM when free disk falls under the floor; a macOS clone's whole 96 GiB.
+**Because:** a disk file is sparse, so a job can write all of it, and macOS stalls on a full startup disk. A clone shares the base's blocks, which are on the Mac already, and the guest has only the rest of its disk free. A Linux scratch disk starts empty: the image's base is a separate read-only disk. The whole 96 GiB was measured too much: on a Mac with 282 GiB free and 32 GiB Linux disks, two macOS jobs left room for two Linux VMs of six. 20 GiB is a guess at the room macOS needs for swap and updates. A VM can write faster than macOS purges, so the floor counts only what is free now. Holding at the cap means a slot that frees is never offered on an old read. Without the 1 GiB, other files on the Mac could flip the hold each minute.
+**Given up:** what a running VM wrote counts twice, so a long job may hold the next one longer than needed. A clone that rewrites the base's blocks takes new ones on the Mac, past its count: a guest that deletes base files and fills the space again can go over by up to the base's size. A prep VM building a Linux base, and a macOS base build in progress, are not counted against the room; nor does a base build count the jobs that run. Space that anything else on the Mac takes is not foreseen.
+**Revisit if:** jobs are held while the disk has room, or a macOS job fills the Mac's disk past the floor.
 
 ### The time limit destroys the VM
 **Chose:** when a limit passes, the VM is stopped and the run ends as timed out. `catflap run` needs `--timeout` in seconds. Its boot, with any wait for the base store, gets the same time; past it the run fails.

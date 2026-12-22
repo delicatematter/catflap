@@ -26,7 +26,7 @@ struct MacStore: Sendable {
     let directory: URL
 
     /// Sparse: it takes on the Mac only what the guest writes.
-    static let diskBytes: UInt64 = 96 << 30
+    static let diskBytes = UInt64(VMRequest.macDiskGiB) << 30
 
     func image(_ build: String) -> URL { directory.appending(path: "\(build).ipsw") }
     func building(_ build: String) -> MacFiles { MacFiles(folder: directory.appending(path: "new-\(build)")) }
