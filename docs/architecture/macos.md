@@ -62,9 +62,10 @@ Three checks each refuse the whole copy. The source is the one bundle path. The 
 **Because:** a job never writes the base, and a base whose LaunchDaemon fails is never used. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
 
 ### What the base bends
-- [Invariant 1](../../INVARIANTS.md): "no device beyond disk, network, console and entropy". The first start and a GPU runner's clone have a graphics device.
+Invariants 8 to 12 allow each of these but the guest's model.
+- [Invariant 1](../../INVARIANTS.md): "no device beyond disk, network, console and entropy". The first start and a GPU runner's clone have a graphics device (invariant 8).
 - [Invariant 1](../../INVARIANTS.md): the guest knows it runs on a Mac: its model is `VirtualMac2,1`.
-- [Invariant 2](../../INVARIANTS.md): "the relay connects only to the public internet". The first start's relay connects to the guest's SSH port.
-- [Invariant 4](../../INVARIANTS.md): "no disk ... is kept on the Mac". The base is kept until the next macOS, and the image while a build waits for a retry.
-- [Invariant 7](../../INVARIANTS.md): "the process that hosts a VM holds ... no credential". It holds the guest user's password while it starts the base.
+- [Invariant 2](../../INVARIANTS.md): "the relay connects only to the public internet". The first start's relay connects to the guest's SSH port (invariant 10).
+- [Invariant 4](../../INVARIANTS.md): "no disk ... is kept on the Mac". The base is kept until the next macOS (invariant 11), and the image while a build waits for a retry.
+- [Invariant 7](../../INVARIANTS.md): "the process that hosts a VM holds ... no credential". It holds the guest user's password while it starts the base (invariant 12).
 - The base stores the guest user's password for automatic login, which only a GPU runner's clone turns on. It opens nothing outside the guest.
