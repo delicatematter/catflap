@@ -279,6 +279,17 @@ extension VMSuites {
             await s.shutDown()
         }
 
+        @Test func aPauseAndAResumeEachLogOneLine() async throws {
+            let s = try Served()
+            try await waitFor { s.scheduler.asked == 1 }
+            await s.dispatcher.setPaused(true)
+            await s.dispatcher.setPaused(true)
+            await s.dispatcher.setPaused(false)
+            #expect(s.logged.lines.filter { $0 == "paused: no new job starts" }.count == 1, "\(s.logged.lines)")
+            #expect(s.logged.lines.filter { $0 == "resumed" }.count == 1, "\(s.logged.lines)")
+            await s.shutDown()
+        }
+
         @Test func withTheCapAtOneTheSecondJobWaitsForTheFirst() async throws {
             let s = try Served(maxVMs: 1)
             s.scheduler.add("1")

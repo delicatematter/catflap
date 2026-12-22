@@ -26,8 +26,8 @@ struct GitHubServed {
         let logged = logged
         let slots = FreeSlots()
         scheduler = GitHubScheduler(
-            target: try github.target(name: name, accepts: accepts), token: github.pat, freeSlots: { slots.free(.linux) }, clock: clock,
-            pollGap: pollGap, log: { logged.add($0) })
+            target: try github.target(name: name, accepts: accepts), token: github.pat, freeSlots: { slots.free(.linux) }, paused: { slots.paused },
+            clock: clock, pollGap: pollGap, log: { logged.add($0) })
         served = try Served(
             maxVMs: maxVMs, engine: engine, schedulers: [scheduler], clock: clock, command: command, slots: slots)
     }
@@ -384,6 +384,19 @@ extension VMSuites {
             #expect(lines.contains("github: 1 message: JobAssigned 1"))
             #expect(lines.contains("github: job 1 acquired"))
             #expect(lines.filter { $0 == "github: job 2 waits: no VM slot" }.count == 1, "\(lines)")
+            await g.shutDown()
+        }
+
+        @Test func aJobThatComesWhilePausedWaitsForThePauseNotASlot() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            await g.served.dispatcher.setPaused(true)
+            g.github.push([g.github.job("JobAvailable", 1)])
+            try await g.waitForPolls(2)
+            let lines = g.logged.lines
+            #expect(lines.contains("github: job 1 waits: paused"), "\(lines)")
+            #expect(!lines.contains { $0.contains("no VM slot") }, "\(lines)")
+            #expect(g.jobBoots.isEmpty)
             await g.shutDown()
         }
 

@@ -191,7 +191,8 @@ public func makeScheduler(
             throw CatflapError("no GitHub token: run 'catflap credential set github'")
         }
         return GitHubScheduler(
-            target: target, token: token, freeSlots: { slots.free(guest) }, clock: ContinuousClock(), log: log)
+            target: target, token: token, freeSlots: { slots.free(guest) }, paused: { slots.paused },
+            clock: ContinuousClock(), log: log)
     default:
         throw CatflapError("no scheduler kind \(Offer.cleanLabel(settings.kind))")
     }

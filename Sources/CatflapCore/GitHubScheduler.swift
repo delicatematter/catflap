@@ -16,6 +16,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private let token: String
     /// The dispatcher's free slots for this guest, read at each poll.
     private let freeSlots: @Sendable () -> Int
+    private let paused: @Sendable () -> Bool
     private let clock: C
     private let log: @Sendable (String) -> Void
     private let http: GitHubHTTP
@@ -94,20 +95,22 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     }
 
     public init(
-        target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int, clock: C,
-        log: @escaping @Sendable (String) -> Void
+        target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int,
+        paused: @escaping @Sendable () -> Bool = { false }, clock: C, log: @escaping @Sendable (String) -> Void
     ) {
-        self.init(target: target, token: token, freeSlots: freeSlots, clock: clock, pollGap: .seconds(1), log: log)
+        self.init(target: target, token: token, freeSlots: freeSlots, paused: paused, clock: clock, pollGap: .seconds(1), log: log)
     }
 
     init(
-        target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int, clock: C, pollGap: Duration,
+        target: GitHubTarget, token: String, freeSlots: @escaping @Sendable () -> Int,
+        paused: @escaping @Sendable () -> Bool = { false }, clock: C, pollGap: Duration,
         log: @escaping @Sendable (String) -> Void
     ) {
         self.pollGap = pollGap
         self.target = target
         self.token = token
         self.freeSlots = freeSlots
+        self.paused = paused
         self.clock = clock
         self.log = { log("github: \($0)") }
         http = GitHubHTTP(hosts: target.hosts)
@@ -614,7 +617,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
 
     /// One line per job that waits after a batch, so a silent wait explains itself.
     private func logWaiting() {
-        let why = waiter == nil ? "no VM slot" : "one job at a time"
+        let why = paused() ? "paused" : waiter == nil ? "no VM slot" : "one job at a time"
         for job in assigned + available where !loggedWaiting.contains(job.job) {
             loggedWaiting.insert(job.job)
             log("job \(job.request) waits: \(why)")

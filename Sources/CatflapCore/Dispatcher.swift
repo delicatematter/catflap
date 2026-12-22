@@ -203,7 +203,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         announce: @escaping @Sendable (JobEvent) -> Void = { _ in }, slots: FreeSlots
     ) {
         self.slots = slots
-        slots.set(linux: settings.maxVMs, mac: Self.macVMs, taking: true)
+        slots.set(linux: settings.maxVMs, mac: Self.macVMs, paused: false, stopping: false)
         self.ended = ended
         self.announce = announce
         self.supervisor = supervisor
@@ -391,6 +391,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public func setPaused(_ paused: Bool) {
         guard state.paused != paused else { return }
         state.paused = paused
+        log(paused ? "paused: no new job starts" : "resumed")
         publish.yield(state)
         publishSlots()
         if paused {
@@ -538,7 +539,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     // MARK: Slots
 
     private func publishSlots() {
-        slots.set(linux: free, mac: macFree, taking: !state.paused && !stopping)
+        slots.set(linux: free, mac: macFree, paused: state.paused, stopping: stopping)
     }
 
     /// Returns at the next slot release, stop or deadline.
