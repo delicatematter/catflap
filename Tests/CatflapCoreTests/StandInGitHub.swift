@@ -68,6 +68,8 @@ final class StandInGitHub: @unchecked Sendable {
     var redirectPolls = 0
     /// Seconds an acquire answer waits after its JobAssigned is queued.
     var acquireDelay: TimeInterval = 0
+    /// Not nil: every acquire is answered with this status, after `acquireDelay`.
+    var acquireStatus: Int?
     /// Registration-token asks answered with a 500.
     var failedRegistrations = 0
     /// Whether an acquire queues a JobAssigned message.
@@ -370,6 +372,11 @@ final class StandInGitHub: @unchecked Sendable {
             respond(c, 204)
         case ("POST", "\(set)/\(scaleSetID)/acquirejobs"):
             guard auth == queueToken else { return respond(c, 401) }
+            if let status = lock.withLock({ acquireStatus }) {
+                let delay = lock.withLock { acquireDelay }
+                queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.respond(c, status) }
+                return
+            }
             let ids = (try? JSONSerialization.jsonObject(with: r.body) as? [Int64]) ?? []
             let got = lock.withLock { () -> [Int64] in
                 let got = ids.filter { available.contains($0) && !acquiredIDs.contains($0) }

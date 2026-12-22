@@ -334,9 +334,10 @@ struct Statistics: Decodable, Equatable {
 extension Statistics {
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        // As a Double, so a number past Int's range still reads.
+        // As a Double, so a number past Int's range still reads. Int(_:) traps on NaN.
         func count(_ key: CodingKeys) -> Int? {
-            (try? c.decodeIfPresent(Double.self, forKey: key)).flatMap { $0 }.map { Int(min(max($0, 0), Double(Self.most))) }
+            (try? c.decodeIfPresent(Double.self, forKey: key)).flatMap { $0 }.flatMap { $0.isNaN ? nil : $0 }
+                .map { Int(min(max($0, 0), Double(Self.most))) }
         }
         self.init(
             totalAvailableJobs: count(.totalAvailableJobs), totalAssignedJobs: count(.totalAssignedJobs),

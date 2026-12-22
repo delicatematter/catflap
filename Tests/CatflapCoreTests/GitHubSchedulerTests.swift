@@ -865,6 +865,16 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// GitHub's JSON cannot carry NaN, but a count that is NaN must read as unknown, not trap.
+        @Test func aCountThatIsNaNReadsAsUnknown() throws {
+            let decoder = JSONDecoder()
+            decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+                positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+            let s = try decoder.decode(Statistics.self, from: Data(#"{"totalAssignedJobs":"nan","totalRunningJobs":"inf"}"#.utf8))
+            #expect(s.totalAssignedJobs == nil)
+            #expect(s.totalRunningJobs == Statistics.most)
+        }
+
         /// Not at once, so a VM that cannot boot is not booted in a loop.
         @Test func aCountedJobWhoseVMFailsToBootGetsAnotherAfterAPauseThatGrows() async throws {
             let g = try GitHubServed(engine: FakeEngine(hang: true, failBoots: [1, 2])) { $0.assignWithoutMessage([101]) }
@@ -895,6 +905,55 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        /// The next poll answer can be 50 s away.
+        @Test func aCountedRunnerStartsAgainWhenItsPauseEndsWithNoPollAnswer() async throws {
+            let g = try GitHubServed(hold: 60) {
+                $0.assignWithoutMessage([101])
+                $0.push([])
+            }
+            try await waitFor { g.jobBoots.count == 1 }
+            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await waitFor { g.github.removedRunners == [1] }
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.jobBoots.count == 2 }
+            await g.shutDown()
+        }
+
+        /// GitHub's counts can lag the batch, but a job GitHub only counts can take
+        /// the place of ours in it. Holding a counted runner back would strand it.
+        @Test func aJobOfOursEndsAndTheCountStaysForAJobNoMessageNamesAndACountedRunnerStarts() async throws {
+            let counts = ["totalAssignedJobs": 1, "totalRunningJobs": 0]
+            let g = try GitHubServed(maxVMs: 2)
+            try await g.waitForPolls()
+            g.github.push([g.github.job("JobAssigned", 101)], statistics: counts)
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let runner = try #require(g.github.runnerNames.first)
+            var completed = g.github.job("JobCompleted", 101, runner: runner)
+            completed["result"] = "succeeded"
+            g.github.push([g.github.job("JobStarted", 101, runner: runner), completed], statistics: counts)
+            try await waitFor { g.jobBoots.count == 2 }
+            #expect(g.logged.lines.contains("github: a job assigned to the set has no runner here; starting a counted runner"))
+            await g.shutDown()
+        }
+
+        /// The pause's wake finds the pump in an acquire, and the acquire fails.
+        @Test func aCountedRunnerStartsWhenItsPauseEndsDuringAnAcquireThatFails() async throws {
+            let g = try GitHubServed(hold: 60) {
+                $0.assignWithoutMessage([101])
+                $0.push([])
+            }
+            try await waitFor { g.jobBoots.count == 1 }
+            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await waitFor { g.github.removedRunners == [1] }
+            g.github.acquireStatus = 500
+            g.github.acquireDelay = 1
+            g.github.push([g.github.job("JobAvailable", 7)])
+            try await waitFor { g.github.count("POST", "/acquirejobs") == 1 }
+            g.clock.advance(by: .seconds(5))
+            try await waitFor { g.jobBoots.count == 2 }
+            await g.shutDown()
+        }
+
         /// A VM once waited 5 minutes for no job and ended as Timeout.
         @Test func aVMWhoseRunnerGetsNoJobIsStoppedAtTheStartLimitAndNoneStartsInItsPlace() async throws {
             let g = try GitHubServed()
@@ -903,8 +962,9 @@ extension VMSuites {
             g.clock.advance(by: .seconds(5 * 60))
             try await waitForAsync { await g.state().recent.count == 1 }
             #expect(await g.state().recent.first?.ending == .outcome(.timedOut))
-            try await waitFor { g.github.removedRunners == [1] }
-            #expect(g.logged.lines.contains("github: removed runner 1: it took no job"))
+            // The stand-in counts the removal when it is asked; the line comes after its answer.
+            try await waitFor { g.logged.lines.contains("github: removed runner 1: it took no job") }
+            #expect(g.github.removedRunners == [1])
             g.github.push([])
             try await g.waitForPolls(3)
             #expect(g.jobBoots.count == 1, "the job is still in the statistics, but no message names it again")
@@ -969,8 +1029,8 @@ extension VMSuites {
             try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
             let vm = try #require(await g.state().vms.first?.id)
             await g.served.dispatcher.stop(vm)
-            try await waitFor { g.github.removedRunners == [1] }
-            #expect(g.logged.lines.contains("github: removed runner 1: its VM was stopped during its job"))
+            try await waitFor { g.logged.lines.contains("github: removed runner 1: its VM was stopped during its job") }
+            #expect(g.github.removedRunners == [1])
             #expect(g.github.isSessionOpen)
             await g.shutDown()
         }

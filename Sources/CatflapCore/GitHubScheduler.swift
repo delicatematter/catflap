@@ -45,6 +45,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// After a runner ended with no job in another way, no counted runner starts before this.
     private var retryAt: C.Instant?
     private var retry = Backoff(first: .seconds(5), most: .seconds(120))
+    /// Runs the pump when `retryAt` passes: the next poll answer can be 50 s away.
+    private var wake: Task<Void, Never>?
     /// The first poll has answered, so a job its batch names gets a named runner.
     private var polled = false
     /// The job being acquired is already in the statistics.
@@ -193,6 +195,8 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// the runner of every job not over, and closes the session.
     private func stop() async {
         stopping = true
+        wake?.cancel()
+        wake = nil
         if let w = waiter {
             waiter = nil
             w.c.resume(throwing: CancellationError())
@@ -315,12 +319,15 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         guard !pumping, !stopping, session != nil else { return }
         pumping = true
         defer { pumping = false }
+        // The next poll retries a failed acquire. A counted runner goes on:
+        // a wake that found this pump in flight did not run.
+        var acquireFailed = false
         while waiter != nil, ready.isEmpty {
             if !assigned.isEmpty {
                 await makeOffer(assigned.removeFirst())
                 continue
             }
-            if let job = available.first {
+            if !acquireFailed, let job = available.first {
                 let got: Bool
                 acquiring = true
                 do {
@@ -328,8 +335,10 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
                     acquiring = false
                 } catch {
                     acquiring = false
-                    if !(error is CancellationError) { log("\(error)") }
-                    return
+                    if error is CancellationError { return }
+                    log("\(error)")
+                    acquireFailed = true
+                    continue
                 }
                 available.removeAll { $0.job == job.job }
                 log("job \(job.request) \(got ? "acquired" : "not acquired")")
@@ -370,7 +379,15 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         return max(0, gitHubWaiting - waiting)
     }
 
-    private func holdOff() { retryAt = clock.now.advanced(by: retry.next()) }
+    private func holdOff() {
+        let at = clock.now.advanced(by: retry.next())
+        retryAt = at
+        wake?.cancel()
+        wake = Task { [clock] in
+            guard (try? await clock.sleep(until: at, tolerance: nil)) != nil else { return }
+            await self.pump()
+        }
+    }
 
     /// Logs a line at the session's start and each time a count changes.
     private func updateStatistics(_ s: Statistics, atStart: Bool) {
