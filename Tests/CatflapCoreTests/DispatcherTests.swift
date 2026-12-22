@@ -215,9 +215,14 @@ extension CheckReport {
 /// Lines a dispatcher logged.
 final class Logged: @unchecked Sendable {
     private let lock = NSLock()
-    private var _lines: [String] = []
-    var lines: [String] { lock.withLock { _lines } }
-    func add(_ line: String) { lock.withLock { _lines.append(line) } }
+    private var _lines: [LogLine] = []
+    var lines: [String] { lock.withLock { _lines.map(\.text) } }
+    /// Each line with its names in brackets: `ended [job 1]: …`.
+    var marked: [String] {
+        lock.withLock { _lines.map { $0.parts.map { $0.isName ? "[\($0.text)]" : $0.text }.joined() } }
+    }
+    func add(_ line: String) { add(LogLine(line)) }
+    func add(_ line: LogLine) { lock.withLock { _lines.append(line) } }
 }
 
 /// Its `nextOffer` answers only when the test says, cancelled or not.
@@ -441,6 +446,20 @@ extension VMSuites {
             try await waitFor { s.scheduler.ending("1") != nil }
             #expect(s.scheduler.ending("1") == .runnerLost, "runner lost, not timed out")
             #expect(s.logged.lines.contains("ended job 1: failed: runner lost"))
+            await s.shutDown()
+        }
+
+        @Test func theJobsNameIsMarkedPrivateInItsStartAndEndLines() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            s.scheduler.markDone("1")
+            try await waitFor { s.clock.sleeping == 3 }
+            s.clock.advance(by: Dispatcher<ManualClock>.doneGrace)
+            try await waitFor { s.logged.lines.contains { $0.hasPrefix("ended ") } }
+            #expect(s.logged.marked.contains("starting [job 1]"), "\(s.logged.marked)")
+            #expect(s.logged.marked.contains { $0.hasPrefix("ended [job 1]: ") }, "\(s.logged.marked)")
             await s.shutDown()
         }
 

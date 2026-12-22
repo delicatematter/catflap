@@ -147,7 +147,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private var initial: [any Scheduler]
     private let clock: C
     private let check: @Sendable () async throws -> CheckReport
-    private let log: @Sendable (String) -> Void
+    private let log: @Sendable (LogLine) -> Void
     private let output: @Sendable (UUID, Data) -> Void
     /// Called once a VM's output is over.
     private let ended: @Sendable (UUID) -> Void
@@ -198,7 +198,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public init(
         supervisor: Supervisor, settings: Settings, setup: SetupScript?, schedulers: [any Scheduler], clock: C,
         check: (@Sendable () async throws -> CheckReport)? = nil,
-        log: @escaping @Sendable (String) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in },
+        log: @escaping @Sendable (LogLine) -> Void = { _ in }, output: @escaping @Sendable (UUID, Data) -> Void = { _, _ in },
         ended: @escaping @Sendable (UUID) -> Void = { _ in },
         announce: @escaping @Sendable (JobEvent) -> Void = { _ in }, slots: FreeSlots
     ) {
@@ -610,7 +610,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 id: id, job: shown, startedAt: nil, cpus: settings.cpus, memoryGiB: settings.memoryGiB,
                 jobLimit: settings.jobLimit, guest: guest))
         publish.yield(state)
-        log("starting \(shown.text)")
+        log("starting \(name: shown.text)")
         if guest.isMac { macVMs.insert(id) }
         // The settings of this moment: a later `apply` does not change a running VM.
         let job = Job(
@@ -654,7 +654,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             if outcome == .timedOut, let result = over.result {
                 switch (began.isSet, result) {
                 case (true, .succeeded):
-                    log("the VM of \(offer.label.text) did not shut down by itself after its job succeeded, and was ended")
+                    log("the VM of \(name: offer.label.text) did not shut down by itself after its job succeeded, and was ended")
                     ending = .outcome(.exited(0))
                 case (true, .failed), (true, .unknown): ending = .runnerLost
                 default: ending = .stopped
@@ -765,7 +765,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 Ended(id: id, job: vm.job, startedAt: vm.startedAt, endedAt: endedAt, ending: ending, diskFull: diskFull),
                 at: 0)
             state.recent = Array(state.recent.prefix(Self.recentCount))
-            log("ended \(vm.label): \(ending)\(diskFull ? ", disk full" : "")")
+            log("ended \(name: vm.label): \(ending)\(diskFull ? ", disk full" : "")")
             announce(
                 .ended(
                     label: vm.job.titled, ending: ending, diskFull: diskFull,

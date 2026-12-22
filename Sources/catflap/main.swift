@@ -215,7 +215,7 @@ case "serve":
     let shown = VMOutput(tty: tty)
     let dispatcher = Dispatcher(
         supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers, clock: ContinuousClock(),
-        log: log,
+        log: { log($0.text) },
         output: { id, data in try? FileHandle.standardOutput.write(contentsOf: shown.feed(id, data)) },
         ended: { shown.end($0) }, slots: slots)
     await runToEnd {

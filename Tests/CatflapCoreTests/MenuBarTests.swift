@@ -1530,6 +1530,20 @@ extension VMSuites {
         #expect(book.entries.first { $0.id == LogBook.catflap }?.lines == sink.written.map(\.0))
     }
 
+    @Test func aNameInALineIsPrivateInTheSystemLogAndShownInTheWindow() {
+        let line: LogLine = "ended \(name: "app: build"): exit code 0"
+        #expect(line.split?.head == "ended ")
+        #expect(line.split?.name == "app: build")
+        #expect(line.split?.tail == ": exit code 0")
+        #expect(line.split?.tailIsPrivate == false)
+        let two: LogLine = "\(name: "a") then \(name: "b")"
+        #expect(two.split?.tailIsPrivate == true)
+        #expect(LogLine("the base disk is ready").split == nil)
+        let book = LogBook()
+        book.note(line)
+        #expect(book.entries.first?.lines == ["ended app: build: exit code 0"])
+    }
+
     @Test func aVMConsoleLineNeverReachesTheSystemLog() {
         let sink = FakeSystemLog()
         let book = LogBook(system: sink)
@@ -1843,5 +1857,5 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
 final class FakeSystemLog: SystemLogSink, @unchecked Sendable {
     private let lines = OSAllocatedUnfairLock(initialState: [(String, SystemLogCategory)]())
     var written: [(String, SystemLogCategory)] { lines.withLock { $0 } }
-    func write(_ line: String, category: SystemLogCategory) { lines.withLock { $0.append((line, category)) } }
+    func write(_ line: LogLine, category: SystemLogCategory) { lines.withLock { $0.append((line.text, category)) } }
 }

@@ -62,11 +62,13 @@ public final class LogBook: Sendable {
     }
 
     /// One of Catflap's own lines.
-    public func note(_ line: String) {
-        system?.write(line, category: SystemLogCategory(line))
+    public func note(_ line: LogLine) {
+        system?.write(line, category: SystemLogCategory(line.text))
         name(Self.catflap, "Catflap")
-        feed(Self.catflap, Data((line + "\n").utf8))
+        feed(Self.catflap, Data((line.text + "\n").utf8))
     }
+
+    public func note(_ line: String) { note(LogLine(line)) }
 
     public func name(_ id: UUID, _ label: String) {
         book.withLock { all in
@@ -127,13 +129,53 @@ public enum SystemLogCategory: String, Sendable, CaseIterable {
     }
 }
 
-/// Where Catflap's own lines go besides the Logs window.
-public protocol SystemLogSink: Sendable {
-    func write(_ line: String, category: SystemLogCategory)
+/// One of Catflap's own lines. A value put in with `\(name: x)` names the
+/// owner's code, like a repository or a job, and is private in the system log.
+public struct LogLine: Sendable, Equatable, ExpressibleByStringInterpolation {
+    public struct Part: Sendable, Equatable {
+        public var text: String
+        public var isName: Bool
+    }
+
+    public var parts: [Part]
+
+    public var text: String { parts.map(\.text).joined() }
+
+    public init(_ text: String) { parts = [Part(text: text, isName: false)] }
+    public init(stringLiteral value: String) { self.init(value) }
+    public init(stringInterpolation: StringInterpolation) { parts = stringInterpolation.parts }
+
+    /// For the system log, which takes a fixed number of values: the text up
+    /// to the first name, then that name and the rest. With a second name,
+    /// the rest is private too.
+    public var split: (head: String, name: String, tail: String, tailIsPrivate: Bool)? {
+        guard let first = parts.firstIndex(where: \.isName) else { return nil }
+        let rest = parts[(first + 1)...]
+        return (
+            parts[..<first].map(\.text).joined(), parts[first].text, rest.map(\.text).joined(),
+            rest.contains(where: \.isName)
+        )
+    }
+
+    public struct StringInterpolation: StringInterpolationProtocol {
+        var parts: [Part] = []
+        public init(literalCapacity: Int, interpolationCount: Int) {}
+        public mutating func appendLiteral(_ s: String) { parts.append(Part(text: s, isName: false)) }
+        public mutating func appendInterpolation(_ value: some Any) {
+            parts.append(Part(text: String(describing: value), isName: false))
+        }
+        public mutating func appendInterpolation(name: String) { parts.append(Part(text: name, isName: true)) }
+    }
 }
 
-/// The unified system log, read with Console or `log show`. Lines are public:
-/// they hold no secret and no job output.
+/// Where Catflap's own lines go besides the Logs window.
+public protocol SystemLogSink: Sendable {
+    func write(_ line: LogLine, category: SystemLogCategory)
+}
+
+/// The unified system log, read with Console or `log show`. Lines hold no
+/// secret and no job output. A name in them is private: `log show` reads
+/// `<private>` for it.
 public struct OSLogSink: SystemLogSink {
     private static let subsystem = "com.delicatematter.catflap"
     private let loggers = Dictionary(
@@ -145,7 +187,13 @@ public struct OSLogSink: SystemLogSink {
 
     public init(system: SystemLogSink? = nil) { self.system = system }
 
-    public func write(_ line: String, category: SystemLogCategory) {
-        loggers[category]?.log("\(line, privacy: .public)")
+    public func write(_ line: LogLine, category: SystemLogCategory) {
+        guard let logger = loggers[category] else { return }
+        guard let s = line.split else { return logger.log("\(line.text, privacy: .public)") }
+        if s.tailIsPrivate {
+            logger.log("\(s.head, privacy: .public)\(s.name + s.tail, privacy: .private)")
+        } else {
+            logger.log("\(s.head, privacy: .public)\(s.name, privacy: .private)\(s.tail, privacy: .public)")
+        }
     }
 }
