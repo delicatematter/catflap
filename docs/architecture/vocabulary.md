@@ -27,7 +27,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Disk | `Disk`, `BootSpec.disks` | A file the VM sees as a virtio block device, writable or read-only at the device. |
 | Base disk | `BaseStore` | One image's files after its setup script, and the guest's tools, written by a prep VM. Read-only to job VMs. At most 8 are kept, none older than 24 hours. |
 | macOS base | `MacBase`, `MacStore`, `macos/` | The one sealed macOS disk every macOS job is cloned from, built from the newest restore image ([macos.md](macos.md)). Off out of the box. |
-| Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. Kept only until its base is sealed. |
+| Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. The image of the base's build is kept beside it ([macos.md](macos.md)). |
 | First start | `GuestMode.macSetup` | The macOS base's one boot with a graphics device, in which Apple's guest setup makes the guest user and the bake runs. |
 | Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
 | Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. The app passes it the job script. |

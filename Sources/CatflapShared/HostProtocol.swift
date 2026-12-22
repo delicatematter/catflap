@@ -23,15 +23,15 @@ package func validateBuild(_ build: String) throws {
 package struct MacState: Sendable, Equatable {
     /// Sealed bases by build, with the bytes each takes on the Mac.
     package var bases: [String: UInt64]
-    /// Builds whose whole restore image is kept.
-    package var images: [String]
+    /// Whole restore images by build, with the bytes each takes on the Mac.
+    package var images: [String: UInt64]
     /// The Xcode a sealed base holds, by build; none for a base without one.
     package var xcode: [String: String]
     /// The digest of the bake script a sealed base was baked with, by build.
     package var bake: [String: String]
 
     package init(
-        bases: [String: UInt64] = [:], images: [String] = [], xcode: [String: String] = [:], bake: [String: String] = [:]
+        bases: [String: UInt64] = [:], images: [String: UInt64] = [:], xcode: [String: String] = [:], bake: [String: String] = [:]
     ) {
         self.bases = bases
         self.images = images

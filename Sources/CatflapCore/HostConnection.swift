@@ -127,13 +127,13 @@ final class HostConnection: VMHost, @unchecked Sendable {
     func macState() async throws -> MacState {
         let reply = try await ask(message("macState"))
         var state = MacState()
-        if let bases = xpc_dictionary_get_value(reply.raw, "bases"), xpc_get_type(bases) == XPC_TYPE_DICTIONARY {
-            xpc_dictionary_apply(bases) { key, value in
-                state.bases[String(cString: key)] = xpc_uint64_get_value(value)
+        for (field, path) in [("bases", \MacState.bases), ("images", \MacState.images)] {
+            guard let dict = xpc_dictionary_get_value(reply.raw, field), xpc_get_type(dict) == XPC_TYPE_DICTIONARY else { continue }
+            xpc_dictionary_apply(dict) { key, value in
+                state[keyPath: path][String(cString: key)] = xpc_uint64_get_value(value)
                 return true
             }
         }
-        state.images = XPCObject.string(reply.raw, "images").split(separator: "\n").map(String.init)
         for (field, path) in [("xcode", \MacState.xcode), ("bake", \MacState.bake)] {
             guard let dict = xpc_dictionary_get_value(reply.raw, field), xpc_get_type(dict) == XPC_TYPE_DICTIONARY else { continue }
             xpc_dictionary_apply(dict) { key, value in

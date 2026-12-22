@@ -115,7 +115,9 @@ public enum HostService {
             let bases = xpc_dictionary_create(nil, nil, 0)
             for (build, bytes) in state.bases { xpc_dictionary_set_uint64(bases, build, bytes) }
             xpc_dictionary_set_value(reply, "bases", bases)
-            xpc_dictionary_set_string(reply, "images", state.images.joined(separator: "\n"))
+            let images = xpc_dictionary_create(nil, nil, 0)
+            for (build, bytes) in state.images { xpc_dictionary_set_uint64(images, build, bytes) }
+            xpc_dictionary_set_value(reply, "images", images)
             let xcode = xpc_dictionary_create(nil, nil, 0)
             for (build, version) in state.xcode { xpc_dictionary_set_string(xcode, build, version) }
             xpc_dictionary_set_value(reply, "xcode", xcode)

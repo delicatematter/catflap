@@ -41,10 +41,9 @@ struct MacStore: Sendable {
                 if let v = try? String(contentsOf: base(build).xcodeVersion, encoding: .utf8) { state.xcode[build] = v }
                 if let d = try? String(contentsOf: base(build).bakeDigest, encoding: .utf8) { state.bake[build] = d }
             } else if name.hasSuffix(".ipsw") {
-                state.images.append(String(name.dropLast(5)))
+                state.images[String(name.dropLast(5))] = allocated(directory.appending(path: name))
             }
         }
-        state.images.sort()
         return state
     }
 
@@ -176,8 +175,11 @@ struct MacStore: Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Blocks the files under `url` take on the Mac, not their sparse length.
+    /// Blocks the file at `url`, or the files under it, take on the Mac, not their sparse length.
     private func allocated(_ url: URL) -> UInt64 {
+        var st = stat()
+        guard stat(url.path, &st) == 0 else { return 0 }
+        guard st.st_mode & S_IFMT == S_IFDIR else { return UInt64(st.st_blocks) * 512 }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
         return names.reduce(0) { sum, name in
             var st = stat()

@@ -94,7 +94,7 @@ public actor MacBase {
     private nonisolated let onChange = OSAllocatedUnfairLock<@Sendable () -> Void>(initialState: {})
     private var loop: Task<Void, Never>?
     /// A base the VM host sealed without its digest. Without this, each refresh
-    /// would download and install the image again.
+    /// would build the base again.
     private var unrecorded: (build: String, bake: String)?
 
     public init(_ parts: Parts, log: @escaping @Sendable (String) -> Void) {
@@ -177,9 +177,10 @@ public actor MacBase {
             let bake = Self.digest(parts.script)
             let otherBake = state.bake[image.build] != bake && !(unrecorded?.build == image.build && unrecorded?.bake == bake)
             let stale = state.bases[image.build] == nil || state.xcode[image.build] != xcode || otherBake
-            if stale { try await build(image, downloaded: state.images.contains(image.build), xcode: xcode, bake: bake) }
-            if stale || state.bases.count > 1 || !state.images.isEmpty {
-                try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: nil) }
+            if stale { try await build(image, downloaded: state.images[image.build] != nil, xcode: xcode, bake: bake) }
+            // The image stays, so a rebuild for another bake script or Xcode downloads nothing.
+            if stale || state.bases.count > 1 || state.images.keys.contains(where: { $0 != image.build }) {
+                try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: image.build) }
             }
             setBase(image.build)
             setReady(true)
@@ -187,7 +188,9 @@ public actor MacBase {
         } catch {
             show(nil)
             if !Task.isCancelled { log("macOS base: \(error)") }
-            try? await supervisor.ask(.ignore) { try await host.macKeep(base: old, image: image.build) }
+            // An image the install failed on may be bad, so the next try downloads it again.
+            let keep = error is InstallFailed ? nil : image.build
+            try? await supervisor.ask(.ignore) { try await host.macKeep(base: old, image: keep) }
             return false
         }
     }
@@ -207,11 +210,17 @@ public actor MacBase {
             took("downloaded")
         }
         show(Progress(step: .installing, percent: 0))
-        try await vm(.macInstall, build, config: Data(), limit: Self.installLimit) { [self] data in
-            // The VM host's own lines: a percent each.
-            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-                if let percent = Int(line.dropLast()), line.hasSuffix("%") { show(Progress(step: .installing, percent: percent)) }
+        do {
+            try await vm(.macInstall, build, config: Data(), limit: Self.installLimit) { [self] data in
+                // The VM host's own lines: a percent each.
+                for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                    if let percent = Int(line.dropLast()), line.hasSuffix("%") { show(Progress(step: .installing, percent: percent)) }
+                }
             }
+        } catch {
+            // A quit during the install says nothing about the image.
+            if Task.isCancelled { throw error }
+            throw InstallFailed(error: error)
         }
         took("installed")
         if let xcode {
@@ -228,8 +237,8 @@ public actor MacBase {
         took("checked a clone")
         let supervisor = parts.supervisor, host = supervisor.host
         let sealed = try await supervisor.ask(.ignore) { try await host.macState() }
-        let size = sealed.bases[build] ?? 0
-        log("macOS base: macOS \(build) sealed, \(String(format: "%.1f", Double(size) / 1e9)) GB on disk")
+        func gb(_ bytes: UInt64?) -> String { String(format: "%.1f", Double(bytes ?? 0) / 1e9) }
+        log("macOS base: macOS \(build) sealed, \(gb(sealed.bases[build])) GB on disk, and its restore image \(gb(sealed.images[build])) GB")
         if sealed.bake[build] != bake {
             log("macOS base: the VM host did not record the bake script, so the base is not built again for it until Catflap restarts")
             unrecorded = (build, bake)
@@ -387,6 +396,12 @@ public actor MacBase {
         var rng = SystemRandomNumberGenerator()
         return String((0..<24).map { _ in alphabet[Int(rng.next(upperBound: UInt(alphabet.count)))] })
     }
+}
+
+/// The install from a restore image failed; it reads as its cause.
+private struct InstallFailed: Error, CustomStringConvertible {
+    var error: any Error
+    var description: String { "\(error)" }
 }
 
 extension GuestMode {

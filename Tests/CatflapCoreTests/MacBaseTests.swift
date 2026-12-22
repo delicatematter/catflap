@@ -266,12 +266,15 @@ extension VMSuites {
 
             #expect(await m.base.refresh())
 
+            let state = try await m.state()
             #expect(
-                try await m.state()
+                state
                     == MacState(
-                        bases: ["26C62": try #require(try await m.state().bases["26C62"])],
+                        bases: ["26C62": try #require(state.bases["26C62"])],
+                        images: ["26C62": try #require(state.images["26C62"])],
                         bake: ["26C62": MacBase.digest("the bake script")]))
-            #expect(m.files == ["base-26C62"])
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.lines.text.contains("and its restore image 0.0 GB"))
             #expect(m.engine.installs == [FakeSource.bytes("26C62")])
             let boots = m.engine.boots
             try #require(boots.count == 2)
@@ -318,7 +321,7 @@ extension VMSuites {
 
             #expect(m.source.downloads == 1)
             #expect(m.engine.boots.count == 2)
-            #expect(m.files == ["base-26C62"])
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
         }
 
         @Test func aNewerImageIsBuiltIntoANewBaseAndTheOldOneGoesAfter() async throws {
@@ -335,7 +338,7 @@ extension VMSuites {
             m.engine.cloneLine = "catflap-exit 0\n"
             #expect(await m.base.refresh())
             #expect(Set(try await m.state().bases.keys) == ["26D10"])
-            #expect(m.files == ["base-26D10"])
+            #expect(m.files == ["26D10.ipsw", "base-26D10"], "the newer image replaced the older one")
             #expect(m.engine.installs.last == FakeSource.bytes("26D10"))
             // The whole image was kept after the failure, so it was not downloaded again.
             #expect(m.source.downloads == 2)
@@ -362,12 +365,31 @@ extension VMSuites {
 
             let state = try await m.state()
             #expect(Set(state.bases.keys) == ["26C62"])
-            // A whole image stays for the next try; a partial one does not.
-            let imageKept = [.install, .bake, .sshAfterExit, .check].contains(failure)
-            #expect(state.images == (imageKept ? ["26D10"] : []))
-            #expect(m.files == (imageKept ? ["26D10.ipsw"] : []) + ["base-26C62"])
+            // A whole image stays for the next try; a partial one, or one the install
+            // failed on, does not. With no catalog nothing is downloaded, so the old
+            // base's image stays.
+            let image =
+                switch failure {
+                case .catalog: "26C62"
+                case .download, .install: nil as String?
+                default: "26D10"
+                }
+            #expect(Array(state.images.keys) == (image.map { [$0] } ?? []))
+            #expect(m.files == (image.map { ["\($0).ipsw"] } ?? []) + ["base-26C62"])
             #expect(m.fixture.ourFiles().isEmpty)
             #expect(m.base.progress == nil)
+        }
+
+        @Test func anImageTheInstallFailedOnIsDownloadedAgain() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.engine.failInstall = true
+            #expect(await !m.base.refresh())
+
+            m.engine.failInstall = false
+            #expect(await m.base.refresh())
+            #expect(m.source.downloads == 2)
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
         }
 
         /// The menu names the base's macOS as Apple's catalog named its build.
@@ -395,7 +417,7 @@ extension VMSuites {
             let m = try Mac()
             defer { m.remove() }
             await m.base.turn(true)
-            try await eventually { m.files == ["base-26C62"] }
+            try await eventually { m.files == ["26C62.ipsw", "base-26C62"] }
 
             await m.base.turn(false)
 
@@ -464,7 +486,7 @@ extension VMSuites {
             m.xcode.version = "27.4 (27D10)"
             #expect(await m.base.refresh())
             #expect(try await m.state().xcode == ["26C62": "27.4 (27D10)"])
-            #expect(m.files == ["base-26C62"])
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
 
             m.base.want(xcode: false)
             #expect(await m.base.refresh())
@@ -483,9 +505,10 @@ extension VMSuites {
 
             #expect(m.baker.asked.map(\.script) == ["the bake script", "a newer bake script"])
             #expect(try await m.state().bake == ["26C62": MacBase.digest("a newer bake script")])
-            #expect(m.files == ["base-26C62"])
-            // A sealed base keeps no image, so the rebuild downloads it again.
-            #expect(m.source.downloads == 2)
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            // The sealed base's image is kept, so the rebuild downloads nothing.
+            #expect(m.source.downloads == 1)
+            #expect(m.engine.installs.count == 2)
         }
 
         @Test func aBaseWithNoBakeScriptDigestIsBuiltAgain() async throws {
