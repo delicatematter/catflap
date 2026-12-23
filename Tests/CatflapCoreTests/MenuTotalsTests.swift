@@ -7,7 +7,7 @@ import Testing
 @Suite struct MenuTotalsTests {
     typealias Dispatch = Dispatcher<ContinuousClock>
 
-    /// Six VMs of 4 cores and 8 GB, reading as a real menu once did.
+    /// Six VMs of 4 cores and 8 GB, as a real menu showed them.
     func model(
         cores: [Double?], gib: [Double], hostCores: Int, maxVMs: Int = 6, readings: Bool = true
     ) -> MenuModel {

@@ -20,7 +20,7 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 ### One base, always the newest
 **Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script builds the base again from the kept restore image.
 **Over:** a version per workflow, or several bases.
-**Because:** a clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
+**Because:** a runner does not pick its macOS version: it always gets the newest. A clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
 The version the catalog gives the base's build is what the menu shows as `machine` ([menubar.md](menubar.md)). It is kept in memory by build, so a kept older base shows its own; a base no catalog read named since launch shows `macOS` alone.
 
 ### Off out of the box
@@ -29,7 +29,7 @@ The version the catalog gives the base's build is what the menu shows as `machin
 ### The app downloads, the VM host stores
 **Chose:** the app reads Apple's catalog, the one Virtualization.framework reads, and streams the image through a pipe to the VM host. The host writes it in its container under a temporary name, and names it only once every byte is there.
 **Over:** `VZMacOSRestoreImage.fetchLatestSupported` in the VM host, or a download into the app's container.
-**Because:** the VM host has no network ([invariant 7](../../INVARIANTS.md)), and the app must not link Virtualization ([isolation.md](isolation.md)). A copy between the two containers would hold 26 GB twice. Decided while building.
+**Because:** the VM host has no network ([invariant 7](../../INVARIANTS.md)), and the app must not link Virtualization ([isolation.md](isolation.md)). A copy between the two containers would hold 26 GB twice.
 The app asks for the image in ranges of 64 MiB, one at a time, so it holds at most one range. URLSession reads the network as fast as it comes and queues it for the delegate, which waits on the pipe. With one ask for the whole image, the app peaked at 10 GB in a base rebuild. A CDN that ignores the range fails the download.
 
 ### The restore image stays beside the base
@@ -44,7 +44,7 @@ The app asks for the image in ranges of 64 MiB, one at a time, so it holds at mo
 ### The bake runs over SSH, through the relay
 **Chose:** the guest setup turns on Remote Login. The first start's relay gets a stream as descriptor 4. It answers the guest's DHCP with `192.168.127.2`, and joins the stream to the guest's port 22 once it accepts. The app runs `/usr/bin/ssh` with `ProxyCommand=-` on its end of the stream, so ssh opens no socket. The password is random per base and lives in memory: the VM host passes it to the guest setup, ssh gets it from `catflap` as its `SSH_ASKPASS`, and `sudo` in the guest through `LC_CATFLAP`, so no argument list holds it. Every forward is off. The script runs as root through `sudo`.
 **Over:** writing a LaunchDaemon into the guest's disk from the Mac; typing into the graphics device; a NAT network for the bake.
-**Because:** the least new code that keeps the limits: about 100 lines in the relay, one ssh process, no dependency. The Mac would have to mount and write inside a disk, and the spike measured that files it writes are owned by the Mac's user, which launchd refuses for a daemon. Virtualization.framework sends keys only through a view. A NAT network reaches the Mac and the local network. The relay still refuses the Mac and the local network for everything the guest dials. A job's relay gets no stream and serves no DHCP, and the bake turns Remote Login off. Measured on a real guest: DHCP, SSH, `sudo`, the internet through the relay, and the console all worked; the guest stopped by itself. Decided while building.
+**Because:** the least new code that keeps the limits: about 100 lines in the relay, one ssh process, no dependency. The Mac would have to mount and write inside a disk, and the spike measured that files it writes are owned by the Mac's user, which launchd refuses for a daemon. Virtualization.framework sends keys only through a view. A NAT network reaches the Mac and the local network. The relay still refuses the Mac and the local network for everything the guest dials. A job's relay gets no stream and serves no DHCP, and the bake turns Remote Login off. Measured on a real guest: DHCP, SSH, `sudo`, the internet through the relay, and the console all worked; the guest stopped by itself.
 **Revisit if:** Apple's guest setup can run a script.
 
 ### What the bake adds

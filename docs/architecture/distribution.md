@@ -5,7 +5,7 @@ Code: `scripts/build.sh`, `scripts/release.sh`, `scripts/release-test.sh`.
 ### One Catflap.app on GitHub releases, signed ad hoc
 **Chose:** one `Catflap.app` as `Catflap.zip` on the repo's GitHub releases, signed ad hoc, with the relay and the VM host's XPC service inside the bundle. `scripts/release.sh` builds and zips it.
 **Over:** a Developer ID signature and notarization.
-**Because:** no Apple developer account.
+**Because:** the project has no Apple developer account, which costs about $100 a year. Releases are built and signed ad hoc on the maintainer's Mac.
 
 ### Cut by hand from a clean main
 **Chose:** `scripts/release.sh 0.1.0` on a Mac, from a clean checkout of a commit on `origin/main`. It builds with that version in `Info.plist`, zips `Catflap.app`, and creates the release `v0.1.0` with `Catflap.zip`, its SHA-256 file and the commit subjects since the previous tag. It refuses a dirty tree or any other commit. `scripts/release-test.sh` tests those checks in CI.
@@ -35,5 +35,5 @@ Code: `scripts/build.sh`, `scripts/release.sh`, `scripts/release-test.sh`.
 | `golang:1` and `buildpack-deps:scm` in CI; `ghcr.io/actions/actions-runner:latest` by default | the registry's digests, by the puller | by tag |
 
 **Over:** a pin with a SHA-256 for everything.
-**Because:** a pin freezes what should update. GitHub stops sending jobs to a runner 63 days after a newer release, so the runner and its image follow the newest. The kernel already changes only by hand, and Kata publishes no checksum for it, so a pin costs one line per update. shellcheck's releases publish no checksum, and Debian's older shellcheck flagged a line the newest passes. The CI images run checks with read-only permissions and no secret. A setting may name an image by digest (`image@sha256:…`) to pin it. Decided while building.
+**Because:** a pin freezes what should update. GitHub stops sending jobs to a runner 63 days after a newer release, so the runner and its image follow the newest. The kernel already changes only by hand, and Kata publishes no checksum for it, so a pin costs one line per update. shellcheck's releases publish no checksum, and Debian's older shellcheck flagged a line the newest passes. The CI images run checks with read-only permissions and no secret. A setting may name an image by digest (`image@sha256:…`) to pin it.
 **Given up:** the runner's checksum comes from the same release as the file. It catches a swapped download, not a replaced release.

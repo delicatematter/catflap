@@ -1,6 +1,6 @@
 # Architecture notes
 
-Maintainer notes that guide the next change. They are guidance, not a spec; [`INVARIANTS.md`](../../INVARIANTS.md) is what binds.
+Notes that guide the next change. They are guidance, not a spec; [`INVARIANTS.md`](../../INVARIANTS.md) is what binds.
 
 ## Belongs here
 

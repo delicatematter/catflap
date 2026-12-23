@@ -58,6 +58,7 @@ import Testing
 
     func lines(_ r: MenuModel.VMRow) -> [String] { r.details.map { "\($0.key): \($0.value)" } }
 
+    /// A column of short keys says what each line means.
     @Test func aRunningJobsDetailsShowItsRepoRefTaskUsageAndMachine() {
         let r = row(
             job: JobLabel(repository: "acme/app", name: "Swift Tests", ref: "#1245"),
@@ -74,6 +75,7 @@ import Testing
         #expect(menu.items.map(\.isEnabled) == [true, true])
     }
 
+    /// CPU and memory share one line, each with a meter before its number.
     @Test func cpuAndMemoryShareOneUsageLineEachWithItsMeter() throws {
         let r = row(
             job: JobLabel(repository: "delicatematter/catflap", name: "build", ref: "main"), startedAt: now,
@@ -88,12 +90,14 @@ import Testing
         #expect(r.details.first == .init(.repo, "delicatematter/catflap"))
     }
 
+    /// The run time ends the row, like `3m 05s / 30m`, with no meter.
     @Test func aRunningRowEndsInItsRunTimeOverItsLimit() {
         #expect(row(startedAt: now.addingTimeInterval(-185)).time == "3m 05s / 30m")
         #expect(row(startedAt: now.addingTimeInterval(-3723), jobLimit: .seconds(6 * 3600)).time == "1h 02m / 6h")
         #expect(row().time == "", "a starting row reads only Starting")
     }
 
+    /// With use moved to the details, the name and ref get that room.
     @Test func aRunningRowGivesTheRoomOfCPUAndMemoryToItsNameAndRef() {
         let font = NSFont.menuFont(ofSize: 13)
         let name = RowView.width("website: static binary (arm64)", font), ref = RowView.width("main", font)
@@ -190,6 +194,7 @@ import Testing
         #expect(commands.stopped.isEmpty && commands.logs.isEmpty && commands.other == 0)
     }
 
+    /// An active row is always expanded. Queued jobs and bases stay one line.
     @Test func everyStartingOrRunningJobShowsItsDetailsBelowItWithNoClick() throws {
         let vms = ["a", "b"].enumerated().map { i, name in
             Dispatcher<ContinuousClock>.VM(

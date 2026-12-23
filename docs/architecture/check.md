@@ -30,17 +30,17 @@ With a sealed macOS base, the network probes run again from a clone of it (`gues
 | `kill` on an orphaned relay | refused, `EPERM` |
 
 A relay stopped by hand, its run killed, was named by `catflap check` as `leftover catflap-relay pid <pid>`, and the check failed.
-**Given up:** the app cannot end that relay: the sandbox refuses the signal, so nothing tries. A relay exits when its stdin closes or its parent changes, which it checks each second, so only a relay that is truly hung can stay. Then the check names its pid for the owner and fails until it is gone: no job runs beside a relay nobody owns. Decided while building.
+**Given up:** the app cannot end that relay: the sandbox refuses the signal, so nothing tries. A relay exits when its stdin closes or its parent changes, which it checks each second, so only a relay that is truly hung can stay. Then the check names its pid for the owner and fails until it is gone: no job runs beside a relay nobody owns.
 
 ### The VM host shows its own sandbox
 **Chose:** the app reads the VM host's signed entitlements, which must be `app-sandbox` and `virtualization` and nothing else. The VM host itself tries a TCP connection to a public address, which the sandbox must deny. These two probes prove the split. The app also reads both binaries for code of the other side, which must be `none`. That covers load commands and code linked in, not `dlopen` or a class reached by name at run time ([isolation.md](isolation.md)).
 **Over:** trusting the entitlements file in the build.
-**Because:** [invariant 7](../../INVARIANTS.md). A try from the app would show nothing about the VM host. A guest's console never gives a host probe, so a job cannot print one. Measured: with `network.client` added to the VM host by hand, the entitlements probe and the network probe both fail, and `serve` starts nothing. Decided while building.
+**Because:** [invariant 7](../../INVARIANTS.md). A try from the app would show nothing about the VM host. A guest's console never gives a host probe, so a job cannot print one. Measured: with `network.client` added to the VM host by hand, the entitlements probe and the network probe both fail, and `serve` starts nothing.
 
 ### The guest checks its own devices
 **Chose:** the probe VM has the same devices as a job VM, with a base of `alpine:3`. It checks that its virtio devices are exactly one network card, three disks, a console and an entropy device. It also tries to write a sector of the base and of the config disk after `blockdev --setrw`. Each guest probe must give its own expected result: `devices ok`, and `refused` for each write. A probe that could not try reports `unreadable`, which fails.
 **Over:** trusting the `BootSpec`.
-**Because:** these are a job's devices. With the base attached writable, or one device more, the check fails. Decided while building.
+**Because:** these are a job's devices. With the base attached writable, or one device more, the check fails.
 
 ### Listeners are found by connecting from the Mac
 **Chose:** connect to every port on each of the Mac's IPv4 addresses and on loopback, and probe each open port from the VM.
@@ -55,4 +55,4 @@ A relay stopped by hand, its run killed, was named by `catflap check` as `leftov
 ### Output names probes, never addresses
 **Chose:** targets are labels from the Mac, like `mac-<interface>` and `gateway` (the Mac's default router).
 **Over:** printing addresses.
-**Because:** the output can be pasted into an issue without the Mac's addresses. Decided while building.
+**Because:** the output can be pasted into an issue without the Mac's addresses.
