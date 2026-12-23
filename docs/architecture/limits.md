@@ -30,7 +30,7 @@ The 20 GiB must be free now. The rest may count space macOS can purge when it is
 ### A job that never starts goes at 5 minutes
 **Chose:** a job whose scheduler has not said it started is ended 5 minutes after its offer was taken. The time covers the wait for the base store and the boot: a VM not running by then fails, and its slot frees. A base built for the job has its own limit, and the 5 minutes start again once it is built. `startLimitMinutes` in settings changes it.
 **Over:** waiting out the full 30 minutes.
-**Because:** a runner that failed to register holds a slot for nothing. Decided while building (issue 6).
+**Because:** a runner that failed to register holds a slot for nothing. Decided while building.
 
 ### No VM is destroyed for low CPU
 **Chose:** only the time limits destroy a running job's VM.

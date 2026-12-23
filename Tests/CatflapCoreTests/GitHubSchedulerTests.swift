@@ -698,7 +698,7 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        /// Issue 53: a pull request's number, else the branch, from the job's own messages.
+        /// A pull request's number, else the branch, from the job's own messages.
         @Test func aJobsLineShowsItsPullRequestOrItsBranch() async throws {
             let g = try GitHubServed(maxVMs: 2)
             try await g.waitForPolls()
@@ -745,7 +745,7 @@ extension VMSuites {
         func aRepositoryIsNamedWithTheScaleSetsOrganization(field: String, shown: String) throws {
             let json = #"{"# + field + #""messageType":"JobAssigned"}"#
             let m = try JSONDecoder().decode(JobMessage.self, from: Data(json.utf8))
-            #expect(GitHubScheduler<ManualClock>.label(m, organization: "delicatematter").repository == shown)
+            #expect(GitHubScheduler<ManualClock>.label(m, organization: "acme").repository == shown)
         }
 
         @Test func aJobsRepoDetailNamesTheOrganization() async throws {

@@ -2,6 +2,8 @@
 
 Catflap takes jobs for one runner scale set. Each job gets a fresh VM, which is destroyed when the job ends. No VM runs while no job waits.
 
+The commands below run `catflap`, the tool inside the app. With the app from Releases in Applications, it is `/Applications/Catflap.app/Contents/MacOS/catflap`. A build from source ([README](../README.md#build-from-source)) puts it at `build/Catflap.app/Contents/MacOS/catflap`.
+
 ## 1. Make a token on GitHub
 
 Open your profile picture, then **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
@@ -15,7 +17,7 @@ An organization may need to approve the token before it works. Copy it once it i
 ## 2. Store it in the keychain
 
 ```sh
-build/Catflap.app/Contents/MacOS/catflap credential set github
+/Applications/Catflap.app/Contents/MacOS/catflap credential set github
 ```
 
 Paste the token and press Return; it is not shown. `catflap credential remove github` removes it. After an update of Catflap, macOS may ask once whether Catflap may use it: pick **Always Allow**.
@@ -37,7 +39,7 @@ Write a settings file, here `github.json`. Put your organization's name in `orga
 ```
 
 ```sh
-build/Catflap.app/Contents/MacOS/catflap serve --config - < github.json
+/Applications/Catflap.app/Contents/MacOS/catflap serve --config - < github.json
 ```
 
 It runs the isolation check, builds the runner image's base disk, and registers the scale set. Ctrl-C closes the session and stops every VM.

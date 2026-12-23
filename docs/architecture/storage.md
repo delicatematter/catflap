@@ -6,7 +6,7 @@ How [invariant 4](../../INVARIANTS.md) holds. Code: `VMHost.swift`, `Storage.swi
 ### Every disk lives in the VM host's container
 **Chose:** base disks and run folders sit in the VM host's sandbox container. The app sends one VM's config bytes over XPC and never opens a disk.
 **Over:** the app making the files and passing descriptors.
-**Because:** Virtualization.framework attaches a disk image only by path, and the VM host's sandbox reads only its own container. Its file-handle attachment refuses a regular file. Decided while building (issue 7).
+**Because:** Virtualization.framework attaches a disk image only by path, and the VM host's sandbox reads only its own container. Its file-handle attachment refuses a regular file. Decided while building.
 
 ### Scratch and config disks are unlinked once the VM has them
 **Chose:** fresh files of zeros in a run folder per VM, unlinked as soon as the VM is running. Only then does the VM host write the config bytes, through its own descriptor.
@@ -33,7 +33,7 @@ How [invariant 4](../../INVARIANTS.md) holds. Code: `VMHost.swift`, `Storage.swi
 ### The macOS base is kept until the next macOS
 **Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`. The restore image of its build, `<build>.ipsw`, stays beside it. A start's sweep removes a half-built base and a partial image ([macos.md](macos.md)).
 **Over:** a day's age, as Linux bases have.
-**Because:** a base takes about half an hour to build and holds only Apple's macOS, the Command Line Tools and the runner. A newer macOS replaces it. Decided while building (issue 70).
+**Because:** a base takes about half an hour to build and holds only Apple's macOS, the Command Line Tools and the runner. A newer macOS replaces it. Decided while building.
 
 ### A half-written base is never used
 **Chose:** the prep VM writes into its run folder. The file moves into the store only when the prep VM exits 0. One lock on the store, across processes, covers the build and lasts until the job VM has the base open.

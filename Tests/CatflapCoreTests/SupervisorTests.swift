@@ -576,7 +576,7 @@ extension VMSuites {
             #expect(try await s.leftovers().isEmpty)
         }
 
-        /// Issue 88: a runner given TERM ends its job on GitHub; one powered off leaves it in progress.
+        /// A runner given TERM ends its job on GitHub; one powered off leaves it in progress.
         @Test func aStoppedRunAsksTheGuestToEndItsJobAndTheVMEndsByItself() async throws {
             let f = try Fixture()
             defer { f.remove() }

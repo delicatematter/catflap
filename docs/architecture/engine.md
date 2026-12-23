@@ -17,7 +17,7 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 ### A setup script finishes a base
 **Chose:** settings can name a setup script of ours, shipped in the app. The prep VM runs it once as root in the image's root, with the network, before the base is stored. The base is named by a hash of the image reference and the script's content. `setup/actions-runner.sh` adds `iptables` to the Actions runner image, and a `catflap-with-docker` command that starts `dockerd`, then runs its arguments as `runner` with the offer as the runner's config ([github.md](github.md)).
 **Over:** a runner image of our own in a registry, or setup at every job's boot.
-**Because:** nothing of ours is hosted, and a job downloads nothing before its command. The script is ours, so it is trusted like the guest init; no scheduler or job can supply one. Decided while building (issue 6).
+**Because:** nothing of ours is hosted, and a job downloads nothing before its command. The script is ours, so it is trusted like the guest init; no scheduler or job can supply one. Decided while building.
 
 ### A job VM layers a scratch disk over the base
 **Chose:** the base is `vda`, attached read-only. A fresh scratch disk, `vdb`, is formatted in the guest and laid over the base with overlayfs. The overlay is the job's root.
@@ -37,11 +37,11 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 ### Some paths sit on the scratch disk's ext4
 **Chose:** each path in the base's `/etc/catflap/scratch-paths` gets a fresh folder on the scratch disk, bound over that path. So does `/tmp`. Job VMs also mount cgroup2.
 **Over:** everything on the overlay.
-**Because:** overlayfs cannot use an overlay as its upper layer. Docker's own overlays failed with "invalid argument" until `/var/lib/docker` sat on ext4. Measured on the Actions runner image: `docker build` and `docker run` pass as `runner`, and a container reaches the internet through the relay. Decided while building (issue 6).
+**Because:** overlayfs cannot use an overlay as its upper layer. Docker's own overlays failed with "invalid argument" until `/var/lib/docker` sat on ext4. Measured on the Actions runner image: `docker build` and `docker run` pass as `runner`, and a container reaches the internet through the relay. Decided while building.
 
 ### A failed job that filled its disk says so
 **Chose:** the VM host holds the scratch disk open. When the VM stops, it reads the disk's allocated blocks through that descriptor. At 90% of the disk size or more, the job filled the disk. A job that did not succeed then gets `disk full` after its ending: in the log line (`ended app: build: failed: runner lost, disk full`), the menu note (`Runner lost, disk full`) and the notification. A job that succeeded gets no note.
-**Over:** a line the guest prints, which the job controls (#50).
+**Over:** a line the guest prints, which the job controls.
 **Because:** the guest never discards, so a block a job wrote stays allocated, and the count is the Mac's own. Measured in real VMs on a 1 GiB disk: `dd` until the disk was full left 93.6% allocated, as root and as a user. The rest is ext4's own blocks that are never written. An empty job left 0.1%. Disk per VM under Caps stays the fix.
 **Given up:** the reading says the disk was full at some point, not that this caused the failure. `fallocate` allocates nothing on the Mac, so a job that fills its disk only that way gets no note. Data deleted before ext4 wrote it out is not counted.
 

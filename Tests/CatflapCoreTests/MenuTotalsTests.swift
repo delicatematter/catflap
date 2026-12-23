@@ -3,7 +3,7 @@ import Testing
 
 @testable import CatflapCore
 
-/// Issue 59: the totals line shows what the running VMs use, not what they were given.
+/// The totals line shows what the running VMs use, not what they were given.
 @Suite struct MenuTotalsTests {
     typealias Dispatch = Dispatcher<ContinuousClock>
 

@@ -20,7 +20,7 @@ Code: `Sources/CatflapMenu/`, `Sources/CatflapMenuUI/` (the SwiftUI files), `Men
 
 ### A row shows use over given, read from outside the VM
 **Chose:** while the menu is open, the app asks the VM host for usage at most every 2 seconds. The host answers outside its actor, like a ping. An ask not answered within 2 seconds gives no reading, and never loses the host: it is only a number to show. The host reads each VM's process from the Mac's own accounting, `proc_pidinfo` with `PROC_PIDTASKINFO`: CPU time, user plus system, and resident memory. Cores in use are the CPU time between two readings over the time between them, so a job shows memory first and cores 2 seconds later. Its `usage` line reads `1.5/4 cpu & 0.2/8GB memory`, each bounded by what was given and with a meter before it. A closed menu drops the readings. The totals line sums the same bounded readings: cores in use against the smaller of the Mac's core count and the caps' total (VM limit times cores per VM), as `13.7 of 16 cores`; memory in use against the caps' total, as `36.9 of 48 GB`. Its two meters fill by that use. A line with no reading yet shows the cap alone, `16 cores`, with no meter, as `usage` shows its given amounts, `4 cpu & 8GB memory`.
-**Over:** given amounts only, or anything read from the guest. The totals first added the given caps, so six VMs using 0.1 to 3.8 of 4 cores read `24 of 24 cores`, which is not their use. Issue 59.
+**Over:** given amounts only, or anything read from the guest. The totals first added the given caps, so six VMs using 0.1 to 3.8 of 4 cores read `24 of 24 cores`, which is not their use.
 **Because:** the menu shows what runs, what waits, and the CPU and memory in use. Nothing comes from the guest ([invariant 5](../../INVARIANTS.md)). Virtualization.framework has no call for a VM's use or its process.
 **Measured:** inside the VM host's sandbox, with its present entitlements:
 
@@ -52,7 +52,7 @@ The app's sandbox gave the same answers. The VM's process is Apple's `com.apple.
 | `machine` | what the job runs on, below |
 
 A line whose value is unknown is left out. A value is cleaned and cut like a job label, then cut in the middle to fit. Queued jobs and bases stay one line. The run time over the time limit, `1m 30s / 30m`, ends the row itself, with no meter; the run id is left out.
-**Over:** a click that opens and folds them (issue 55).
+**Over:** a click that opens and folds them.
 **Given up:** the time limit is the job limit only; the start limit or a scheduler's end can stop a job sooner. A menu with many jobs is long: six lines each.
 
 ### `machine` says what the job runs on
@@ -72,7 +72,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 ### A job's line shows its pull request or branch
 **Chose:** a job's line reads its name, then its ref in the secondary color: `app: build  #2903` for a pull request, else the branch or tag, `app: build  main`. The name leaves out the repository's owner; the details show `acme/app`. A job whose ref is neither shows no ref. Queued, starting, running and recent rows all show it. The name is cut first. A ref past 18 characters is cut in the middle, `feature/r…-cleanup`. A ref wider than the row's whole room is cut in the middle to fit, so the line stays one line. The details list the full ref. A notification names the job as its row does, with its short ref: `app: build (#2903) started`. A VM that has no job yet raises no "started" notification; it is sent when a message names the job. Everything comes from the job's own messages ([github.md](github.md)), so no job costs a GitHub call.
 **Over:** the run id on the line. It has 11 digits: `run 20000000078` takes 112 points, and a running row had 159 for name and ref together beside CPU and memory. A menu wider than 420 points.
-**Given up:** the owner's name on the row. On a running row, `app: test  #2903` shows whole; a longer name is cut, never the ref, and the details show it whole.
+**Given up:** the repository owner's name on the row. On a running row, `app: test  #2903` shows whole; a longer name is cut, never the ref, and the details show it whole.
 **Not measured:** the menu on screen, since no build was launched.
 
 ### Glyphs are drawn from the SVG shapes
@@ -83,7 +83,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 ### Pause stops asking, not running
 **Chose:** while paused, the dispatcher asks no scheduler for an offer and drops an ask in flight. An offer that comes as the ask is dropped ends as stopped, so its scheduler removes its runner. Running VMs go on to their end.
 **Over:** stopping VMs on pause.
-**Because:** a pause should not throw away work. Decided while building (issue 8).
+**Because:** a pause should not throw away work. Decided while building.
 **Given up:** the job of an offer dropped that way waits for GitHub to give it to a runner again.
 
 ### A save never changes work under way
@@ -99,7 +99,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 ### The Settings window is a grouped form
 **Chose:** SwiftUI's grouped `Form`, Apple's style for settings, with five sections: GitHub, Caps, Linux, macOS and Isolation. Linux holds one `Accepts` field. macOS holds three checkboxes: `macOS guests` and `GPU runner`, each beside its scale set name with an `Accepts` field under it, and `Xcode` ([macos.md](macos.md)). An `Accepts` field holds its guest's labels apart by spaces. It is off while its guest is off, and then keeps its labels unchecked. The system draws the headers, the row spacing and the separators. Every text field has the stock rounded border; without it a grouped form draws a field with no border, and an empty field looked like a label. Every field in GitHub has a label. Each entry is one row: `Org`, its field, `Name`, its field, across the whole row. Under it, `Group` names the entry's runner group, with `Default` shown when empty ([github.md](github.md)). The two fields share the free width, three fifths to Org. The Token row is last: its field runs up to one minus and plus control at the row's end, as Finder's search criteria and Mail's rules use. Plus adds an entry under the last one. Minus removes the last one, and is off while there is only one. Org takes only an organization's name. Name is this Mac's own name on GitHub, short enough that `<name>-macos-gpu` is at most 64 characters. With no entry it starts as the Mac's computer name, made valid, else `catflap`; a new entry starts with the first entry's name. An entry with only the default is not saved. Caps and Isolation each split into two equal halves on one middle line. A Caps half has columns of label, field and unit. Every cap field has one width. Save sits under the form at the bottom right. The window is 480 points wide, not resizable, and floats above other windows until it closes. It is as tall as its content up to 760 points; past that the form scrolls.
 **Over:** the columns form. It has no section headers or separators, and it read as one long list.
-**Because:** Apple's own settings never show a field that looks read-only but can be edited. Decided in issue 24.
+**Because:** Apple's own settings never show a field that looks read-only but can be edited.
 
 ### The window opens in front and focuses the first Org field
 **Chose:** opening Settings or Logs calls `NSApp.activate(ignoringOtherApps: true)`, then `makeKeyAndOrderFront`, then `orderFrontRegardless`. Settings floats above other windows. When it appears, the first Org field takes the cursor.
@@ -143,7 +143,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 | Waiting for jobs | every scheduler is connected |
 
 While Connecting, one line under the state shows the first scheduler's last problem as it reported it, like `example-org: HTTP 403`. It goes when that session opens. The glyph is the closed flap until a job has a row; then the cat shows the number of jobs.
-**Because:** Idle hid whether a job could reach this Mac, even while connected and fetching. Decided in issue 29.
+**Because:** Idle hid whether a job could reach this Mac, even while connected and fetching.
 
 ### A job has a row from the moment it is handed over
 **Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then its run time over its limit. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. While the macOS base is built, one row `macOS base` reads its step: `Downloading`, `Installing`, `Copying Xcode`, `Setting up` or `Baking`, with a percent where one exists. A queued job and a base have no details and no submenu, so they cannot be stopped.
@@ -161,7 +161,7 @@ Catflap's own lines also go to the unified system log through `os.Logger`, subsy
 ### Notifications announce a job's start and end
 **Chose:** the dispatcher reports two events, the same moments that write `starting` and `ended` and move the menu rows: the VM runs the job, and the job ends. `JobAnnouncer` turns each into one `UNUserNotificationCenter` notification through the `JobNotifier` protocol, so tests post nothing real. Title `Catflap`; body the row's name and its short ref, then `started`, or the name, `finished`, `failed`, `failed: runner lost`, `timed out` or `stopped`, then `, disk full` when a failed job filled its disk ([engine.md](engine.md)), and `in` the run time (left out when the job never started). Nothing else goes in: no token, path, other failure reason or console output. No sound. The menu item `Notifications` sits under Start at Login with a check mark, on by default, kept as `notifications` in the settings file; a file without it reads as on. `JobNotifier` only passes calls to macOS; `JobAnnouncer` decides, so tests cover each permission. The first post while macOS has not asked asks it; a denial is never asked again, because macOS shows no second prompt. The menu shows the item off while macOS denies notifications; turning it on then opens the Notifications pane of System Settings. The log gets one line when Catflap asks, when the owner answers, when macOS has them denied or allowed again, and when macOS refuses a post. Why: after a first prompt went unanswered and the app quit, macOS reported them denied, and nothing showed it. Nothing is in the Settings window. Quit waits until the posts are made, within its 15 seconds, so the jobs it stops are announced.
 **Over:** a second source of events, or per-event and sound choices.
-**Because:** a job's start and its end are the moments worth a notification. Decided in issue 39. Not measured: that an ad hoc signed app is allowed to post.
+**Because:** a job's start and its end are the moments worth a notification. Not measured: that an ad hoc signed app is allowed to post.
 
 ### Quit waits at most 15 seconds
 **Chose:** Quit stops every VM and exits when they have ended or after 15 seconds. TERM and INT take the same path; left to their default, they ended the app at once with its GitHub session open ([github.md](github.md)).
@@ -177,4 +177,4 @@ Catflap's own lines also go to the unified system log through `os.Logger`, subsy
 ### A lost VM host relaunches the app
 **Chose:** when the dispatcher ends because the VM host was lost, the app starts a fresh copy of itself and exits. Its exit ends the old host and every VM on it; the dispatcher has already ended their jobs as failed. The new copy runs the isolation check. If the host is lost again within 10 minutes of a relaunch, that copy does not relaunch: it shows Blocked with `FAIL host   lost` and starts no scheduler. Check Isolation then starts a fresh copy. Quit during a loss does not relaunch; a fresh copy that opened anyway is told to quit. If the fresh copy cannot be opened, the app stays up in Blocked with the same row; the host's own dead-man then ends its VMs at their deadlines.
 **Over:** staying up with no host, or a relaunch with no bound.
-**Because:** the app cannot end a lost host ([isolation.md](isolation.md)). The new copy learns of the relaunch from a note in the container's temporary folder that holds only the time; it reads and deletes it at launch. Measured: macOS drops the arguments of an app a sandboxed app opens. The new copy waits up to 30 seconds for the old one's run lock. Decided while building (issue 8).
+**Because:** the app cannot end a lost host ([isolation.md](isolation.md)). The new copy learns of the relaunch from a note in the container's temporary folder that holds only the time; it reads and deletes it at launch. Measured: macOS drops the arguments of an app a sandboxed app opens. The new copy waits up to 30 seconds for the old one's run lock. Decided while building.

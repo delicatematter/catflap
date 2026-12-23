@@ -37,7 +37,7 @@ import Testing
     }
 }
 
-/// A click on a job row does nothing; Stop Job is the one way to stop a job (issue 48).
+/// A click on a job row does nothing; Stop Job is the one way to stop a job.
 @MainActor @Suite struct JobMenuTests {
     let now = Date(timeIntervalSince1970: 1_000_000)
 
@@ -96,14 +96,14 @@ import Testing
 
     @Test func aRunningRowGivesTheRoomOfCPUAndMemoryToItsNameAndRef() {
         let font = NSFont.menuFont(ofSize: 13)
-        let name = RowView.width("app: static binary (arm64)", font), ref = RowView.width("main", font)
+        let name = RowView.width("website: static binary (arm64)", font), ref = RowView.width("main", font)
         for time in ["3m 05s / 30m", "29m 59s / 30m"] {
             let room = RowView.runningLabelWidth(time: time)
             #expect(RowView.fit(label: name, ref: ref, maxWidth: room) == (name, ref), "\(name) + \(ref) in \(room)")
         }
     }
 
-    /// Issue 53: the name is cut, never the ref; a long branch is cut in the middle.
+    /// The name is cut, never the ref; a long branch is cut in the middle.
     @Test func aLongJobNameIsCutAndItsRefStillShows() {
         let branch = "feature/rework-the-whole-cleanup"
         let vm = Dispatcher<ContinuousClock>.VM(
@@ -130,8 +130,8 @@ import Testing
             #expect(fit.label > 0 && fit.label < label)
             #expect(fit.label + RowView.refGap + fit.ref <= room)
         }
-        // Issue 55: a usual name and pull request show whole on a running row.
-        let name = RowView.width("app: test", font), pr = RowView.width("#2903", font)
+        // A usual name and pull request show whole on a running row.
+        let name = RowView.width("website: test", font), pr = RowView.width("#2903", font)
         #expect(
             RowView.fit(label: name, ref: pr, maxWidth: room) == (name, pr),
             "\(name) + \(pr) in \(room)")

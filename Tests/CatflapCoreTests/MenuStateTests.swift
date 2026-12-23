@@ -7,7 +7,7 @@ import Testing
 
 extension VMSuites {
     /// What the menu says about the schedulers' connections and about jobs
-    /// before their VM runs (issue 29), and what a save leaves alone (issue 26).
+    /// before their VM runs, and what a save leaves alone.
     @MainActor @Suite struct MenuStateTests {
         /// A bar with a token, past its check.
         func started(_ b: Bar) async throws {
@@ -237,7 +237,7 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        // MARK: Issue 26
+        // MARK: What a save leaves alone
 
         @Test func capsThatChangeWhileAVMRunsLeaveItsCapsAndItsJobEndsNormally() async throws {
             let b = try Bar()

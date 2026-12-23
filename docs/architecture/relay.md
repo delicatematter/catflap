@@ -5,7 +5,7 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 ### A user-space network is the VM's only card
 **Chose:** the VM's one network card is a socket into the relay, a gvisor-based network stack in its own process. The relay opens every outbound connection itself.
 **Over:** vmnet, including macOS 26's custom networks; a Seatbelt network filter.
-**Because:** vmnet has no destination filter, and the Mac always has an address on the network it makes. A Seatbelt profile cannot express address ranges. Measured before the design (issue 1).
+**Because:** vmnet has no destination filter, and the Mac always has an address on the network it makes. A Seatbelt profile cannot express address ranges. Measured before the design.
 **Revisit if:** vmnet gains a destination filter.
 
 ### The deny check runs on the address really dialed
@@ -23,20 +23,20 @@ Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `1
 ### One way out
 **Chose:** a relay connection leaves only through the way out: the interface of the Mac's default route. Before each dial the relay asks the kernel's routing table which interface the destination's route leaves through, and refuses any other. Then it binds the socket to the way out with `IP_BOUND_IF`. If no way out is found, every dial is refused.
 **Over:** a route lookup alone; a binding alone.
-**Because:** a destination the Mac routes through a VPN tunnel, a bridge or another network reaches what only that network reaches. The lookup gives the refusal. The binding holds if the routes change between the lookup and the connect: the kernel then sends nothing rather than take another interface. Measured with loopback as the second interface: the lookup names it for `127.0.0.1`; a socket bound to the way out gets "can't assign requested address" connecting to a loopback listener; a socket bound to loopback gets "network is unreachable" for a public address. Both use a routing socket, which `route -n get` in the check already uses inside the App Sandbox. Decided while building (issue 75).
+**Because:** a destination the Mac routes through a VPN tunnel, a bridge or another network reaches what only that network reaches. The lookup gives the refusal. The binding holds if the routes change between the lookup and the connect: the kernel then sends nothing rather than take another interface. Measured with loopback as the second interface: the lookup names it for `127.0.0.1`; a socket bound to the way out gets "can't assign requested address" connecting to a loopback listener; a socket bound to loopback gets "network is unreachable" for a public address. Both use a routing socket, which `route -n get` in the check already uses inside the App Sandbox. Decided while building.
 **Given up:** a VPN that takes the whole internet, as `0/1` and `128/1` beside the default route, is the way out when both halves go through it. Then every public address leaves through it, and a job reaches what the VPN reaches. Without this a Mac on such a VPN would refuse every address.
 **Revisit if:** a job needs a second way out.
 
 ### All IPv6 is refused
 **Chose:** after unmapping an IPv4-mapped address, every IPv6 address is refused.
 **Over:** refusing IPv6 range by range.
-**Because:** the guest's network has no IPv6, so no legitimate dial is IPv6. The IPv6 ranges stay in the deny list for the day IPv6 is added: `::`, `::1`, IPv4-mapped, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), `100::/63` (discard and dummy), `2001::/23` (protocol assignments, Teredo among them), `2001:db8::/32` and `3fff::/20` (documentation), 6to4, `2620:4f:8000::/48` (AS112), `5f00::/16` (SRv6), `fc00::/7`, `fe80::/10`, `ff00::/8`. Decided while building (issue 75).
+**Because:** the guest's network has no IPv6, so no legitimate dial is IPv6. The IPv6 ranges stay in the deny list for the day IPv6 is added: `::`, `::1`, IPv4-mapped, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), `100::/63` (discard and dummy), `2001::/23` (protocol assignments, Teredo among them), `2001:db8::/32` and `3fff::/20` (documentation), 6to4, `2620:4f:8000::/48` (AS112), `5f00::/16` (SRv6), `fc00::/7`, `fe80::/10`, `ff00::/8`. Decided while building.
 **Revisit if:** the guest gets IPv6.
 
 ### macOS has no second layer for the relay
 **Chose:** no operating system rule behind the relay's own check.
 **Over:** Local Network privacy, or a sandbox rule.
-**Because:** read in Apple's TN3179, and tried nothing that could show a prompt. Local Network privacy covers only networks on broadcast-capable interfaces like Wi-Fi and Ethernet, not a VPN or the Mac's own addresses. It starts undetermined, and the first local connection shows the owner an alert; there is no entitlement, key or API to deny it without one, and MDM cannot set it. A command-line tool run from Terminal is always allowed, so `catflap serve` would not get it at all. The App Sandbox's `network.client` is all or nothing, a Seatbelt profile cannot express address ranges, and a sandboxed process cannot apply a second profile ([isolation.md](isolation.md)). A content filter needs a system extension and pf needs root, which [invariant 7](../../INVARIANTS.md) rules out. Decided while building (issue 75).
+**Because:** read in Apple's TN3179, and tried nothing that could show a prompt. Local Network privacy covers only networks on broadcast-capable interfaces like Wi-Fi and Ethernet, not a VPN or the Mac's own addresses. It starts undetermined, and the first local connection shows the owner an alert; there is no entitlement, key or API to deny it without one, and MDM cannot set it. A command-line tool run from Terminal is always allowed, so `catflap serve` would not get it at all. The App Sandbox's `network.client` is all or nothing, a Seatbelt profile cannot express address ranges, and a sandboxed process cannot apply a second profile ([isolation.md](isolation.md)). A content filter needs a system extension and pf needs root, which [invariant 7](../../INVARIANTS.md) rules out. Decided while building.
 **Revisit if:** macOS gives a sandboxed process a way to refuse itself the local network without a prompt.
 
 ### The relay is a gateway and forwarders, nothing else
@@ -48,7 +48,7 @@ Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `1
 ### The macOS base's first start gets DHCP and a way in
 **Chose:** only a relay started with `-bake` reads descriptor 4, a stream. It answers DHCP, always with `192.168.127.2`, the gateway and the two resolvers, and joins the stream to the guest's port 22 once that accepts ([macos.md](macos.md)). Its dial is inside the relay's own network, so it never reaches the deny check.
 **Over:** a DHCP server for every VM.
-**Because:** a fresh macOS install asks DHCP for its address and has no way to run a command before it. A job's relay never gets the flag. Without it, descriptor 4 may be the Go runtime's own, which the relay must not touch. Decided while building (issue 70).
+**Because:** a fresh macOS install asks DHCP for its address and has no way to run a command before it. A job's relay never gets the flag. Without it, descriptor 4 may be the Go runtime's own, which the relay must not touch. Decided while building.
 
 ### No ICMP
 **Chose:** the relay's network has IPv4 and ARP only, and TCP and UDP. A ping fails.

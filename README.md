@@ -1,3 +1,5 @@
+<img src="design/icon.png" width="128" alt="Catflap icon">
+
 # Catflap
 
 Mac GitHub Actions runner.
@@ -93,9 +95,24 @@ How the two compare: [docs/architecture/guests.md](docs/architecture/guests.md).
 - In a workflow: `runs-on: catflap-linux` for any Mac, or the `Name` for this one.
 - For macOS, turn on `macOS guests` in Settings. Once its base is built: `runs-on: catflap-macos`. With `GPU runner` on too: `runs-on: catflap-macos-gpu`.
 
+## Build from source
+
+You need:
+
+- macOS 26 or later on Apple silicon.
+- Xcode, for its Swift toolchain.
+- Go, for the relay.
+- Apple's [`container`](https://github.com/apple/container) tool and its recommended kernel: `container system kernel set --recommended`. The VM host ships that kernel. `scripts/build.sh` checks its SHA-256 and names the mismatch if `container` installs a newer one.
+
+Then run `scripts/build.sh`. It downloads Alpine's minimal root file system once and writes `build/Catflap.app`, signed ad hoc.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [AGENTS.md](AGENTS.md) and [INVARIANTS.md](INVARIANTS.md) first.
+
 ## Docs
 
-[INVARIANTS.md](INVARIANTS.md), [docs/architecture/](docs/architecture/README.md).
+[INVARIANTS.md](INVARIANTS.md), [docs/architecture/](docs/architecture/README.md), [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -1003,7 +1003,7 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        /// Issue 53: the short ref follows the name; the run id stays out.
+        /// The short ref follows the name; the run id stays out.
         @Test func aNotificationNamesTheJobsPullRequestOrBranch() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))
@@ -1019,7 +1019,7 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        /// Issue 51: read from the Mac's count of the disk's blocks, not from the guest.
+        /// Read from the Mac's count of the disk's blocks, not from the guest.
         @Test(arguments: [(true, 1), (false, 1), (true, 0)] as [(Bool, Int32)])
         func aJobThatFilledItsDiskAndFailedSaysSoInTheLogTheMenuAndTheNotification(fills: Bool, code: Int32) async throws {
             let b = try Bar()
@@ -1041,7 +1041,7 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        /// Issue 59: a VM no message has named yet raises nothing; the job's name does.
+        /// A VM no message has named yet raises nothing; the job's name does.
         @Test func aVMStartedWithNoJobSendsItsStartedNotificationWhenTheJobIsNamed() async throws {
             let b = try Bar()
             b.checks.add(.fake(passing: true))
@@ -1242,7 +1242,7 @@ extension VMSuites {
             await b.shutDown()
         }
 
-        /// Issue 57: a stop signal took the process down at once. Quit, TERM
+        /// A stop signal took the process down at once. Quit, TERM
         /// and INT now take one path; 0 is Quit from the menu.
         @Test(arguments: [0, SIGTERM, SIGINT])
         func aStopSignalOrQuitEndsRunningJobsAndClosesTheSession(sig: Int32) async throws {

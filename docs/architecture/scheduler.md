@@ -52,4 +52,4 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 ### A scheduler reports its connection as a value
 **Chose:** `run` gets a callback and calls it with `Connection` on each change: `notConnected(reason)` or `connected`. A scheduler starts as not connected with no reason. A scheduler that keeps no connection reports connected at once. The reason is the entry's name, then the failing step's short form: `example-org: HTTP 403`, `example-org: no answer`. It holds no secret and no address. The dispatcher cleans and cuts it like a label and puts it in the state, one per scheduler in the settings' order. The GitHub scheduler is connected once its session opens and after each poll that works. A failed open or a dropped poll is not connected.
 **Over:** the menu reading the log.
-**Because:** a log line is for people and changes with its wording. Decided in issue 29.
+**Because:** a log line is for people and changes with its wording.

@@ -12,9 +12,9 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Both kinds of machine that serve catflap-linux run these jobs: Catflap's VM,
-# and a Kubernetes runner in container mode, which runs only jobs with a
-# container and has no Docker for steps. Docs: docs/architecture/ci.md.
+# Any runner with catflap-linux may take these jobs: Catflap's VM, or a
+# runner in container mode, which runs only jobs with a container and has no
+# Docker for steps. Docs: docs/architecture/ci.md.
 jobs:
   relay:
     name: relay (gofmt, vet, test)
