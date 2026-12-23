@@ -756,6 +756,22 @@ extension VMSuites {
             await s.shutDown()
         }
 
+        /// The next ask goes out while the VM still boots; its failure drops that ask.
+        @Test func aFailedVMHoldsTheNextOfferForThePauseEvenWithAnAskInFlight() async throws {
+            // Boot 0 is the prep VM, 1 the first job.
+            let s = try Served(engine: FakeEngine(hang: true, failBoots: [1]))
+            s.scheduler.add("1")
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .failed("boot failed"))
+            try await waitFor { !s.scheduler.waiting && s.clock.sleeping == 1 }
+            s.scheduler.add("2")
+            #expect(s.jobBoots.count == 1)
+            s.clock.advance(by: Dispatcher<ManualClock>.pause)
+            try await waitFor { s.jobBoots.count == 2 }
+            #expect(!s.logged.lines.contains { $0.hasPrefix("a scheduler failed") }, "\(s.logged.lines)")
+            await s.shutDown()
+        }
+
         @Test func stoppingServeStopsEveryVMAndLeavesNothing() async throws {
             let s = try Served()
             s.scheduler.add("1")

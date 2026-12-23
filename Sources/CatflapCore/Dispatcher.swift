@@ -191,8 +191,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private var nextEntry = 0
     /// Builds the base for the image and setup script of now; a new entry waits for it.
     private var base: Task<Void, Never>?
-    /// The `nextOffer` calls in flight, by `Guest.isMac`, dropped by a pause or a lack of room.
-    private var asking: [UUID: (mac: Bool, task: Task<Offer, Error>)] = [:]
+    /// The `nextOffer` calls in flight, dropped by a pause or a lack of room.
+    private var asking: [UUID: (entry: Int, mac: Bool, task: Task<Offer, Error>)] = [:]
 
     /// One scheduler while it runs. A retired one is asked for nothing more,
     /// and its VMs go on.
@@ -472,10 +472,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             if Task.isCancelled || stopping { break }
             let offer: Offer
             do {
-                offer = try await ask(scheduler, mac: mac)
+                offer = try await ask(scheduler, entry: index, mac: mac)
             } catch {
                 if Task.isCancelled || stopping { break }
-                if state.paused || low.contains(mac) { continue }
+                if state.paused || low.contains(mac) || pausedUntil[index].map({ clock.now < $0 }) == true { continue }
                 log("a scheduler failed: \(Offer.cleanLabel("\(error)"))")
                 pause(index)
                 continue
@@ -529,12 +529,12 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     /// The scheduler's next offer, in a task a pause can drop. An offer that
     /// comes after the drop ends as stopped, so the scheduler can clean up.
-    private func ask(_ scheduler: any Scheduler, mac: Bool) async throws -> Offer {
+    private func ask(_ scheduler: any Scheduler, entry: Int, mac: Bool) async throws -> Offer {
         let id = UUID()
         let task = Task {
             try await untrusted { try await scheduler.nextOffer() } dropped: { self.tell(scheduler, $0.id, .stopped) }
         }
-        asking[id] = (mac, task)
+        asking[id] = (entry, mac, task)
         defer { asking[id] = nil }
         return try await withTaskCancellationHandler {
             try await task.value
@@ -567,8 +567,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
     }
 
+    /// Drops the entry's ask in flight too: it went out while the VM that failed was still booting.
     private func pause(_ index: Int) {
         pausedUntil[index] = clock.now.advanced(by: Self.pause)
+        for ask in asking.values where ask.entry == index { ask.task.cancel() }
     }
 
     /// Never awaited: a scheduler's `ended` cannot hold anything up.

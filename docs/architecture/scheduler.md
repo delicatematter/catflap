@@ -19,9 +19,9 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Given up:** an `ended` that never returns keeps one small task per finished VM.
 
 ### A scheduler that misbehaves is slowed, not trusted
-**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again, and asks only if a slot is still free. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label.
+**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again, and asks only if a slot is still free. The ask that went out while the failed VM booted is dropped, as a pause drops it. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label.
 **Over:** asking again at once.
-**Because:** a scheduler that fails at once forever would spin the process. Decided while building.
+**Because:** a scheduler that fails at once forever would spin the process. Decided while building. Without the drop, a runner for a named job started at once after a failed VM, so a Mac-side cause failed them back to back (0.4.0 log, 2026-12-22).
 
 ### No VM runs until a job waits
 **Chose:** `serve` first runs the isolation check and builds the base disk, so no job's limit holds a first-time build. With no scheduler in the settings, no base is built. Otherwise the build starts when the check passes, so a scheduler that cannot be made yet, like one waiting for the token, holds no build. A failed check ends `serve`. A failed build is tried again after 5 s, doubling to 2 minutes: the Mac may start Catflap before its network is up. Then each scheduler is asked for an offer only while a slot is free, and each offer gets a fresh VM. With more offers than slots, the rest wait with their scheduler. A VM also starts for each job GitHub's statistics count as assigned to the scale set ([github.md](github.md)).
