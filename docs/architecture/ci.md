@@ -10,6 +10,26 @@ Every job runs on a self-hosted runner. The project's own runners sit in a runne
 | `catflap-macos` | `swift` | a Catflap macOS guest with the Command Line Tools |
 | `catflap-macos-gpu` | `app` | a Catflap macOS guest with Xcode in its base |
 
+### CI never runs for a fork
+**Chose:** each job skips a pull request whose branch is in another repository. `.github/check-runs-on.sh` fails a job without that condition, a job on any other runner, every other pull request event, and a checkout that keeps its token. Settings do the rest:
+- Only collaborators can open a pull request.
+- A run from a fork waits for approval, whoever sent it.
+- Only GitHub's own actions run, pinned to a commit.
+
+**Over:** GitHub's own runners. They would not test Catflap in Catflap.
+**Because:** the runners are the maintainer's machines. GitHub reads a pull request's workflow from the pull request, so a fork can delete the condition. The settings stop that fork.
+**Watch for:** a run that waits for approval is a stranger's. Nobody approves it.
+
+### Files, commits and pull requests are checked for leaks
+**Chose:** `.github/leak-check.sh` refuses a home folder with a user name, an email address that is not a noreply one, a private network address and a secret. The `shell` job runs it on the tracked files, on a pull request's title and body, and on the messages, authors and committers of its commits. The same check runs before a commit and a push once you turn the hooks on in your clone: `git config core.hooksPath .githooks`.
+**Over:** a review by eye; a secret scanner, which knows only the last.
+**Because:** a merged message stays in the history for good, and GitHub keeps every edit of a pull request's text. A hook stops the text before it leaves the machine. CI catches a clone without hooks.
+**Watch for:**
+- It says what it found and where, never the text, because CI's log is as public.
+- An edit to a pull request's title or body starts no run, so it is checked only at the next push.
+- It knows shapes, not meaning: a host name or a quote passes.
+- `relay/deny` is left out, since it spells the ranges the relay refuses. So are other projects' code and licenses.
+
 ### Linux checks run in a job container
 **Chose:** the `relay` job (gofmt, vet, test) runs in `golang:1`, the `shell` job (syntax, shellcheck) in `buildpack-deps:scm` with a pinned shellcheck release. Both images are multi-arch and unpinned.
 **Over:** `docker run` in a step, and toolchains in the VM image.

@@ -12,6 +12,7 @@ A macOS menu bar app that runs each job in a fresh Linux VM on the Mac it runs o
 - **Write down the trade-off and the why.** Every decision that shapes the code gets its reason recorded. What and how are evident from the code; leave them out.
 - **Architecture notes stay very lean.** They guide future changes. They never restate the code. Rules for them: [`docs/architecture/README.md`](docs/architecture/README.md).
 - **A decision and its note move together.** The pull request that makes or reverses a decision updates the note.
+- **Nothing private in public.** Code, tests, docs, commits, pull requests and issues hold no person's name or email, no secret, nothing about anyone's machine or network, and no quote from a conversation. Turn the checks on in your clone: `git config core.hooksPath .githooks`.
 - **One vocabulary.** [`docs/architecture/vocabulary.md`](docs/architecture/vocabulary.md) names every concept once. Reuse its terms; a new concept gets an entry in the same pull request, never a second name.
 
 ## Host safety
