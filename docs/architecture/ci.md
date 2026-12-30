@@ -1,6 +1,6 @@
 # CI
 
-Workflow: `.github/workflows/ci.yml`. It runs on every pull request and every push to main, with read-only permissions and no secret. A newer push to a pull request cancels the older run.
+Workflow: `.github/workflows/ci.yml`. It runs on every pull request, on every push to main and by hand (`gh workflow run ci.yml`), with read-only permissions and no secret. A newer push to a pull request cancels the older run.
 
 Every job runs on a self-hosted runner. The project's own runners sit in a runner group that allows this repository. The labels:
 
