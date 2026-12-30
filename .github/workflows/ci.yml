@@ -58,7 +58,7 @@ jobs:
       - name: let git read the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: every job runs on this project's runners, and none for a fork
-        run: .github/check-runs-on.sh
+        run: .github/check-runs-on-test.sh
       - name: leak-check.sh and the git hooks refuse what must not be public
         run: .github/leak-check-test.sh
       - name: no file leaks

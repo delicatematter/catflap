@@ -24,6 +24,11 @@ http://172.31.0.9/
 [fd12:3456:789a::1]
 fe80::1
 not 10.0.0.0/8 but 10.1.2.3
+10.0.0.1 is in a message
+cc -I/Users/jane/x
+/System/Volumes/Data/Users/jane/x
+vscode://file/Users/jane/x
+{"path": "C:\\Users\\jane"}
 -----BEGIN OPENSSH PRIVATE KEY-----
 use ghp_0123456789abcdefghijABCDEFGHIJ012345
 LEAKS
@@ -36,7 +41,7 @@ Co-authored-by: bot <1+bot@users.noreply.github.com>
 Generated with [Claude Code](https://claude.com/claude-code)
 Claude-Session: https://claude.ai/code/session_0123456789abcdefghijklmn
 it lives in ~/.config, /home/runner/work and /Users/<name>/x
-https://example.org/home/jane
+https://example.org/home/jane and https://example.org/Users/jane
 actions/checkout@v7.0.1, logo@2x.png, git@github.com:a/b.git, me@example.com
 refuse 10.0.0.0/8, 192.168.0.0/16, fc00::/7 and fe80::/10
 version 10.0.26100.1 and 110.1.2.3, 172.32.0.1, 192.0.2.7
@@ -73,7 +78,28 @@ for leak in 'AKIA0123456789ABCDEF' 'see /Users/jane/x' 'jane@corp.io' 'on 192.16
   git add file
   ! "$check" files 2>/dev/null || fail "a file passes with: $leak"
 done
-echo 'ip addr add 192.168.127.2/24, then dial 10.0.0.1' >file
+for leak in '192.168.127.1 192.168.1.20' '10.0.0.1,10.4.5.6'; do
+  echo "$leak" >file
+  ! "$check" files 2>/dev/null || fail "a file passes with: $leak"
+done
+git rm -qf file
+for name in café.txt 'a"b.txt' 'a b.txt'; do
+  echo 'jane@corp.io' >"$name"
+  git add .
+  ! "$check" files 2>/dev/null || fail "a file named $name is not read"
+  git rm -qf "$name"
+done
+echo 'jane@corp.io' >file
+git add file
+! git commit -q -m 'Clean' 2>/dev/null || fail 'pre-commit let a file with an email address pass'
+git commit -q --no-verify -m 'Clean'
+git rm -q file
+git commit -q -m 'Clean'
+! "$check" commits origin/main..HEAD 2>/dev/null || fail 'a line that a later commit removed passes'
+! git push -q origin main 2>/dev/null || fail 'pre-push let a file with an email address pass'
+git reset -q --hard origin/main
+echo 'ip addr add 192.168.127.2/24, then dial 10.0.0.1 10.0.0.1' >file
+git add file
 "$check" files || fail "refused the guest's own network in a file"
 event() { printf '{"pull_request": {"title": "Clean", "body": %s}}' "$1" >"$dir/event"; }
 event null

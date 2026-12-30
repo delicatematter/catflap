@@ -11,9 +11,9 @@ Every job runs on a self-hosted runner. The project's own runners sit in a runne
 | `catflap-macos-gpu` | `app` | a Catflap macOS guest with Xcode in its base |
 
 ### CI never runs for a fork
-**Chose:** each job skips a pull request whose branch is in another repository. `.github/check-runs-on.sh` fails a job without that condition, a job on any other runner, every other pull request event, and a checkout that keeps its token. Settings do the rest:
+**Chose:** each job skips a pull request whose branch is in another repository. `.github/check-runs-on.sh` fails a job without that exact condition, a job on any other runner, an event that a stranger can start, like a comment, and a checkout that keeps its token. Settings do the rest:
 - Only collaborators can open a pull request.
-- A run from a fork waits for approval, whoever sent it.
+- A run from a fork waits for approval, whoever sent it. GitHub offers this only on a public repository.
 - Only GitHub's own actions run, pinned to a commit.
 
 **Over:** GitHub's own runners. They would not test Catflap in Catflap.
@@ -21,7 +21,7 @@ Every job runs on a self-hosted runner. The project's own runners sit in a runne
 **Watch for:** a run that waits for approval is a stranger's. Nobody approves it.
 
 ### Files, commits and pull requests are checked for leaks
-**Chose:** `.github/leak-check.sh` refuses a home folder with a user name, an email address that is not a noreply one, a private network address and a secret. The `shell` job runs it on the tracked files, on a pull request's title and body, and on the messages, authors and committers of its commits. The same check runs before a commit and a push once you turn the hooks on in your clone: `git config core.hooksPath .githooks`.
+**Chose:** `.github/leak-check.sh` refuses a home folder with a user name, an email address that is not a noreply one, a private network address and a secret. The `shell` job runs it on the tracked files, on a pull request's title and body, and on the messages, people and added lines of its commits. The same check runs on what you commit and push once you turn the hooks on in your clone: `git config core.hooksPath .githooks`.
 **Over:** a review by eye; a secret scanner, which knows only the last.
 **Because:** a merged message stays in the history for good, and GitHub keeps every edit of a pull request's text. A hook stops the text before it leaves the machine. CI catches a clone without hooks.
 **Watch for:**
