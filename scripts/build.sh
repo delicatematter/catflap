@@ -11,31 +11,29 @@ version=${CATFLAP_VERSION:-0.0.0}
 # and with it its own sandbox containers.
 id=${CATFLAP_ID:-com.delicatematter.catflap}
 
-alpine=3.25.1
-alpine_sha256=ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
-kernel_src="$HOME/Library/Application Support/com.apple.container/kernels/default.kernel-arm64"
-# The kernel 'container system kernel set --recommended' installs: in container
-# 1.8.0, vmlinux-6.18.56-208-debug from Kata 4.3.1. Kata publishes no checksum.
-# After a container update brings a new one, put its SHA-256 here.
-kernel_sha256=98a1005f8cc395e99b85775b9dce2b239190520b102bf549f4225104dcd7f511
+. scripts/inputs.sh
 
 app=build/Catflap.app
 host=$app/Contents/XPCServices/$id.vmhost.xpc
-cache=build/cache
 rm -rf "$app" build/initrd-root
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$host/Contents/MacOS" "$host/Contents/Resources" "$cache"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$host/Contents/MacOS" "$host/Contents/Resources"
+
+check_kernel
+alpine_root build/initrd-root
+# licenses/ is written from the same inputs, so it must name exactly these.
+scripts/notice.sh build/initrd-root | diff licenses/NOTICE.txt - >&2 || { echo "licenses/ does not match what this build ships: run scripts/source.sh and commit licenses/" >&2; exit 1; }
 
 xcrun swift build -c release --product catflap
 xcrun swift build -c release --product catflap-vmhost
 bin=$(xcrun swift build -c release --show-bin-path)
 cp "$bin/catflap" "$app/Contents/MacOS/catflap"
 cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
+# The debug symbols hold the paths of the build folder, and with them the
+# account name of whoever builds it.
+xcrun strip -S "$app/Contents/MacOS/catflap" "$host/Contents/MacOS/catflap-vmhost"
 (cd relay && CGO_ENABLED=0 go build -trimpath -o "../$app/Contents/MacOS/catflap-relay" .)
 
-[ -f "$kernel_src" ] || { echo "no kernel: run 'container system kernel set --recommended'" >&2; exit 1; }
 cp "$kernel_src" "$host/Contents/Resources/kernel"
-kernel_got=$(shasum -a 256 "$host/Contents/Resources/kernel" | cut -d ' ' -f 1)
-[ "$kernel_got" = "$kernel_sha256" ] || { echo "the kernel's SHA-256 is $kernel_got, not kernel_sha256 in scripts/build.sh" >&2; exit 1; }
 # The menu shows it; the kernel is an uncompressed arm64 Image, so its banner is plain text.
 kernel_version=$(LC_ALL=C grep -a -o -m 1 'Linux version [0-9][0-9A-Za-z.+_-]*' "$host/Contents/Resources/kernel" | cut -d ' ' -f 3)
 [ -n "$kernel_version" ] || { echo "no version in the kernel" >&2; exit 1; }
@@ -52,17 +50,42 @@ cp design/icon.png "$iconset/icon_512x512.png"
 iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$iconset"
 rm -rf "$iconset"
 
-tarball="$cache/alpine-minirootfs-$alpine-aarch64.tar.gz"
-if [ ! -f "$tarball" ]; then
-	curl -fsSL -o "$tarball.part" "https://dl-cdn.alpinelinux.org/alpine/v${alpine%.*}/releases/aarch64/alpine-minirootfs-$alpine-aarch64.tar.gz"
-	mv "$tarball.part" "$tarball"
-fi
-echo "$alpine_sha256  $tarball" | shasum -a 256 -c - >/dev/null
-mkdir build/initrd-root
-tar -xzf "$tarball" -C build/initrd-root
 cp guest/init guest/probe.sh build/initrd-root/
 (cd build/initrd-root && find . | cpio -o -H newc -R 0:0 --quiet | gzip -9) >"$host/Contents/Resources/initrd"
 rm -rf build/initrd-root
+
+licenses=$app/Contents/Resources/licenses
+cp -R licenses "$licenses"
+cp LICENSE "$licenses/LICENSE"
+cp "$apache_text" "$licenses/Apache-2.0.txt"
+# Each module in the relay, with the license files between its root and the
+# packages the relay uses. A module with none stops the build.
+(
+	cd relay
+	CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}|{{$.Dir}}{{end}}' . | sort -u >../build/relay-packages
+	while IFS='|' read -r module root dir; do
+		while :; do
+			for f in "$dir"/LICEN[CS]E* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/PATENTS*; do
+				[ -f "$f" ] || continue
+				to=../$licenses/relay/$module${dir#"$root"}
+				mkdir -p "$to"
+				install -m 644 "$f" "$to/"
+			done
+			[ "$dir" = "$root" ] && break
+			dir=${dir%/*}
+		done
+		# The relay's own code is under Catflap's LICENSE.
+		[ "$root" = "$PWD" ] || find "../$licenses/relay/$module" -name "LICEN[CS]E*" -o -name "COPYING*" 2>/dev/null | grep -q . || { echo "no license file in $module" >&2; exit 1; }
+	done <../build/relay-packages
+	rm ../build/relay-packages
+	# Homebrew keeps Go's license one folder up.
+	goroot=$(go env GOROOT)
+	mkdir "../$licenses/relay/go"
+	for f in "$goroot/LICENSE" "$goroot/../LICENSE"; do
+		[ -f "$f" ] && install -m 644 "$f" "../$licenses/relay/go/LICENSE" && break
+	done
+	[ -f "../$licenses/relay/go/LICENSE" ] || { echo "no license file in $goroot" >&2; exit 1; }
+)
 
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
