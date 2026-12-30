@@ -1,6 +1,8 @@
 name: ci
 
 on:
+  # Every job below skips a fork's. Settings outside this file keep one from starting at all
+  # (docs/architecture/ci.md).
   pull_request:
   push:
     branches: [main]
@@ -18,6 +20,7 @@ concurrency:
 jobs:
   relay:
     name: relay (gofmt, vet, test)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: catflap-linux
     timeout-minutes: 15
     container: golang:1
@@ -26,6 +29,8 @@ jobs:
         working-directory: relay
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: gofmt, go vet, go test
         run: |
           bad=$(gofmt -l .)
@@ -40,15 +45,35 @@ jobs:
 
   shell:
     name: shell (syntax, shellcheck)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: catflap-linux
     timeout-minutes: 10
     container: buildpack-deps:scm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # leak-check.sh reads the commits
+      # The container's root does not own the checkout, and git refuses one like that.
+      - name: let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: every job runs on this project's runners, and none for a fork
+        run: .github/check-runs-on-test.sh
+      - name: leak-check.sh and the git hooks refuse what must not be public
+        run: .github/leak-check-test.sh
+      - name: no file leaks
+        run: .github/leak-check.sh files
+      - name: the commits and the pull request leak nothing
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          .github/leak-check.sh commits "origin/$GITHUB_BASE_REF..$HEAD_SHA"
+          .github/leak-check.sh pull-request
       - name: list shell files
         run: |
-          # Every file under scripts/, guest/ and setup/ with a shell shebang.
-          for f in $(find scripts guest setup -type f | sort); do
+          # Every file in these folders with a shell shebang.
+          for f in $(find scripts guest setup .github .githooks -type f | sort); do
             head -n 1 "$f" | grep -Eq '^#!.*(sh|bash)$' && echo "$f"
           done > "$RUNNER_TEMP/shell-files"
           echo "$(wc -l < "$RUNNER_TEMP/shell-files") shell files:"
@@ -82,6 +107,7 @@ jobs:
 
   swift:
     name: swift (CatflapCoreTests, macOS guest)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: catflap-macos
     timeout-minutes: 30
     # With Xcode in the base, swift would be Xcode's, and its test bundle does
@@ -90,6 +116,8 @@ jobs:
       DEVELOPER_DIR: /Library/Developer/CommandLineTools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: build
         run: |
           swift build --target CatflapCoreTests \
@@ -105,9 +133,12 @@ jobs:
   # The app needs Xcode to build: the GPU runner with Xcode on in Settings.
   app:
     name: app (build, macOS GPU guest)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: catflap-macos-gpu
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: build
         run: swift build

@@ -108,7 +108,7 @@ Then run `scripts/build.sh`. It downloads Alpine's minimal root file system once
 
 ## Contributing
 
-Issues and pull requests are welcome. Read [AGENTS.md](AGENTS.md) and [INVARIANTS.md](INVARIANTS.md) first.
+Open an issue for a bug or an idea. Pull requests are open to collaborators only, because CI runs on the maintainer's own machines.
 
 ## Docs
 

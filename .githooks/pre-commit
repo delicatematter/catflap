@@ -1,0 +1,4 @@
+#!/bin/bash
+# Checks the files as they will be committed, and the rest of the tree with them.
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/.github/leak-check.sh" files
