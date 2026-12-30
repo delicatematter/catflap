@@ -59,7 +59,7 @@ Not used: GitHub App tokens, and a PATCH of a scale set's labels: measured, it a
 **A label** is 1 to 255 bytes as ARC's chart checks (actions-runner-controller at 98a91128, `charts/gha-runner-scale-set/templates/autoscalingrunnerset.yaml`), with no space, since Settings split on it, and no control or format character, like a zero-width space or a bidi mark, since a reader cannot see one. ARC sets no count, character set or reserved word.
 **Measured** on 2026-12-21, at repository level: the name is a label only if the create lists it. With two sets sharing a label, each job goes to one session as `JobAssigned`, with no `JobAvailable`. A session gets at most its capacity header's count of jobs (headers of 1 and 0 got 1 job and none); the rest stay queued. A job assigned to a set with no runner is assigned again after 300 s, maybe to the same set. A label equal to another set's name shares its jobs, with no priority.
 **Given up:** another Mac or an admin using the same name and labels can have its set adopted, and later deleted. An install from before the file whose labels changed in the same update must delete its old set by hand.
-**Not measured:** organization level; what happens to jobs queued for a set when it is deleted.
+**Not measured:** what happens to jobs queued for a set when it is deleted.
 **Logs:** `github: the scale set my-mac has other labels; deleting it`, `github: created the scale set my-mac with my-mac, catflap-linux`, `github: the scale set my-mac has other labels and Catflap did not create it; delete it on GitHub or pick another name; trying again in 5.0 seconds`.
 
 ### An entry's scale sets live in the runner group it names

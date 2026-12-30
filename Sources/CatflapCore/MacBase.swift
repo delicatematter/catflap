@@ -212,7 +212,14 @@ public actor MacBase {
         }
     }
 
+    /// Apple's guest setup, which logs into a new guest, is new in macOS 27.
+    public static var runsHere: Bool {
+        if #available(macOS 27, *) { true } else { false }
+    }
+
     private func build(_ image: RestoreImage, downloaded: Bool, xcode: String?, bake: String) async throws {
+        // Before the download of about 26 GB.
+        guard Self.runsHere else { throw CatflapError("macOS guests need macOS 27 on this Mac") }
         let build = image.build
         try validateBuild(build)
         log("macOS base: building macOS \(image.version) (\(build))")

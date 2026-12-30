@@ -1,6 +1,6 @@
 # Run GitHub Actions jobs on your Mac
 
-Catflap takes jobs for one runner scale set. Each job gets a fresh VM, which is destroyed when the job ends. No VM runs while no job waits.
+Catflap takes jobs from your GitHub organization, through one runner scale set for each kind of guest. Each job gets a fresh VM, which is destroyed when the job ends. No VM runs while no job waits.
 
 The commands below run `catflap`, the tool inside the app. With the app from Releases in Applications, it is `/Applications/Catflap.app/Contents/MacOS/catflap`. A build from source ([README](../README.md#build-from-source)) puts it at `build/Catflap.app/Contents/MacOS/catflap`.
 

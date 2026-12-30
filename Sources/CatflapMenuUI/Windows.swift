@@ -91,7 +91,8 @@ struct SettingsView: View {
                     Grid(alignment: .leading) {
                         GridRow {
                             HStack {
-                                Toggle("macOS guests", isOn: $form.macOS).toggleStyle(.checkbox)
+                                Toggle(MacBase.runsHere ? "macOS guests" : "macOS guests (needs macOS 27)", isOn: $form.macOS)
+                                    .toggleStyle(.checkbox).disabled(!MacBase.runsHere && !form.macOS)
                                 Text(form.runnerName(.macOS))
                             }
                             .gridCellColumns(2)

@@ -84,5 +84,6 @@ graph LR
 - Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices. The guest runs in Apple's `com.apple.Virtualization.VirtualMachine` process, which Virtualization.framework starts for the VM host.
 - The owner's keychain file. The VM host can open it read-only, and its contents are encrypted. The host holds no keychain code, and an item trusts only the app that stored it. Measured and accepted.
 - What a job sends to the internet. It can reach anything public, including the router's public address and any port that forwards back to the Mac. That is the way out and back in that the design allows.
+- A VPN that carries all of the Mac's traffic. A job goes out through it too, and reaches what the VPN's address reaches on the internet ([relay.md](relay.md#one-way-out)).
 - Denial of service: a job can use all the CPU, memory and disk it was given, and the relay's bandwidth.
-- The Mac's IPv6 addresses are not probed, since the VM has no IPv6.
+- The Mac's IPv6 addresses are not probed from a Linux VM, since it has no IPv6. The macOS probe tries them.

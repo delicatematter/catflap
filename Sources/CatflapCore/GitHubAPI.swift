@@ -3,7 +3,7 @@ import Foundation
 import os
 
 /// Where a GitHub scheduler registers, from its settings: an organization
-/// (`https://github.com/ORG`) or a repository (`https://github.com/OWNER/REPO`).
+/// (`https://github.com/ORG`).
 public struct GitHubTarget: Sendable, Equatable {
     /// A GitHub organization's name.
     public var organization: String
