@@ -54,6 +54,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # leak-check.sh reads the commits
+      # The container's root does not own the checkout, and git refuses one like that.
+      - name: let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: every job runs on this project's runners, and none for a fork
         run: .github/check-runs-on.sh
       - name: leak-check.sh and the git hooks refuse what must not be public
