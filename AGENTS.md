@@ -1,6 +1,6 @@
 # Catflap
 
-A macOS menu bar app that runs each job in a fresh Linux VM on the Mac it runs on. Jobs come from schedulers; GitHub Actions is the first. The job shares the Mac's CPU and memory and nothing else.
+A macOS menu bar app that runs each job in a fresh Linux or macOS VM on the Mac it runs on. Jobs come from schedulers; GitHub Actions is the first. The job shares the Mac's CPU and memory and nothing else.
 
 - Design and architecture notes: [`docs/architecture/`](docs/architecture/README.md)
 - What always holds: [`INVARIANTS.md`](INVARIANTS.md)

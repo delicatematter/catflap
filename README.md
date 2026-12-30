@@ -18,7 +18,7 @@ The aim is to isolate those workloads completely from the Mac itself and its loc
 - All VM traffic goes through a relay. It refuses the Mac, the local network, VPN routes, other guests and IPv6. Only the public internet is reachable.
 - The process that runs VMs has no network access. The process that talks to GitHub runs no VMs. Both run under the App Sandbox.
 - The GitHub token stays in the login keychain. A VM gets only a one-job runner config.
-- `catflap check` boots a probe VM and tests all of this at start, from a macOS clone too when a base exists. If it fails, no job runs.
+- `catflap check` boots a probe VM at start and tests its network, its devices and its read-only disks. When a macOS base exists, it tests the network from a clone of it too. If it fails, no job runs.
 
 The details, and what is not covered: [docs/architecture/isolation.md](docs/architecture/isolation.md).
 
@@ -85,10 +85,12 @@ How the two compare: [docs/architecture/guests.md](docs/architecture/guests.md).
 
 - A job reaches the internet, so it can send out anything it can read: its code, the secrets it is given, its logs.
 - A job reaches the Mac's services that the internet can reach, through the router's public address, like a port forward to the Mac.
+- If a VPN carries all of the Mac's traffic, a job goes out through it too, and reaches what the VPN's address reaches on the internet.
 
 ## Install
 
-- Needs macOS 26 or later on Apple silicon.
+- Needs macOS 26 or later on Apple silicon. macOS guests need macOS 27.
+- Works with a GitHub organization, not a personal account. For a public repository, read [docs/github.md](docs/github.md#5-take-jobs-from-a-public-repository) first.
 - Download `Catflap.zip` from Releases, move `Catflap.app` to Applications, open it.
 - macOS blocks the first open because the app is not notarized: System Settings, Privacy & Security, Open Anyway.
 - In Settings, fill in Org, `Name` (this Mac's own name; each Mac needs its own) and a fine-grained token with "Self-hosted runners: Read and write" ([docs/github.md](docs/github.md)).
@@ -100,9 +102,9 @@ How the two compare: [docs/architecture/guests.md](docs/architecture/guests.md).
 You need:
 
 - macOS 26 or later on Apple silicon.
-- Xcode, for its Swift toolchain.
+- Xcode 27 or later, for its Swift toolchain and the macOS 27 SDK.
 - Go, for the relay.
-- Apple's [`container`](https://github.com/apple/container) tool and its recommended kernel: `container system kernel set --recommended`. The VM host ships that kernel. `scripts/build.sh` checks its SHA-256 and names the mismatch if `container` installs a newer one.
+- Apple's [`container`](https://github.com/apple/container) tool and its recommended kernel: `container system start`, then `container system kernel set --recommended`. The VM host ships that kernel. `scripts/build.sh` checks its SHA-256 and names the mismatch if `container` installs a newer one.
 
 Then run `scripts/build.sh`. It downloads Alpine's minimal root file system once and writes `build/Catflap.app`, signed ad hoc.
 

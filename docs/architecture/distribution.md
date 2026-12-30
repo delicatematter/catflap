@@ -10,7 +10,7 @@ Code: `scripts/build.sh`, `scripts/inputs.sh`, `scripts/notice.sh`, `scripts/sou
 ### Cut by hand from a clean main
 **Chose:** `scripts/release.sh 0.1.0` on a Mac, from a clean checkout of a commit on `origin/main`. It builds with that version in `Info.plist`, zips `Catflap.app`, and creates the release `v0.1.0` with `Catflap.zip`, its SHA-256 file, `Catflap-source.tar` and the commit subjects since the previous tag. It refuses a dirty tree or any other commit. `scripts/release-test.sh` tests those checks in CI.
 **Over:** a CI release job.
-**Because:** CI has no Mac runner that can build the app.
+**Because:** CI's token can only read, and publishing a release needs one that can write.
 
 ### A release can start as a draft
 **Chose:** `scripts/release.sh --draft 0.1.0` uploads the files to a draft. Look at them, then publish with `gh release edit v0.1.0 --draft=false`.
