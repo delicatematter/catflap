@@ -116,4 +116,4 @@ Issues and pull requests are welcome. Read [AGENTS.md](AGENTS.md) and [INVARIANT
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). The app also ships a Linux kernel, Alpine packages and Go modules under their own licenses: [licenses/NOTICE.txt](licenses/NOTICE.txt) lists them, and their texts are in the app. The source of the kernel and the Alpine packages is `Catflap-source.tar`, next to `Catflap.zip` on each release.

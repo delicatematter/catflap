@@ -42,6 +42,8 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Guest init | `guest/init` | PID 1 of every VM. Sets up the network, then builds a base, runs the Job or runs the probes, and prints the exit line. |
 | Initrd | `Resources/initrd` | An Alpine minirootfs with the guest init and `probe.sh`, built by `scripts/build.sh` into the VM host's bundle. |
 | Kernel | `Resources/kernel` | The Linux kernel from Apple's `container` tool, copied into the VM host's bundle by `scripts/build.sh`. Its version goes in the app's Info.plist as `CatflapKernel`. |
+| Notice | `licenses/NOTICE.txt` | What Catflap.app ships from others: each version, license and link. Written by `scripts/notice.sh`. |
+| Source archive | `build/Catflap-source.tar` | The source of the kernel and the Alpine packages, written by `scripts/source.sh` and attached to each release. |
 | Console | `ConsoleReader`, `ConsoleParser` | The VM's one channel back to the Mac. Streamed to the caller, never written to a file. |
 | Terminal filter | `TerminalFilter` | Removes control sequences and bytes from a job's output when `catflap run` writes to a terminal. |
 | Exit line | `ConsoleParser.marker` | The last console line, `catflap-exit <code>`. It is the Job's result and nothing more. |
