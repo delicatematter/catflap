@@ -40,6 +40,8 @@ struct MacStore: Sendable {
             if name.hasPrefix("base-") {
                 let build = String(name.dropFirst(5))
                 state.bases[build] = allocated(directory.appending(path: name))
+                // Nothing writes the disk after the bake.
+                state.built[build] = try? base(build).disk.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
                 if let v = try? String(contentsOf: base(build).xcodeVersion, encoding: .utf8) { state.xcode[build] = v }
                 if let d = try? String(contentsOf: base(build).bakeDigest, encoding: .utf8) { state.bake[build] = d }
             } else if name.hasSuffix(".ipsw") {

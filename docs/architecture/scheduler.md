@@ -19,7 +19,7 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Given up:** an `ended` that never returns keeps one small task per finished VM.
 
 ### A scheduler that misbehaves is slowed, not trusted
-**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again, and asks only if a slot is still free. The ask that went out while the failed VM booted is dropped, as a pause drops it. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label.
+**Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again, and asks only if a slot is still free. The ask that went out while the failed VM booted is dropped, as a pause drops it. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label, and a batch of messages that cannot be read is one line ([github.md](github.md)).
 **Over:** asking again at once.
 **Because:** a scheduler that fails at once forever would spin the process. Without the drop, a runner for a named job started at once after a failed VM, so a Mac-side cause failed them back to back (0.4.0 log, 2026-12-22).
 

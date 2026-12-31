@@ -13,7 +13,7 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 | Sealed base | | 29.6 GB on disk |
 
 ### One base, always the newest
-**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script builds the base again from the kept restore image.
+**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script, or a base older than 30 days, builds it again from the kept restore image: GitHub sends no jobs to a runner 63 days after a newer release, and the base holds the runner.
 **Over:** a version per workflow, or several bases.
 **Because:** a runner does not pick its macOS version: it always gets the newest. A clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
 The version the catalog gives the base's build is what the menu shows as `machine` ([menubar.md](menubar.md)). It is kept in memory by build, so a kept older base shows its own; a base no catalog read named since launch shows `macOS` alone.

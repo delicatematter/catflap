@@ -85,6 +85,9 @@ public actor MacBase {
     }
 
     static let every: Duration = .seconds(24 * 60 * 60)
+    /// A base older than this is built again. GitHub sends no jobs to a runner
+    /// 63 days after a newer release, and the base holds the runner.
+    static let oldest: TimeInterval = 30 * 24 * 60 * 60
     static let installLimit: Duration = .seconds(60 * 60)
     /// The first start, the Command Line Tools and the runner.
     static let setupLimit: Duration = .seconds(90 * 60)
@@ -111,7 +114,11 @@ public actor MacBase {
 
     public init(_ parts: Parts, log: @escaping @Sendable (String) -> Void) {
         self.parts = parts
-        self.log = log
+        // Many lines hold the guest's own words, which may reach a terminal.
+        self.log = { line in
+            var filter = TerminalFilter()
+            log(String(decoding: filter.filter(Data(line.utf8)), as: UTF8.self))
+        }
     }
 
     /// Nil unless a base is being built.
@@ -195,10 +202,11 @@ public actor MacBase {
         setBase(old)
         let xcode = wantsXcode.withLock { $0 } ? parts.xcode.installed() : nil
         do {
-            // A base of the newest macOS with another Xcode or bake script, or none it should, is built again.
+            // A base of the newest macOS that is too old, or has another Xcode or bake script, or none it should, is built again.
             let bake = Self.digest(parts.script)
             let otherBake = state.bake[image.build] != bake && !(unrecorded?.build == image.build && unrecorded?.bake == bake)
             let stale = state.bases[image.build] == nil || state.xcode[image.build] != xcode || otherBake
+                || state.built[image.build].map { Date().timeIntervalSince($0) > Self.oldest } ?? false
             if stale { try await build(image, downloaded: state.images[image.build] != nil, xcode: xcode, bake: bake) }
             // The image stays, so a rebuild for another bake script or Xcode downloads nothing.
             if stale || state.bases.count > 1 || state.images.keys.contains(where: { $0 != image.build }) {

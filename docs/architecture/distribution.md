@@ -58,7 +58,7 @@ Code: `scripts/`, `.github/release.sh`, `.github/version.sh`, `.github/workflows
 **Because:** CI's guest has no `container`, and one way for both means a release is built as a developer builds.
 **Given up:** a slow first build in each clone. Kata publishes no smaller file with this kernel.
 
-### Every downloaded input is checked before use
+### A downloaded input is checked where a checksum exists
 **Chose:** each input is checked before it is used, against a SHA-256 or SHA-512 where one exists, and a mismatch stops with one line.
 
 | Input | Checked against | Updates |
@@ -70,7 +70,8 @@ Code: `scripts/`, `.github/release.sh`, `.github/version.sh`, `.github/workflows
 | Linux source, in `source.sh` | its SHA-256 in `inputs.sh` | with the kernel |
 | Alpine packages' source, in `source.sh` | the SHA-512 in each package's recipe | with the minirootfs |
 | Alpine recipes and Kata's source, in `source.sh` | HTTPS only; Kata's versions must match `inputs.sh` | with the minirootfs and the kernel |
-| GitHub runner for macOS, in the bake | the SHA-256 in its release notes | by itself: always the newest |
+| Apple's restore image and Command Line Tools, for a macOS base | HTTPS from Apple | by themselves: the newest at each base build |
+| GitHub runner for macOS, in the bake | the SHA-256 in its release notes | by itself: the newest at each base build, and a base is at most about 30 days old |
 | shellcheck, in CI | its SHA-256 per architecture in `ci.yml` | by hand: version and SHA-256 |
 | `buildpack-deps:scm` in `release.yml` | its digest | by hand |
 | `golang:1` and `buildpack-deps:scm` in `ci.yml`; `ghcr.io/actions/actions-runner:latest` by default | the registry's digests, by the puller | by tag |

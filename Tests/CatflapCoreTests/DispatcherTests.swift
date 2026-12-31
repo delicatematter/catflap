@@ -284,6 +284,7 @@ struct Served {
         let logged = logged, clock = clock, diskClock = diskClock
         var supervisor = supervisor ?? fixture.supervisor(engine)
         supervisor.freeDisk = { try await space.read() }
+        supervisor.freeNow = { try await space.read().now }
         supervisor.diskWatch = diskWatch
         self.supervisor = supervisor
         dispatcher = Dispatcher(

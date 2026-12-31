@@ -67,7 +67,7 @@ import Testing
         #expect(
             lines(r) == [
                 "repo: acme/app", "ref: #1245", "task: Swift Tests",
-                "usage: 1.5/4 cpu & 0.5/8GB memory", "machine: Ubuntu 24.04, Linux 6.18.56",
+                "usage: 1.5/4 cpu & 0.5/8 GB memory", "machine: Ubuntu 24.04, Linux 6.18.56",
             ])
         #expect(r.time == "1m 30s / 30m", "the time is on the row only")
         let menu = JobMenu(r.id, hasLog: true) { _ in }
@@ -83,8 +83,8 @@ import Testing
         #expect(r.details.map(\.key) == [.repo, .ref, .task, .usage, .machine])
         #expect(MenuModel.Detail.Key.allCases == [.repo, .ref, .task, .usage, .machine], "no time line")
         let usage = try #require(r.details.first { $0.key == .usage })
-        #expect(usage.value == "0.1/4 cpu & 4.7/8GB memory")
-        #expect(usage.amounts.map(\.text) == ["0.1/4 cpu", "4.7/8GB memory"])
+        #expect(usage.value == "0.1/4 cpu & 4.7/8 GB memory")
+        #expect(usage.amounts.map(\.text) == ["0.1/4 cpu", "4.7/8 GB memory"])
         #expect(abs((usage.amounts[0].fraction ?? 0) - 0.1 / 4) < 1e-9)
         #expect(abs((usage.amounts[1].fraction ?? 0) - 4.7 / 8) < 1e-9)
         #expect(r.details.first == .init(.repo, "delicatematter/catflap"))
@@ -146,7 +146,7 @@ import Testing
 
     /// A line whose value is unknown is left out: this job has no repository or ref.
     @Test func aStartingJobSaysStartingAndLeavesOutWhatItDoesNotKnow() {
-        #expect(lines(row()) == ["task: repo · build", "usage: 4 cpu & 8GB memory", "machine: Linux 6.18.56"])
+        #expect(lines(row()) == ["task: repo · build", "usage: 4 cpu & 8 GB memory", "machine: Linux 6.18.56"])
     }
 
     @Test(arguments: [
@@ -221,10 +221,10 @@ import Testing
             return menu.items[start...].prefix { detail($0) != nil }.compactMap(detail)
         }
         let running = [
-            "repo: acme/app", "ref: main", "task: a", "usage: 4 cpu & 8GB memory", "machine: Linux 6.18.56",
+            "repo: acme/app", "ref: main", "task: a", "usage: 4 cpu & 8 GB memory", "machine: Linux 6.18.56",
         ]
         let starting = [
-            "repo: acme/app", "ref: main", "task: b", "usage: 4 cpu & 8GB memory", "machine: macOS 26.2 +graphics",
+            "repo: acme/app", "ref: main", "task: b", "usage: 4 cpu & 8 GB memory", "machine: macOS 26.2 +graphics",
         ]
         #expect(try below(0) == running && below(1) == starting && below(2).isEmpty, "shown before the menu opens")
         status.menuWillOpen(menu)

@@ -675,7 +675,7 @@ extension VMSuites {
             defer { f.remove() }
             let engine = FakeEngine(hang: true), space = Space()
             var s = f.supervisor(engine)
-            s.freeDisk = { try await space.read() }
+            s.freeNow = { try await space.read().now }
             s.diskWatch = .milliseconds(20)
             let supervisor = s
             let runs = (0..<2).map { _ in Task { try await supervisor.run(job()) { _ in } } }
@@ -690,6 +690,38 @@ extension VMSuites {
             space.set(FreeDisk(now: UInt64(Supervisor.diskStopGiB) << 30 - 1, purging: .max))
             for run in runs { await #expect(throws: DiskAlmostFull.self) { _ = try await run.value } }
             #expect(f.ourFiles().isEmpty)
+        }
+
+        /// A full disk makes every read slow, just when the VMs must not be lost for it.
+        @Test func aFreeDiskReadThatHangsLosesNoHostAndHoldsNoVM() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            // Its waits answer at once, so within a second only an ask for the free disk could lose it.
+            let host = StuckHost(stuck: [.freeDisk]), space = Space()
+            var s = Supervisor(
+                host: host, relay: f.relay, hostBundle: f.root, grace: { _ in try await Task.sleep(for: .seconds(1)) })
+            space.close()
+            defer { space.open() }
+            s.freeNow = { try await space.read().now }
+            s.diskWatch = .milliseconds(20)
+            let supervisor = s
+            let run = Task { try await supervisor.run(job()) { _ in } }
+            try await waitFor { host.boots == 1 }
+            try await Task.sleep(for: .seconds(2))
+            #expect(host.finishes == 0 && !supervisor.loss.isLost)
+            run.cancel()
+            await #expect(throws: CancellationError.self) { _ = try await run.value }
+            #expect(!supervisor.loss.isLost)
+        }
+
+        @Test func theAppReadsItsOwnVolumesFreeSpace() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let read = try await f.supervisor(FakeEngine()).freeNow()
+            let values = try URL(filePath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            let free = Double(try #require(values.volumeAvailableCapacity))
+            #expect(abs(Double(read) - free) < 5e9)
+            #expect(throws: CatflapError.self) { try freeBytes(at: "/no/such/folder") }
         }
 
         @Test func aBaseDiskThatReadsAsAnotherFormatIsNotKept() async throws {

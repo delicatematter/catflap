@@ -320,7 +320,7 @@ extension VMSuites {
             #expect(m.word == .running)
             #expect(m.glyph == .cat(2))
             #expect(m.vms.map(\.label) == ["repo · build", "repo · test"])
-            #expect(m.vms.allSatisfy { $0.cpu == .init(text: "3 cpu", fraction: nil) && $0.memory?.text == "5GB memory" })
+            #expect(m.vms.allSatisfy { $0.cpu == .init(text: "3 cpu", fraction: nil) && $0.memory?.text == "5 GB memory" })
             #expect(m.totals?.cpu == .init(text: "0.0 of 6 cores", fraction: 0), "no reading yet: zero used, empty meter")
             #expect(m.totals?.memory == .init(text: "0.0 of 10 GB", fraction: 0))
 
@@ -351,7 +351,7 @@ extension VMSuites {
 
             vm.counted = (.seconds(4), 1 << 30)
             b.bar.menuOpen(true)
-            try await until { b.model().vms[0].memory?.text == "1.0/5GB memory" }
+            try await until { b.model().vms[0].memory?.text == "1.0/5 GB memory" }
             #expect(b.model().vms[0].cpu?.text == "3 cpu", "one reading gives no time to divide by")
 
             vm.counted = (.seconds(7), 3 << 29)
@@ -360,7 +360,7 @@ extension VMSuites {
             try await until { b.clock.sleeping == sleepers + 1 }
             #expect(vm.usageReads == 1, "no second ask before two seconds have passed")
             b.clock.advance(by: .seconds(1))
-            try await until { b.model().vms[0].memory?.text == "1.5/5GB memory" }
+            try await until { b.model().vms[0].memory?.text == "1.5/5 GB memory" }
             #expect(b.model().vms[0].cpu?.text == "3 cpu", "the host's clock did not move: no time to divide by")
 
             vm.counted = (.seconds(10), 3 << 29)
@@ -368,13 +368,13 @@ extension VMSuites {
             b.clock.advance(by: .seconds(2))
             try await until { b.model().vms[0].cpu?.text == "1.5/3 cpu" }
             #expect(b.model().vms[0].cpu?.fraction == 0.5)
-            #expect(b.model().vms[0].memory == .init(text: "1.5/5GB memory", fraction: 0.3))
+            #expect(b.model().vms[0].memory == .init(text: "1.5/5 GB memory", fraction: 0.3))
 
             vm.counted = (.seconds(30), 6 << 30)
             hostClock.withLock { $0 = .seconds(4) }
             b.clock.advance(by: .seconds(2))
             try await until { b.model().vms[0].cpu?.text == "3.0/3 cpu" }
-            #expect(b.model().vms[0].memory?.text == "5.0/5GB memory", "use is bounded by what was given")
+            #expect(b.model().vms[0].memory?.text == "5.0/5 GB memory", "use is bounded by what was given")
 
             b.bar.menuOpen(false)
             #expect(b.model().vms[0].cpu?.text == "3 cpu", "a closed menu keeps no reading")

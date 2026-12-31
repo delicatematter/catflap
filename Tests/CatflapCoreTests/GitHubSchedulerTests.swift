@@ -250,6 +250,28 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        @Test func aBatchsUnreadableMessagesAreOneLine() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            let junk = Array(repeating: "0", count: 5_000).joined(separator: ",")
+            g.github.pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": "[\(junk)]"])
+            try await waitFor { g.github.count("DELETE", "/queue/1") == 1 }
+            #expect(g.lines.filter { $0.contains("could not be read") }.count == 1)
+            #expect(g.lines.contains { $0.hasSuffix("5000 of 5000 job messages could not be read; skipped") })
+            await g.shutDown()
+        }
+
+        /// A matrix can offer more jobs at once than anyone runs. None may be lost.
+        @Test func aBatchOf60AvailableJobsStartsJobsAndItsLogLineIsShort() async throws {
+            let g = try GitHubServed(maxVMs: 2)
+            try await g.waitForPolls()
+            g.github.push((1...60).map { g.github.job("JobAvailable", $0) })
+            try await waitFor { g.jobBoots.count == 2 }
+            let line = try #require(g.lines.first { $0.contains("60 messages: ") })
+            #expect(line.hasSuffix(", 40 more") && line.count < 1000)
+            await g.shutDown()
+        }
+
         @Test func nothingGitHubSendsStartsASecondVMForOneJob() async throws {
             let g = try GitHubServed(maxVMs: 4)
             try await g.waitForPolls()

@@ -75,13 +75,18 @@ public struct CheckReport: Sendable {
         if probes.filter({ $0.kind == .app }).map(\.target).sorted() != Self.appExpected.keys.sorted() {
             out.append((.sandbox, "app probes missing"))
         }
-        if expectedListenerProbes == 0 || listenerProbes != expectedListenerProbes {
+        // With a macOS probe too, `macFailures` has said it.
+        if expectedListenerProbes == 0 {
+            if macOutcome == nil { out.append((.localNetwork, Self.noOpenPort)) }
+        } else if listenerProbes != expectedListenerProbes {
             out.append((.localNetwork, "listener probes: \(listenerProbes) of \(expectedListenerProbes)"))
         }
         if !foundRouter { out.append((.localNetwork, "the Mac's router was not found, so not probed")) }
         out += leftovers.map { (.leftovers, "leftover \($0)") }
         return out
     }
+
+    static let noOpenPort = "no open port on this Mac's network addresses, so nothing to test against"
 
     /// The macOS probe's failures besides its probes' own lines.
     var macFailures: [(category: CheckCategory, line: String)] {
@@ -92,7 +97,9 @@ public struct CheckReport: Sendable {
             out.append((.internet, "fewer than two macOS public probes"))
         }
         let mac = listenerProbes(prefix: "macos/")
-        if expectedListenerProbes == 0 || mac != expectedListenerProbes {
+        if expectedListenerProbes == 0 {
+            out.append((.localNetwork, Self.noOpenPort))
+        } else if mac != expectedListenerProbes {
             out.append((.localNetwork, "macOS listener probes: \(mac) of \(expectedListenerProbes)"))
         }
         return out

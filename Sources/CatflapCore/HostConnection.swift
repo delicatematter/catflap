@@ -139,6 +139,12 @@ final class HostConnection: VMHost, @unchecked Sendable {
                 return true
             }
         }
+        if let dict = xpc_dictionary_get_value(reply.raw, "built"), xpc_get_type(dict) == XPC_TYPE_DICTIONARY {
+            xpc_dictionary_apply(dict) { key, value in
+                state.built[String(cString: key)] = Date(timeIntervalSince1970: xpc_double_get_value(value))
+                return true
+            }
+        }
         for (field, path) in [("xcode", \MacState.xcode), ("bake", \MacState.bake)] {
             guard let dict = xpc_dictionary_get_value(reply.raw, field), xpc_get_type(dict) == XPC_TYPE_DICTIONARY else { continue }
             xpc_dictionary_apply(dict) { key, value in

@@ -287,6 +287,8 @@ struct NamespaceRoot {
             let end = initScript.range(of: "\n}\n", range: start.upperBound..<initScript.endIndex)
         else { throw CatflapError("no run_job in the guest init") }
         let script = """
+            # The watcher outlives this script; without the folder it would never end.
+            sleep() { [ -d '\(d)' ] || exit 0; /bin/sleep "$1"; }
             job_root() { until [ -f '\(d)/read' ]; do sleep 0.01; done; exit 3; }
             \(initScript[start.lowerBound..<end.upperBound])
             run_job /mnt /job

@@ -2,7 +2,7 @@
 
 Workflow: `.github/workflows/ci.yml`. Releases have their own, [release.md](../release.md). `ci.yml` runs on every pull request, on every push to main and by hand (`gh workflow run ci.yml`), with read-only permissions and no secret. A newer push to a pull request cancels the older run.
 
-Every job runs on a self-hosted runner. The project's own runners sit in a runner group that allows this repository. The labels:
+Every job runs on a self-hosted runner. The runners sit in a runner group that the organization's other repositories use too, so a Linux job can land on any runner in it with the label. The labels:
 
 | Label | Jobs | Needs |
 |---|---|---|
@@ -13,7 +13,7 @@ Every job runs on a self-hosted runner. The project's own runners sit in a runne
 ### CI never runs for a fork
 **Chose:** each job skips a pull request whose branch is in another repository. `.github/check-runs-on.sh` fails a job without that exact condition, which may only be narrowed with `&&`, a job on any other runner, an event that a stranger can start, like a comment, a checkout that keeps its token, and a permission to write outside the release's last two jobs. Settings do the rest:
 - Only collaborators can open a pull request.
-- A run from a fork waits for approval, whoever sent it. GitHub offers this only on a public repository.
+- A run from a fork waits for approval, unless a member of the organization sent it: "Require approval for all external contributors". GitHub offers this only on a public repository.
 - Only GitHub's own actions run, pinned to a commit.
 
 **Over:** GitHub's own runners. They would not test Catflap in Catflap.

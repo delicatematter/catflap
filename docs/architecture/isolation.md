@@ -77,7 +77,8 @@ The VM host can also list this user's processes with `sysctl` and read their nam
 **Because:** the Mac would have to read inside the disk to check it. The prep VM runs our init but the image's bytes, so a hostile image can shape its base, and the job runs that image anyway.
 
 ### What is not covered
-- Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices. The guest runs in Apple's `com.apple.Virtualization.VirtualMachine` process, which Virtualization.framework starts for the VM host.
+- Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices. The guest runs in Apple's `com.apple.Virtualization.VirtualMachine` process, which Virtualization.framework starts for the VM host. It runs as the Mac's user, in a sandbox that Apple wrote, not Catflap's. A bug there reaches what Apple's sandbox allows.
+- The graphics device of the GPU runner. Its guest sends work to the Mac's own GPU, through Apple's graphics code and the GPU's driver, so more of the Mac is open to a bug than with any other guest. Leave `GPU runner` off if no job needs it.
 - A program already running as the Mac's user. It can act as Catflap and read its token.
 - The owner's keychain file. The VM host can open it read-only, and its contents are encrypted. The host holds no keychain code, and an item trusts only the app that stored it. Measured and accepted.
 - What a job sends to the internet. It can reach anything public.

@@ -18,8 +18,8 @@ The 20 GiB must be free now. The rest may count space macOS can purge when it is
 **Revisit if:** jobs are held while the disk has room.
 
 ### Every VM stops when the Mac's disk is almost full
-**Chose:** each running VM looks at the Mac's free disk every 2 seconds. With under 8 GiB free, it is stopped: jobs, a base build and the check alike. A job stopped this way ends as stopped, and the log names the disk. A base build starts again once there is room, from the image it has. Only what is free now counts, not what macOS could purge.
-**Over:** stopping only the VM that writes most.
+**Chose:** each running VM looks at the Mac's free disk every 2 seconds. With under 8 GiB free, it is stopped: jobs, a base build and the check alike. A job stopped this way ends as stopped, and the log names the disk. A base build starts again once there is room, from the image it has. Only what is free now counts, not what macOS could purge. The app reads it with `statfs` on its own container, which is on the same volume as the VMs' disks.
+**Over:** stopping only the VM that writes most; asking the VM host, which counts as lost after 10 s without an answer, most likely on a disk this busy.
 **Because:** the room above is a forecast, and macOS stalls on a full disk. Which VM took the space is not known, and stopping all of them frees the most at once. 8 GiB is a guess at 2 seconds of a fast disk's writes.
 **Given up:** one job that fills the disk ends the others too. A free disk that cannot be read stops nothing; no new job starts on one.
 
