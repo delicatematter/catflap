@@ -92,6 +92,13 @@ extension CatflapError {
     static let notStarted = CatflapError("the VM did not start in time")
 }
 
+/// The bytes free on the volume that holds `path`.
+func freeBytes(at path: String) throws -> UInt64 {
+    var s = statfs()
+    guard statfs(path, &s) == 0 else { throw CatflapError.errno("reading the free disk") }
+    return s.f_bavail * UInt64(s.f_bsize)
+}
+
 /// Catflap stopped a VM because the Mac's disk was almost full.
 struct DiskAlmostFull: Error, CustomStringConvertible {
     var description: String { "the Mac's disk is almost full, so the VM was stopped" }
@@ -252,6 +259,9 @@ public struct Supervisor: Sendable {
     let reserve = DiskReserve()
     /// How often a running VM looks at the free disk. Tests give their own.
     var diskWatch: Duration = .seconds(2)
+    /// Bytes free now, read by the app itself: asking a VM host that is slow
+    /// on a busy disk would lose it, and every VM with it. Tests give their own.
+    var freeNow: @Sendable () async throws -> UInt64 = { try freeBytes(at: NSHomeDirectory()) }
     /// The relays of the runs going on now: not leftovers.
     let liveRelays = OSAllocatedUnfairLock(initialState: Set<pid_t>())
 
@@ -274,11 +284,11 @@ public struct Supervisor: Sendable {
     /// How often the room on the disk is read again, besides when a VM starts or ends.
     public static let diskRecheck: Duration = .seconds(60)
 
-    func readFreeDisk(_ onCancel: OnCancel = .ignore) async -> Result<FreeDisk, any Error> {
+    func readFreeDisk() async -> Result<FreeDisk, any Error> {
         do {
             if let freeDisk { return .success(try await freeDisk()) }
             let host = host
-            return .success(try await ask(onCancel) { try await host.freeDisk() })
+            return .success(try await ask(.ignore) { try await host.freeDisk() })
         } catch {
             return .failure(error)
         }
@@ -559,8 +569,8 @@ public struct Supervisor: Sendable {
                 do {
                     while true {
                         try await Task.sleep(for: diskWatch)
-                        // A read that fails stops nothing: no new job starts on one either.
-                        if case .success(let free) = await readFreeDisk(.giveUp), free.now < UInt64(Self.diskStopGiB) << 30 {
+                        // A read that fails stops nothing, and one that hangs is left behind when the VM ends.
+                        if let free = try? await untrusted(freeNow), free < UInt64(Self.diskStopGiB) << 30 {
                             return .success(.diskAlmostFull)
                         }
                     }

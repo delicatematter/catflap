@@ -251,6 +251,7 @@ struct Mac {
         baker = FakeBaker(engine: engine)
         var supervisor = fixture.supervisor(FakeEngine(), mac: engine)
         supervisor.freeDisk = { [space] in try await space.read() }
+        supervisor.freeNow = { [space] in try await space.read().now }
         supervisor.diskWatch = diskWatch
         self.supervisor = supervisor
         base = MacBase(

@@ -256,7 +256,7 @@ public struct MenuModel: Sendable, Equatable {
             let cpu = Amount(
                 text: "\(cores.map { "\(Self.tenths($0))/" } ?? "")\(vm.cpus) cpu", fraction: cores.map { $0 / Double(vm.cpus) })
             let memory = Amount(
-                text: "\(gib.map { "\(Self.tenths($0))/" } ?? "")\(vm.memoryGiB)GB memory",
+                text: "\(gib.map { "\(Self.tenths($0))/" } ?? "")\(vm.memoryGiB) GB memory",
                 fraction: gib.map { $0 / Double(vm.memoryGiB) })
             let lines: [Detail?] = [
                 vm.job.repository.map { Detail(.repo, $0) }, vm.job.ref.map { Detail(.ref, $0) }, Detail(.task, vm.job.name),

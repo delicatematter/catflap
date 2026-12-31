@@ -48,7 +48,7 @@ final class XPCHost: @unchecked Sendable {
 /// run until stopped, and each wait answers at once. A stuck ask gives up
 /// after 30 s, so a failing test still ends.
 final class StuckHost: VMHost, @unchecked Sendable {
-    enum Ask { case boot, wait, finish, leftovers, ping, usage }
+    enum Ask { case boot, wait, finish, leftovers, ping, usage, freeDisk }
     let stuck: Set<Ask>
     /// A boot that waits for its cancel, then answers it.
     let slowBoot: Bool
@@ -144,7 +144,10 @@ final class StuckHost: VMHost, @unchecked Sendable {
     }
 
     func macState() async throws -> MacState { MacState() }
-    func freeDisk() async throws -> FreeDisk { Space.plenty }
+    func freeDisk() async throws -> FreeDisk {
+        if stuck.contains(.freeDisk) { try await hang() }
+        return Space.plenty
+    }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
     func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {}
     func macAccept(build: String) async throws {}

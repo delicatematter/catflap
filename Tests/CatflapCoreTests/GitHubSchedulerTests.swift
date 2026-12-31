@@ -250,23 +250,25 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        @Test func aBatchOfUnreadableOrTooManyMessagesIsOneLine() async throws {
+        @Test func aBatchsUnreadableMessagesAreOneLine() async throws {
             let g = try GitHubServed()
             try await g.waitForPolls()
-            func push(_ items: [String]) {
-                g.github.pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": "[\(items.joined(separator: ","))]"])
-            }
-            push(Array(repeating: "0", count: 50))
-            push(Array(repeating: "0", count: 5_000))
-            g.github.push((1...51).map { g.github.job("JobAvailable", $0) })
-            try await waitFor { g.github.count("DELETE", "/queue/3") == 1 }
-            #expect(g.lines.filter { $0.contains("skipped") }.count == 3)
-            #expect(g.lines.contains { $0.hasSuffix("50 of 50 job messages could not be read; skipped") })
-            #expect(g.lines.contains { $0.hasSuffix("a batch of 5000 job messages; skipped") })
-            #expect(g.jobBoots.isEmpty)
+            let junk = Array(repeating: "0", count: 5_000).joined(separator: ",")
+            g.github.pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": "[\(junk)]"])
+            try await waitFor { g.github.count("DELETE", "/queue/1") == 1 }
+            #expect(g.lines.filter { $0.contains("could not be read") }.count == 1)
+            #expect(g.lines.contains { $0.hasSuffix("5000 of 5000 job messages could not be read; skipped") })
+            await g.shutDown()
+        }
 
-            g.github.push([g.github.job("JobAvailable", 60)])
-            try await waitFor { g.jobBoots.count == 1 }
+        /// A matrix can offer more jobs at once than anyone runs. None may be lost.
+        @Test func aBatchOf60AvailableJobsStartsJobsAndItsLogLineIsShort() async throws {
+            let g = try GitHubServed(maxVMs: 2)
+            try await g.waitForPolls()
+            g.github.push((1...60).map { g.github.job("JobAvailable", $0) })
+            try await waitFor { g.jobBoots.count == 2 }
+            let line = try #require(g.lines.first { $0.contains("60 messages: ") })
+            #expect(line.hasSuffix(", 40 more") && line.count < 1000)
             await g.shutDown()
         }
 
@@ -504,14 +506,9 @@ extension VMSuites {
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAssigned", 1)])
             try await waitFor { g.jobBoots.count == 1 }
-            for batch in 0..<3 {
-                g.github.push(
-                    (0..<50).map { g.github.job("JobAssigned", 0, jobId: "flood-\(batch)-\($0)") },
-                    statistics: ["totalAssignedJobs": 1])
-            }
-            try await waitFor { g.github.count("DELETE", "/queue/4") == 1 }
-            let polls = g.github.headers.count
-            try await waitFor { g.github.headers.count > polls }
+            g.github.push(
+                (0..<150).map { g.github.job("JobAssigned", 0, jobId: "flood-\($0)") }, statistics: ["totalAssignedJobs": 1])
+            try await g.waitForPolls(2)
             #expect(g.github.headers.last == "101")
             await g.shutDown()
         }

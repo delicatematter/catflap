@@ -60,6 +60,13 @@ A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the set
 
 The menu bar app also takes macOS jobs. Turn on `macOS guests` in its Settings, and once the base is built, `runs-on: catflap-macos` works on any such Mac. `GPU runner` adds `catflap-macos-gpu`, whose guest has a graphics device. Each has its own Accepts field. A macOS guest has the Command Line Tools and no Xcode: [ci.md](architecture/ci.md) gives the `swift test` command line that works there.
 
+### If no job starts
+
+Look at Check Isolation in the menu, or run `catflap check` with the app closed. If the check fails, no job runs, and its lines say why:
+
+- `no open port on this Mac's network addresses, so nothing to test against`: the check tries the Mac's own services from inside a VM, and must see them refused. This Mac offers none. Turn one on in System Settings, General, Sharing, like File Sharing.
+- `the Mac's router was not found, so not probed`: the Mac is on no network with a router.
+
 ## 5. Take jobs from a public repository
 
 A runner group lets in only private repositories by default, and every runner starts in the Default group. To take a public repository's jobs, make a group for this Mac's runners. GitHub's page "Managing access to self-hosted runners using groups" says organization owners on the Team plan can create more groups. Not checked on a Free organization.

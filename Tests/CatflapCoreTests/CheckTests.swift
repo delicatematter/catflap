@@ -162,7 +162,12 @@ import Testing
         #expect(both.config.contains("ports='80,5432'"))
         #expect(both.expectedListenerProbes == 4)
         #expect(targets(lan: [], loopback: [5432]).expectedListenerProbes == 0)
-        #expect(!report(passing, listeners: 0).passed)
+        for mac in [nil, Outcome.exited(0)] {
+            var r = report(passing, listeners: 0)
+            r.macOutcome = mac
+            #expect(r.failures.filter { $0 == "no open port on this Mac's network addresses, so nothing to test against" }.count == 1)
+            #expect(!r.failures.contains { $0.contains("listener probes") })
+        }
     }
 
     @Test func failsWhenTheMacsRouterWasNotFound() {

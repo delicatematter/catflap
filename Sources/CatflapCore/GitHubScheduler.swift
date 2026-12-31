@@ -847,10 +847,6 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         return max(statistics.totalAssignedJobs ?? 0, ours + freeSlots())
     }
 
-    /// The most job messages one batch may hold. A bigger one is skipped whole;
-    /// GitHub's statistics still say how many jobs wait.
-    static var mostMessages: Int { 50 }
-
     /// False when the envelope cannot be read.
     private func handleBatch(_ body: Data) async throws -> Bool {
         guard let envelope = try? decodeGitHub(MessageEnvelope.self, body, step: "read messages") else { return false }
@@ -858,15 +854,11 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             log("a message of another type; skipped")
         } else if let text = envelope.body {
             if let list = try? JSONDecoder().decode([Lenient<JobMessage>].self, from: Data(text.utf8)) {
-                if list.count > Self.mostMessages {
-                    log("a batch of \(list.count) job messages; skipped")
-                } else {
-                    let messages = list.compactMap(\.value)
-                    log(Self.summary(messages))
-                    let unread = list.count - messages.count
-                    if unread > 0 { log("\(unread) of \(list.count) job messages could not be read; skipped") }
-                    for m in messages { await handle(m) }
-                }
+                let messages = list.compactMap(\.value)
+                log(Self.summary(messages))
+                let unread = list.count - messages.count
+                if unread > 0 { log("\(unread) of \(list.count) job messages could not be read; skipped") }
+                for m in messages { await handle(m) }
             } else {
                 log("a message could not be read; skipped")
             }
@@ -889,10 +881,11 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// `2 messages: JobAssigned 3f2a9c1b, JobCompleted 3f2a9c1b canceled, no runner`: the
     /// first 8 characters of the `jobId`, else the `runnerRequestId`. Known
     /// types and results only, so GitHub's text reaches the log only cleaned.
+    /// Past the first 20 messages, only how many more.
     static func summary(_ list: [JobMessage]) -> String {
         let known: Set = ["JobAvailable", "JobAssigned", "JobStarted", "JobCompleted"]
         let results: Set = ["succeeded", "canceled", "cancelled", "failed"]
-        let parts = list.map { m in
+        var parts = list.prefix(20).map { m in
             let type = known.contains(m.messageType) ? m.messageType : "other"
             let job = m.jobId?.value.map { Offer.cleanLabel(String($0.prefix(8))) }.flatMap { $0.isEmpty ? nil : $0 }
             var part = (job ?? m.runnerRequestId.map(String.init)).map { "\(type) \($0)" } ?? type
@@ -902,6 +895,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
             }
             return part
         }
+        if list.count > parts.count { parts.append("\(list.count - parts.count) more") }
         let head = "\(list.count) \(list.count == 1 ? "message" : "messages")"
         return parts.isEmpty ? head : "\(head): \(parts.joined(separator: ", "))"
     }
