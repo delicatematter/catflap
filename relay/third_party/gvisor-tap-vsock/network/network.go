@@ -77,5 +77,5 @@ func Serve(ctx context.Context, conn net.Conn, with ...func(*stack.Stack)) error
 	for _, f := range with {
 		f(s)
 	}
-	return sw.Accept(ctx, conn, types.VfkitProtocol)
+	return sw.Accept(ctx, &card{Conn: conn}, types.VfkitProtocol)
 }

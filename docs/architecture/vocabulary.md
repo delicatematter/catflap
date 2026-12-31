@@ -19,7 +19,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Relay | `relay/`, `catflap-relay`, `Relay` | The process that is a VM's only network: a small user-space network that opens each outbound connection itself. One per VM. |
 | Deny list | `relay/deny`, `deny.Refused` | The address ranges the relay refuses. With IPv6, the Mac's networks and the way out it makes the whole deny check, `deny.Allowed`. |
 | Mac's networks | `deny.onLink` | The whole prefix of each of the Mac's interfaces, read at each dial. Refused whatever its range. |
-| Way out | `deny.wayOut` | The interface of the Mac's default route, or of a VPN that takes the whole internet. A relay connection leaves only through it. |
+| Way out | `deny.wayOut` | The interface and gateway of the Mac's default route, or of a VPN that takes the whole internet. A relay connection leaves only through it. |
 | Gateway | `gatewayIP` | The relay's own address inside the VM's network. It serves no service. |
 | Check | `catflap check`, `Supervisor.check`, `CheckReport` | The isolation check: a probe VM tries to reach the Mac and local targets, and the check passes only if all are refused ([check.md](check.md)). |
 | Probe | `CheckReport.Probe`, `guest/probe.sh` | One try inside the check. A local probe must be refused, a public probe must connect, a guest probe checks the VM's own devices, and a host probe checks the VM host's sandbox. |
@@ -42,9 +42,10 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Leftovers | `Supervisor.leftovers` | What a run left on the Mac. Empty after every run; a check with leftovers fails. |
 | Guest init | `guest/init` | PID 1 of every VM. Sets up the network, then builds a base, runs the Job or runs the probes, and prints the exit line. |
 | Initrd | `Resources/initrd` | An Alpine minirootfs with the guest init and `probe.sh`, built by `scripts/build.sh` into the VM host's bundle. |
-| Kernel | `Resources/kernel` | The Linux kernel from Apple's `container` tool, copied into the VM host's bundle by `scripts/build.sh`. Its version goes in the app's Info.plist as `CatflapKernel`. |
+| Kernel | `Resources/kernel` | The Linux kernel from Kata Containers, the one Apple's `container` tool recommends, copied into the VM host's bundle by `scripts/build.sh`. Its version goes in the app's Info.plist as `CatflapKernel`. |
 | Notice | `licenses/NOTICE.txt` | What Catflap.app ships from others: each version, license and link. Written by `scripts/notice.sh`. |
 | Source archive | `build/Catflap-source.tar` | The source of the kernel and the Alpine packages, written by `scripts/source.sh` and attached to each release. |
+| Version | `VERSION`, `.github/version.sh` | `X.Y.N`: `X.Y.0` is in the file, and N counts main's commits since it changed. |
 | Console | `ConsoleReader`, `ConsoleParser` | The VM's one channel back to the Mac. Streamed to the caller, never written to a file. |
 | Terminal filter | `TerminalFilter` | Removes control sequences and bytes from a job's output when `catflap run` writes to a terminal. |
 | Exit line | `ConsoleParser.marker` | The last console line, `catflap-exit <code>`. It is the Job's result and nothing more. |

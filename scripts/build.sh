@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# The release script passes the version; a plain build is 0.0.0.
+# .github/release.sh passes the version; a plain build is 0.0.0.
 version=${CATFLAP_VERSION:-0.0.0}
 # A development build beside an installed Catflap takes its own identifier,
 # and with it its own sandbox containers.
@@ -18,7 +18,11 @@ host=$app/Contents/XPCServices/$id.vmhost.xpc
 rm -rf "$app" build/initrd-root
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$host/Contents/MacOS" "$host/Contents/Resources"
 
-check_kernel
+get_kernel
+get_go
+# Not another version that go.mod or the developer's settings name.
+export GOTOOLCHAIN=local
+go=$PWD/$goroot/bin/go
 alpine_root build/initrd-root
 # licenses/ is written from the same inputs, so it must name exactly these.
 scripts/notice.sh build/initrd-root | diff licenses/NOTICE.txt - >&2 || { echo "licenses/ does not match what this build ships: run scripts/source.sh and commit licenses/" >&2; exit 1; }
@@ -31,9 +35,9 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 # The debug symbols hold the paths of the build folder, and with them the
 # account name of whoever builds it.
 xcrun strip -S "$app/Contents/MacOS/catflap" "$host/Contents/MacOS/catflap-vmhost"
-(cd relay && CGO_ENABLED=0 go build -trimpath -o "../$app/Contents/MacOS/catflap-relay" .)
+(cd relay && CGO_ENABLED=0 "$go" build -trimpath -o "../$app/Contents/MacOS/catflap-relay" .)
 
-cp "$kernel_src" "$host/Contents/Resources/kernel"
+cp "$kernel" "$host/Contents/Resources/kernel"
 # The menu shows it; the kernel is an uncompressed arm64 Image, so its banner is plain text.
 kernel_version=$(LC_ALL=C grep -a -o -m 1 'Linux version [0-9][0-9A-Za-z.+_-]*' "$host/Contents/Resources/kernel" | cut -d ' ' -f 3)
 [ -n "$kernel_version" ] || { echo "no version in the kernel" >&2; exit 1; }
@@ -62,7 +66,7 @@ cp "$apache_text" "$licenses/Apache-2.0.txt"
 # packages the relay uses. A module with none stops the build.
 (
 	cd relay
-	CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}|{{$.Dir}}{{end}}' . | sort -u >../build/relay-packages
+	CGO_ENABLED=0 "$go" list -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}|{{$.Dir}}{{end}}' . | sort -u >../build/relay-packages
 	while IFS='|' read -r module root dir; do
 		while :; do
 			for f in "$dir"/LICEN[CS]E* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/PATENTS*; do
@@ -78,14 +82,9 @@ cp "$apache_text" "$licenses/Apache-2.0.txt"
 		[ "$root" = "$PWD" ] || find "../$licenses/relay/$module" -name "LICEN[CS]E*" -o -name "COPYING*" 2>/dev/null | grep -q . || { echo "no license file in $module" >&2; exit 1; }
 	done <../build/relay-packages
 	rm ../build/relay-packages
-	# Homebrew keeps Go's license one folder up.
-	goroot=$(go env GOROOT)
-	mkdir "../$licenses/relay/go"
-	for f in "$goroot/LICENSE" "$goroot/../LICENSE"; do
-		[ -f "$f" ] && install -m 644 "$f" "../$licenses/relay/go/LICENSE" && break
-	done
-	[ -f "../$licenses/relay/go/LICENSE" ] || { echo "no license file in $goroot" >&2; exit 1; }
 )
+mkdir "$licenses/relay/go"
+install -m 644 "$goroot/LICENSE" "$licenses/relay/go/LICENSE"
 
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -4,13 +4,18 @@ beside this file), https://github.com/containers/gvisor-tap-vsock at commit
 
 forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
 - TCP and UDP dial through deny.Dial, which refuses any address that is not
-  public IPv4, is on one of the Mac's networks, or routes through any interface
-  but the Mac's way out.
+  public IPv4, is on one of the Mac's networks, or routes anywhere but
+  the Mac's way out.
 - The ICMP forwarder is dropped: inside the App Sandbox it cannot open its
   socket ("bind: operation not permitted"), so it could never send.
 - The NAT table, the EC2 metadata switch and the port forwarder are removed.
-- A refused UDP dial logs at debug level, not error.
+- Whatever a VM can cause logs at debug level, not error: a refused dial, a
+  datagram that cannot be sent, a flow with no route back.
 - TCP closes its outbound connection if the VM side fails.
+- A TCP connection keeps its place until its endpoint has nothing left to
+  deliver.
+- TCP and UDP dial through one variable, hostDial, which SelfTest checks at
+  start (selftest.go, Catflap's own).
 - TCP and UDP each carry at most 1,024 flows at once (slots.go, Catflap's
   own). Past that a new TCP connection gets a reset and a new UDP flow is
   dropped. A UDP flow takes its place after its endpoint is made.
@@ -31,7 +36,9 @@ forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
 
 network/ replaces upstream pkg/virtualnetwork with only the gateway and the
 TCP and UDP forwarders: no ICMP, no DNS or DHCP server, no NAT, no port
-forwards, no HTTP API. Its Serve takes hooks run on the stack before the VM
+forwards, no HTTP API. The switch reads and writes the VM's socket through
+card.go, Catflap's own: it serves one card address and drops a frame the VM
+does not take. Its Serve takes hooks run on the stack before the VM
 is accepted; the macOS base build's DHCP (relay/bake, not from upstream) is
 one.
 

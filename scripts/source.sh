@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 . scripts/inputs.sh
 
-check_kernel
+get_kernel
 work=build/source
 out=$work/Catflap-source
 rm -rf "$work" build/Catflap-source.tar
@@ -36,9 +36,9 @@ tar -xzf "$kata_tar" -C "$work" "kata-containers-$kata/versions.yaml" "kata-cont
 grep -q "version: \"v$linux\"" "$work/kata-containers-$kata/versions.yaml" &&
 	[ "$(cat "$work/kata-containers-$kata/tools/packaging/kernel/kata_config_version")" = "$kata_config" ] ||
 	{ echo "Kata $kata does not build Linux $linux with config $kata_config: fix kata in scripts/inputs.sh" >&2; exit 1; }
-offset=$(LC_ALL=C grep -abo IKCFG_ST "$kernel_src" | head -n 1 | cut -d : -f 1)
+offset=$(LC_ALL=C grep -abo IKCFG_ST "$kernel" | head -n 1 | cut -d : -f 1)
 # gunzip warns about the bytes after the config.
-tail -c +$((offset + 9)) "$kernel_src" | gunzip -c >"$out/linux/config-$linux-$kata_config-debug" 2>/dev/null || true
+tail -c +$((offset + 9)) "$kernel" | gunzip -c >"$out/linux/config-$linux-$kata_config-debug" 2>/dev/null || true
 grep -q "^# Linux/arm64 $linux Kernel Configuration" "$out/linux/config-$linux-$kata_config-debug" || { echo "no config in the kernel" >&2; exit 1; }
 
 rm -rf licenses
