@@ -116,7 +116,7 @@ actor VMHostCore: VMHost {
     }
 
     private func start(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
-        if [.macInstall, .macSetup, .mac, .macGPU].contains(request.mode) {
+        if [.macInstall, .macSetup, .mac, .macGPU, .macCheck].contains(request.mode) {
             return try await startMac(id, request, network: network, console: console)
         }
         try validateImage(request.image)
@@ -218,6 +218,7 @@ actor VMHostCore: VMHost {
         }
         try s.ending?(keepBase)
         if keepBase, let store = s.store {
+            guard try !store.disk.hasDiskImageFormat() else { throw CatflapError("the base disk is not a raw disk") }
             // A rename leaves a running VM on the inode it opened.
             guard rename(store.disk.path, store.base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
             bases.pruneLocked()

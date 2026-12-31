@@ -271,7 +271,7 @@ extension VMSuites {
         @Test func serveStartsNoSchedulerUnlessTheCheckPasses() async throws {
             let s = try Served(check: .fake(passing: false))
             let result = await s.task.result
-            #expect(throws: Dispatcher<ManualClock>.CheckFailed.self) { try result.get() }
+            #expect(throws: CheckFailed.self) { try result.get() }
             #expect(s.scheduler.asked == 0)
             #expect(s.engine.boots.isEmpty, "not even the base is built")
             #expect(CheckReport.fake(passing: false).failures == ["probe guest config:write accepted"])

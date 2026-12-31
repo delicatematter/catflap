@@ -92,6 +92,11 @@ extension CatflapError {
     static let notStarted = CatflapError("the VM did not start in time")
 }
 
+/// Catflap stopped a VM because the Mac's disk was almost full.
+struct DiskAlmostFull: Error, CustomStringConvertible {
+    var description: String { "the Mac's disk is almost full, so the VM was stopped" }
+}
+
 /// Set once the VM host has not answered in time. Then every ask fails at
 /// once, since a host that hangs may hang the next ask too.
 final class HostLoss: Sendable {
@@ -202,6 +207,28 @@ final class MacSlots: Sendable {
     }
 }
 
+/// The bytes each running job and a macOS base build may still write to the
+/// Mac's disk. One reserve for all a supervisor runs, so none counts on
+/// another's room.
+final class DiskReserve: Sendable {
+    private let held = OSAllocatedUnfairLock(initialState: [UUID: UInt64]())
+
+    var total: UInt64 { held.withLock { $0.values.reduce(0, +) } }
+
+    /// Nil once `bytes` are held for `id`; else why there is no room. One
+    /// step, so two that ask at once cannot both take the last of it.
+    func claim(_ id: UUID, _ bytes: UInt64, free: Result<FreeDisk, any Error>, held low: Bool = false) -> String? {
+        held.withLock { h in
+            let why = Supervisor.shortOfDisk(free: free, needing: h.values.reduce(0, +) + bytes, held: low)
+            if why == nil { h[id] = bytes }
+            return why
+        }
+    }
+
+    func lower(_ id: UUID, to bytes: UInt64) { held.withLock { $0[id] = bytes } }
+    func release(_ id: UUID) { held.withLock { $0[id] = nil } }
+}
+
 /// Runs VMs in the VM host, each with one relay and a console here, on this
 /// process's clock, and nothing a job wrote left afterwards on any path out.
 public struct Supervisor: Sendable {
@@ -222,6 +249,9 @@ public struct Supervisor: Sendable {
     var stopGrace: Duration = .zero
     let loss = HostLoss()
     let macSlots = MacSlots()
+    let reserve = DiskReserve()
+    /// How often a running VM looks at the free disk. Tests give their own.
+    var diskWatch: Duration = .seconds(2)
     /// The relays of the runs going on now: not leftovers.
     let liveRelays = OSAllocatedUnfairLock(initialState: Set<pid_t>())
 
@@ -238,15 +268,17 @@ public struct Supervisor: Sendable {
     static let keepBaseBound: Duration = .seconds(60)
     /// What a VM never takes of the Mac's free disk ([limits.md](limits.md)).
     static let diskFloorGiB = 20
+    /// Under this much free, every running VM is stopped.
+    static let diskStopGiB = 8
 
     /// How often the room on the disk is read again, besides when a VM starts or ends.
     public static let diskRecheck: Duration = .seconds(60)
 
-    func readFreeDisk() async -> Result<FreeDisk, any Error> {
+    func readFreeDisk(_ onCancel: OnCancel = .ignore) async -> Result<FreeDisk, any Error> {
         do {
             if let freeDisk { return .success(try await freeDisk()) }
             let host = host
-            return .success(try await ask(.ignore) { try await host.freeDisk() })
+            return .success(try await ask(onCancel) { try await host.freeDisk() })
         } catch {
             return .failure(error)
         }
@@ -318,10 +350,20 @@ public struct Supervisor: Sendable {
         return s
     }
 
+    /// Runs `job` once the isolation check has passed (invariant 6). Throws
+    /// `CheckFailed`, and starts no job, if it has not.
+    public func runChecked(
+        _ job: Job, check: (@Sendable () async throws -> CheckReport)? = nil, output: @escaping @Sendable (Data) -> Void
+    ) async throws -> Outcome {
+        let report = if let check { try await check() } else { try await self.check() }
+        guard report.passed else { throw CheckFailed(report: report) }
+        return try await run(job, output: output)
+    }
+
     /// Runs `job` in a fresh VM over the image's base disk, building that first
     /// if needed. The boot gets `job.timeout`, and so does the run. Console
     /// output streams to `output` as it arrives and is not kept.
-    public func run(_ job: Job, output: @escaping @Sendable (Data) -> Void) async throws -> Outcome {
+    func run(_ job: Job, output: @escaping @Sendable (Data) -> Void) async throws -> Outcome {
         let timeout = job.timeout
         return try await run(
             job, bootLimit: { try await Task.sleep(for: timeout) }, limit: { try await Task.sleep(for: timeout) },
@@ -444,7 +486,7 @@ public struct Supervisor: Sendable {
         }
     }
 
-    private enum End { case stopped, timedOut }
+    private enum End { case stopped, timedOut, diskAlmostFull }
 
     /// Runs one VM to its end. Nil if a prep found its base fresh. A prep VM's
     /// disk becomes the base only if it exits 0. Once the host is lost, every
@@ -513,6 +555,17 @@ public struct Supervisor: Sendable {
                     return .success(.timedOut)
                 } catch { return .failure(error) }
             }
+            group.addTask {
+                do {
+                    while true {
+                        try await Task.sleep(for: diskWatch)
+                        // A read that fails stops nothing: no new job starts on one either.
+                        if case .success(let free) = await readFreeDisk(.giveUp), free.now < UInt64(Self.diskStopGiB) << 30 {
+                            return .success(.diskAlmostFull)
+                        }
+                    }
+                } catch { return .failure(error) }
+            }
             let first = await group.next() ?? .failure(CancellationError())
             group.cancelAll()
             return first
@@ -531,6 +584,9 @@ public struct Supervisor: Sendable {
             console.stop()
             try Task.checkCancellation()
             return (.timedOut, startedAfter)
+        case .success(.diskAlmostFull):
+            _ = try await ask(.ignore) { try await host.finish(id, keepBase: false) }
+            throw DiskAlmostFull()
         case .failure(let error):
             // A dead host took its VMs with it; a cancelled run still stops its VM.
             if !Task.isCancelled { throw error }

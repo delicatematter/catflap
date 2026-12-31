@@ -147,6 +147,7 @@ final class StuckHost: VMHost, @unchecked Sendable {
     func freeDisk() async throws -> FreeDisk { Space.plenty }
     func macReceive(build: String, size: Int64, from: FileHandle) async throws {}
     func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {}
+    func macAccept(build: String) async throws {}
     func macKeep(base: String?, image: String?) async throws {}
 }
 
@@ -187,6 +188,7 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {
         try await inner.macReceiveXcode(build: build, version: version, from: from)
     }
+    func macAccept(build: String) async throws { try await inner.macAccept(build: build) }
     func macKeep(base: String?, image: String?) async throws { try await inner.macKeep(base: base, image: image) }
 }
 

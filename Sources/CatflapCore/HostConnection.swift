@@ -165,6 +165,12 @@ final class HostConnection: VMHost, @unchecked Sendable {
         _ = try await ask(m)
     }
 
+    func macAccept(build: String) async throws {
+        let m = message("macAccept")
+        xpc_dictionary_set_string(m, "build", build)
+        _ = try await ask(m)
+    }
+
     func macKeep(base: String?, image: String?) async throws {
         let m = message("macKeep")
         if let base { xpc_dictionary_set_string(m, "base", base) }

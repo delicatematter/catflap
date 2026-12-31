@@ -2,7 +2,7 @@ import CatflapShared
 import Darwin
 import Foundation
 
-/// One Catflap per user, app or `serve`: an exclusive `flock` held for the
+/// One Catflap per user, the app or a command that starts VMs: an exclusive `flock` held for the
 /// life of the process. The kernel drops it when the process ends, so a crash
 /// leaves nothing stale.
 public final class RunLock: Sendable {
@@ -13,7 +13,7 @@ public final class RunLock: Sendable {
     deinit { close(fd) }
 
     /// `Application Support/Catflap/running.lock`, in the sandbox container
-    /// every copy of the app and `catflap serve` share.
+    /// every copy of the app and its commands share.
     public static var inContainer: URL {
         URL.applicationSupportDirectory.appending(path: "Catflap/running.lock")
     }

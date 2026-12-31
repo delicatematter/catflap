@@ -5,9 +5,9 @@ Code: `Sources/CatflapMenu/`, `Sources/CatflapMenuUI/` (the SwiftUI files), `Men
 Catflap is one minimal `.app`: download it from GitHub and it starts. It can start at login, lives almost wholly in the menu bar, and shows VM logs.
 
 ### One executable, two faces
-**Chose:** `catflap` with no arguments, or with only the `-psn_` argument Finder may add, is the menu bar app: `LSUIElement`, no Dock icon, no main window. Any other argument goes to the tool, so `--help` prints usage. Only one Catflap runs for a user: the app and `catflap serve` take an exclusive `flock` on `running.lock` in the container before anything else, and the kernel drops it when the process ends.
+**Chose:** `catflap` with no arguments, or with only the `-psn_` argument Finder may add, is the menu bar app: `LSUIElement`, no Dock icon, no main window. Any other argument goes to the tool, so `--help` prints usage. Only one Catflap runs for a user: the app and every command that starts a VM take an exclusive `flock` on `running.lock` in the container before anything else, and the kernel drops it when the process ends.
 **Over:** a second app or a helper for the menu.
-**Because:** one bundle, one signature, one sandbox container. Finder and login start it with no arguments.
+**Because:** one bundle, one signature, one sandbox container. Finder and login start it with no arguments. A second process has a VM host of its own, whose sweep at start would remove a base the first one is building.
 
 ### The app runs what `serve` runs
 **Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check from the menu that fails stops every VM.
@@ -154,7 +154,7 @@ While Connecting, one line under the state shows the first scheduler's last prob
 **Because:** once work starts, the menu counts it: a job whose VM is being built is one job, not zero.
 
 ### Logs are the last lines in memory
-**Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. Nothing is written to a file.
+**Chose:** `LogBook` keeps the last 500 lines of the last 20 VMs, lines cut at 1000 bytes, through the terminal filter, which drops whole control sequences (colors, cursor moves, titles), without bidi and zero-width characters. An ended VM's log goes before a running one's. Catflap's own lines are one more entry, Catflap, with the same bounds. A VM adds at most 512 KiB a second; past that, one line says that lines were left out, since shaping a line costs the app more than printing it costs a guest. Nothing is written to a file.
 **Because:** [invariant 4](../../INVARIANTS.md).
 
 Catflap's own lines also go to the unified system log through `os.Logger`, subsystem `com.delicatematter.catflap`, category `app`, `github` or `vm`, marked public so `log show` reads them. They pass the one entry point, `LogBook.note`, which hands each line to a `SystemLogSink`. A repository, ref, workflow, job or organization name goes into a line as `\(name: x)` and is private there: `log show` reads `<private>`, the Logs window reads the name. Today that is a job's row name, like `app: build`. Why: such names are often private, and the system log is kept and goes into a sysdiagnose. A VM's console output goes to the Logs window only: it is the job's data and can hold anything. Catflap's own lines hold no secret and no job output; a line that would must not be logged. No file is written.

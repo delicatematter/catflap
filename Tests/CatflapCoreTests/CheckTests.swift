@@ -152,6 +152,27 @@ import Testing
         #expect(!report(passing, listeners: 3).passed, "a listener probe the VM did not run")
     }
 
+    /// The Mac itself refuses a port that only loopback has open, so its probe shows nothing of the relay.
+    @Test func portsOpenOnlyOnLoopbackAreProbedAndDoNotCountAsAListener() {
+        let mac = [MacAddress(label: "mac-if1", ip: "192.0.2.1"), MacAddress(label: "mac-if2", ip: "192.0.2.2")]
+        func targets(lan: [UInt16], loopback: [UInt16]) -> Supervisor.ProbeTargets {
+            .init(addresses: mac, router: { _ in "192.0.2.9" }, listening: { $0 == ["127.0.0.1"] ? loopback : lan })
+        }
+        let both = targets(lan: [80], loopback: [80, 5432])
+        #expect(both.config.contains("ports='80,5432'"))
+        #expect(both.expectedListenerProbes == 4)
+        #expect(targets(lan: [], loopback: [5432]).expectedListenerProbes == 0)
+        #expect(!report(passing, listeners: 0).passed)
+    }
+
+    @Test func failsWhenTheMacsRouterWasNotFound() {
+        let targets = Supervisor.ProbeTargets(addresses: [], router: { _ in nil }, listening: { _ in [80] })
+        #expect(!targets.foundRouter)
+        var r = report(passing)
+        r.foundRouter = false
+        #expect(r.failures == ["the Mac's router was not found, so not probed"])
+    }
+
     @Test func failsWhenTheProbeVMDidNotFinishOrLeftSomething() {
         #expect(!report(passing, outcome: .timedOut).passed)
         #expect(!report(passing, outcome: .exited(125)).passed)

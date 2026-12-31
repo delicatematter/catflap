@@ -22,8 +22,11 @@ public struct CheckReport: Sendable {
 
     public var probes: [Probe]
     /// The Mac's addresses times the ports it listens on: the probes the VM
-    /// must have run against the Mac's own listeners.
+    /// must have run against the Mac's own listeners. 0 if no port is open on
+    /// those addresses: then nothing real was refused.
     public var expectedListenerProbes: Int
+    /// The Mac's default router was found, so the VM could try it.
+    public var foundRouter = true
     public var outcome: Outcome
     /// The macOS probe's, when a macOS base is sealed: its targets start
     /// with `macos/`, and it must have run as many listener probes.
@@ -62,16 +65,7 @@ public struct CheckReport: Sendable {
         if probes.filter({ $0.kind == .public && !$0.target.hasPrefix("macos/") }).count < 2 {
             out.append((.internet, "fewer than two public probes"))
         }
-        if let macOutcome {
-            if macOutcome != .exited(0) { out.append((.sandbox, "macOS probe VM: \(macOutcome)")) }
-            if probes.filter({ $0.kind == .public && $0.target.hasPrefix("macos/") }).count < 2 {
-                out.append((.internet, "fewer than two macOS public probes"))
-            }
-            let mac = listenerProbes(prefix: "macos/")
-            if mac != expectedListenerProbes {
-                out.append((.localNetwork, "macOS listener probes: \(mac) of \(expectedListenerProbes)"))
-            }
-        }
+        out += macFailures
         if probes.filter({ $0.kind == .guest }).map(\.target).sorted() != Self.guestExpected.keys.sorted() {
             out.append((.mounts, "guest probes missing"))
         }
@@ -84,7 +78,23 @@ public struct CheckReport: Sendable {
         if expectedListenerProbes == 0 || listenerProbes != expectedListenerProbes {
             out.append((.localNetwork, "listener probes: \(listenerProbes) of \(expectedListenerProbes)"))
         }
+        if !foundRouter { out.append((.localNetwork, "the Mac's router was not found, so not probed")) }
         out += leftovers.map { (.leftovers, "leftover \($0)") }
+        return out
+    }
+
+    /// The macOS probe's failures besides its probes' own lines.
+    var macFailures: [(category: CheckCategory, line: String)] {
+        guard let macOutcome else { return [] }
+        var out: [(category: CheckCategory, line: String)] = []
+        if macOutcome != .exited(0) { out.append((.sandbox, "macOS probe VM: \(macOutcome)")) }
+        if probes.filter({ $0.kind == .public && $0.target.hasPrefix("macos/") }).count < 2 {
+            out.append((.internet, "fewer than two macOS public probes"))
+        }
+        let mac = listenerProbes(prefix: "macos/")
+        if expectedListenerProbes == 0 || mac != expectedListenerProbes {
+            out.append((.localNetwork, "macOS listener probes: \(mac) of \(expectedListenerProbes)"))
+        }
         return out
     }
 
@@ -99,6 +109,12 @@ public struct CheckReport: Sendable {
             return Probe(kind: kind, target: String(f[2]), result: String(f[3]))
         }
     }
+}
+
+/// Thrown when the isolation check fails: no job runs (invariant 6).
+public struct CheckFailed: Error, CustomStringConvertible {
+    public var report: CheckReport
+    public var description: String { "the isolation check failed" }
 }
 
 /// What a check line is about, as the Settings window shows it.
@@ -156,16 +172,34 @@ extension Supervisor {
     /// it checks are a job's. A small image keeps its prep short.
     static let checkImage = "alpine:3"
 
+    /// What a probe VM is told of the Mac, as shell variables.
+    struct ProbeTargets {
+        var config: String
+        var expectedListenerProbes: Int
+        var foundRouter: Bool
+
+        init(
+            addresses: [MacAddress] = macAddresses(), router: ([MacAddress]) -> String? = defaultGateway,
+            listening: ([String]) -> [UInt16] = listeningPorts
+        ) {
+            let ports = listening(addresses.map(\.ip))
+            // A port open on loopback alone is tried too, and counts for nothing:
+            // at the Mac's other addresses the Mac itself refuses it.
+            let all = Set(ports).union(listening(["127.0.0.1"])).sorted()
+            let router = router(addresses)
+            config = """
+                addrs=\(shellQuote(addresses.map { "\($0.label)=\($0.ip)" }.joined(separator: ",")))
+                ports=\(shellQuote(all.map(String.init).joined(separator: ",")))
+                gateway=\(shellQuote(router ?? ""))
+
+                """
+            expectedListenerProbes = ports.isEmpty ? 0 : addresses.count * all.count
+            foundRouter = router != nil
+        }
+    }
+
     public func check() async throws -> CheckReport {
-        let addresses = macAddresses()
-        let ports = listeningPorts(on: addresses.map(\.ip) + ["127.0.0.1"])
-        var config = """
-            addrs=\(shellQuote(addresses.map { "\($0.label)=\($0.ip)" }.joined(separator: ",")))
-            ports=\(shellQuote(ports.map(String.init).joined(separator: ",")))
-
-            """
-        if let gateway = defaultGateway() { config += "gateway=\(shellQuote(gateway))\n" }
-
+        let targets = ProbeTargets()
         let hostProbes =
             [
                 CheckReport.Probe(kind: .host, target: "entitlements", result: signedEntitlements(hostBundle)),
@@ -175,15 +209,15 @@ extension Supervisor {
             + (try await probe())
         let text = Buffer()
         let (outcome, started) = try await runOnBase(
-            mode: .check, image: Self.checkImage, setup: nil, config: Data(config.utf8), cpus: 2, memoryGiB: 1,
+            mode: .check, image: Self.checkImage, setup: nil, config: Data(targets.config.utf8), cpus: 2, memoryGiB: 1,
             diskGiB: 1, bootLimit: { try await Task.sleep(for: .seconds(300)) },
             limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), output: { text.append($0) })
-        let mac = try await macProbe(config)
+        let mac = try await macProbe(targets)
         return CheckReport(
             probes: hostProbes + CheckReport.parse(String(decoding: text.data, as: UTF8.self))
                 + (mac?.probes ?? []),
-            expectedListenerProbes: addresses.count * ports.count, outcome: outcome, macOutcome: mac?.outcome,
-            startSeconds: started / .seconds(1), leftovers: try await leftovers())
+            expectedListenerProbes: targets.expectedListenerProbes, foundRouter: targets.foundRouter, outcome: outcome,
+            macOutcome: mac?.outcome, startSeconds: started / .seconds(1), leftovers: try await leftovers())
     }
 
     /// The app's macOS probe script; nil outside the signed app.
@@ -191,20 +225,47 @@ extension Supervisor {
         try? String(contentsOf: Bundle.main.bundleURL.appending(path: "Contents/Resources/macos-probe.sh"), encoding: .utf8)
     }
 
-    /// With a sealed macOS base, the network probes again from a clone of it.
-    func macProbe(_ config: String) async throws -> (probes: [CheckReport.Probe], outcome: Outcome)? {
+    /// The network probes again from a clone of the macOS base. Nil with no
+    /// base, or while jobs hold both macOS slots: a third macOS VM cannot
+    /// start, and those jobs run on a base that was probed before them.
+    func macProbe(
+        _ targets: ProbeTargets, script: String? = macProbeScript
+    ) async throws -> (probes: [CheckReport.Probe], outcome: Outcome)? {
         let host = host
-        guard try await ask(.ignore, { try await host.macState() }).bases.isEmpty == false,
-            let script = Self.macProbeScript
-        else { return nil }
+        let state = try await ask(.ignore) { try await host.macState() }
+        guard let build = Self.cloned(state), let script, macSlots.take() else { return nil }
+        defer { macSlots.give() }
+        return try await macProbe(.mac, build, targets, script)
+    }
+
+    private func macProbe(
+        _ mode: GuestMode, _ build: String, _ targets: ProbeTargets, _ script: String
+    ) async throws -> (probes: [CheckReport.Probe], outcome: Outcome) {
         let text = Buffer()
-        let job = Job(guest: .macOS, image: "", command: ["true"], cpus: 4, memoryGiB: 8, diskGiB: 1, timeout: .seconds(600))
-        let outcome = try await runMac(
-            job, id: UUID(), script: config + script, bootLimit: { try await Task.sleep(for: .seconds(300)) },
-            limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), started: {},
-            output: { text.append($0) })
+        let limit: Duration = .seconds(300)
+        let request = VMRequest(
+            mode: mode, image: build, setup: nil, config: Data((targets.config + script).utf8), cpus: 4, memoryGiB: 8,
+            diskGiB: 1, lifetime: limit * 2 + Self.hostMargin)
+        guard
+            let (outcome, _) = try await runVM(
+                UUID(), request, bootLimit: { try await Task.sleep(for: limit) }, limit: { try await Task.sleep(for: limit) },
+                output: { text.append($0) })
+        else { throw CatflapError("the VM host started no VM") }
         let probes = CheckReport.parse(String(decoding: text.data, as: UTF8.self)).filter { $0.target.hasPrefix("macos/") }
         return (probes, outcome)
+    }
+
+    /// Why a new macOS base may take no job: the failing lines of the macOS
+    /// probe in a clone of it. Its build holds a macOS slot.
+    func newBaseFailures(
+        _ build: String, targets: ProbeTargets = ProbeTargets(), script: String? = macProbeScript
+    ) async throws -> [String] {
+        guard let script else { throw CatflapError("the app has no macOS probe script") }
+        let (probes, outcome) = try await macProbe(.macCheck, build, targets, script)
+        let report = CheckReport(
+            probes: probes, expectedListenerProbes: targets.expectedListenerProbes, outcome: outcome, macOutcome: outcome,
+            startSeconds: 0, leftovers: [])
+        return probes.filter { !$0.ok }.map(\.line) + report.macFailures.map(\.line)
     }
 }
 
@@ -353,11 +414,18 @@ private func connectable(ip: String, ports: [UInt16]) -> [UInt16] {
     return found
 }
 
-/// The default IPv4 gateway, from `route`, which works inside the sandbox.
-func defaultGateway() -> String? {
+/// The Mac's default router. A VPN that takes the default route has none, so
+/// then the router of the first interface that has one.
+func defaultGateway(_ addresses: [MacAddress]) -> String? {
+    let interfaces = addresses.compactMap { $0.label.split(separator: "-").dropFirst().first.map(String.init) }
+    return ([[]] + interfaces.map { ["-ifscope", $0] }).lazy.compactMap(gateway).first
+}
+
+/// The IPv4 gateway of a default route, from `route`, which works inside the sandbox.
+private func gateway(_ scope: [String]) -> String? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/sbin/route")
-    p.arguments = ["-n", "get", "default"]
+    p.arguments = ["-n", "get"] + scope + ["default"]
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
@@ -366,7 +434,8 @@ func defaultGateway() -> String? {
     p.waitUntilExit()
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
         let f = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-        if f.count == 2, f[0] == "gateway" { return f[1] }
+        var ip = in_addr()
+        if f.count == 2, f[0] == "gateway", inet_pton(AF_INET, f[1], &ip) == 1 { return f[1] }
     }
     return nil
 }

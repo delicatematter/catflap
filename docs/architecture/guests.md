@@ -70,7 +70,7 @@ flowchart LR
 | Runner | Labels by default | Guest | Needs |
 |---|---|---|---|
 | `<name>` | `catflap-linux` | Linux | |
-| `<name>-macos` | `catflap-macos` | macOS, no graphics device | `macOS guests` on and a sealed base |
+| `<name>-macos` | `catflap-macos` | macOS, no graphics device | `macOS guests` on and a base that passed its checks |
 | `<name>-macos-gpu` | `catflap-macos-gpu` | macOS, a graphics device, `runner` logged in | `GPU runner` on as well |
 
 `<name>` is this Mac's own name on GitHub, from Settings. `runs-on` with the name reaches this Mac; with a label, any Mac that accepts it ([github.md](github.md)).

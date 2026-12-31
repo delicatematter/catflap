@@ -64,12 +64,16 @@ public actor MacBase {
         public var xcode: any XcodeSource
         /// How often a build held for disk looks again.
         public var recheck: Duration
+        /// The isolation check's probes from a clone of the new base of a
+        /// build: a line per failure.
+        var probe: @Sendable (String) async throws -> [String]
 
         public init(
             supervisor: Supervisor, source: any ImageSource, baker: any Baker, script: String,
             sleep: @escaping @Sendable (Duration) async throws -> Void, xcode: any XcodeSource = MacXcode(),
-            recheck: Duration = Supervisor.diskRecheck
+            recheck: Duration = Supervisor.diskRecheck, probe: (@Sendable (String) async throws -> [String])? = nil
         ) {
+            self.probe = probe ?? { try await supervisor.newBaseFailures($0) }
             self.xcode = xcode
             self.recheck = recheck
             self.supervisor = supervisor
@@ -119,7 +123,7 @@ public actor MacBase {
 
     public nonisolated var hasXcode: Bool { parts.xcode.installed() != nil }
 
-    /// A sealed base exists, so macOS runners can take jobs.
+    /// A base that passed its checks exists, so macOS runners can take jobs.
     public nonisolated var ready: Bool { sealed.withLock { $0 } }
 
     /// The sealed base's macOS, like `26.2`, as Apple's catalog named its build.
@@ -142,7 +146,8 @@ public actor MacBase {
                         repeat {
                             guard (try? await parts.sleep(parts.recheck)) != nil else { return }
                         } while Supervisor.shortOfDisk(
-                            free: await parts.supervisor.readFreeDisk(), needing: need, held: true) != nil
+                            free: await parts.supervisor.readFreeDisk(), needing: need + parts.supervisor.reserve.total,
+                            held: true) != nil
                         continue
                     }
                     guard (try? await parts.sleep(Self.every)) != nil else { return }
@@ -205,6 +210,8 @@ public actor MacBase {
         } catch {
             show(nil)
             if !Task.isCancelled { log("macOS base: \(error)") }
+            // Tried again once there is room, from the image kept below.
+            if error is DiskAlmostFull { heldFor = UInt64(VMRequest.macDiskGiB) << 30 }
             // An image the install failed on may be bad, so the next try downloads it again.
             let keep = error is InstallFailed ? nil : image.build
             try? await supervisor.ask(.ignore) { try await host.macKeep(base: old, image: keep) }
@@ -231,13 +238,17 @@ public actor MacBase {
         }
         let imageSize = downloaded ? 0 : try await parts.source.length(image)
         // The new base may write its whole disk while the old one stays.
-        let need = UInt64(VMRequest.macDiskGiB + Int((imageSize + (1 << 30) - 1) >> 30)) << 30
-        if let why = Supervisor.shortOfDisk(free: await parts.supervisor.readFreeDisk(), needing: need) {
+        let disk = UInt64(VMRequest.macDiskGiB) << 30
+        let need = disk + UInt64((imageSize + (1 << 30) - 1) >> 30) << 30
+        let reserve = parts.supervisor.reserve, id = UUID()
+        if let why = reserve.claim(id, need, free: await parts.supervisor.readFreeDisk()) {
             heldFor = need
             throw CatflapError("low on disk: \(why)")
         }
+        defer { reserve.release(id) }
         if !downloaded {
             try await download(image, size: imageSize)
+            reserve.lower(id, to: disk)
             took("downloaded")
         }
         // One slot for the whole build, so a busy macOS set cannot hold it back between steps.
@@ -253,8 +264,8 @@ public actor MacBase {
                 }
             }
         } catch {
-            // A quit during the install says nothing about the image.
-            if Task.isCancelled { throw error }
+            // A quit or a full disk during the install says nothing about the image.
+            if Task.isCancelled || error is DiskAlmostFull { throw error }
             throw InstallFailed(error: error)
         }
         took("installed")
@@ -266,11 +277,16 @@ public actor MacBase {
         took("set up and baked")
         show(Progress(step: .baking, percent: nil))
         let note = log
-        try await vm(.mac, build, config: Data(Self.checkScript.utf8), limit: Self.checkLimit) { data in
+        try await vm(.macCheck, build, config: Data(Self.checkScript.utf8), limit: Self.checkLimit) { data in
             for line in String(decoding: data, as: UTF8.self).split(separator: "\n") { note("macOS base: check: \(line)") }
+        }
+        let failures = try await parts.probe(build)
+        guard failures.isEmpty else {
+            throw CatflapError("the isolation check failed in the new base: \(failures.joined(separator: "; "))")
         }
         took("checked a clone")
         let supervisor = parts.supervisor, host = supervisor.host
+        try await supervisor.ask(.ignore, bound: Supervisor.keepBaseBound) { try await host.macAccept(build: build) }
         let sealed = try await supervisor.ask(.ignore) { try await host.macState() }
         func gb(_ bytes: UInt64?) -> String { String(format: "%.1f", Double(bytes ?? 0) / 1e9) }
         log("macOS base: macOS \(build) sealed, \(gb(sealed.bases[build])) GB on disk, and its restore image \(gb(sealed.images[build])) GB")

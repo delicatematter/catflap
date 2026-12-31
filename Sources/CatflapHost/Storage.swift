@@ -106,6 +106,17 @@ final class ConfigDisk: Sendable {
     deinit { close(fd) }
 }
 
+extension URL {
+    /// Virtualization.framework reads the format from a disk file's first
+    /// bytes. One that starts like Apple's sparse image would not be read as
+    /// the plain blocks the prep VM wrote.
+    func hasDiskImageFormat() throws -> Bool {
+        let file = try FileHandle(forReadingFrom: self)
+        defer { try? file.close() }
+        return try file.read(upToCount: 4) == Data("shdw".utf8)
+    }
+}
+
 /// Base disks, one per image reference: the image's files as a prep VM wrote
 /// them. The Mac never reads inside one. Job VMs attach them read-only.
 public struct BaseStore: Sendable {

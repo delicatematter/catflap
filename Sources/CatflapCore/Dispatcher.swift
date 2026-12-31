@@ -120,12 +120,6 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         }
     }
 
-    /// `run` throws this when the isolation check fails; no scheduler started.
-    public struct CheckFailed: Error, CustomStringConvertible {
-        public var report: CheckReport
-        public var description: String { "the isolation check failed" }
-    }
-
     public static var recentCount: Int { 5 }
     /// How long a scheduler waits after a failed VM, a refused offer or a thrown error.
     public static var pause: Duration { .seconds(5) }
@@ -164,9 +158,6 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private var macFree: Int { supervisor.macSlots.free }
     private let slots: FreeSlots
     private var macVMs: Set<UUID> = []
-    /// The bytes each VM may still write: a Linux scratch disk whole, a macOS
-    /// clone less the base it shares.
-    private var disks: [UUID: UInt64] = [:]
     /// The kinds of job held for room on the disk, by `Guest.isMac`.
     private var low: Set<Bool> = []
     /// No offer is taken before the first look at the disk.
@@ -238,7 +229,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     }
 
     /// Runs the isolation check and prepares the base, then runs until
-    /// cancelled. Stops every VM and returns once all have ended.
+    /// cancelled. Stops every VM and returns once all have ended. Throws
+    /// `CheckFailed` if the check fails; no scheduler started.
     public func run() async throws {
         defer { publish.finish() }
         let report = try await check()
@@ -511,10 +503,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 tell(scheduler, offer.id, .failed("no free slot within the start limit"))
                 continue
             }
-            // A VM may have started while this offer waited. No await from here
-            // to the start, so none can start in between.
+            // A VM may have started while this offer waited.
             let room = await readRoom(mac: mac)
-            guard short(mac: mac, room) == nil else {
+            let id = UUID()
+            guard supervisor.reserve.claim(id, writes(mac: mac, room), free: room.free, held: low.contains(mac)) == nil else {
                 if mac { supervisor.macSlots.give() } else { free += 1 }
                 setRoom(room)
                 // Catflap's own doing: it says nothing about the scheduler's next runner.
@@ -522,7 +514,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 tell(scheduler, offer.id, .stopped)
                 continue
             }
-            start(offer, key, scheduler, retired: entry.retired, taken: clock.now, writes: writes(mac: mac, room))
+            start(id, offer, key, scheduler, retired: entry.retired, taken: clock.now)
             await checkRoom()
         }
     }
@@ -609,10 +601,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         mac ? room.macWrites ?? UInt64(VMRequest.macDiskGiB) << 30 : UInt64(settings.diskGiB) << 30
     }
 
-    /// Nil if one more VM of this kind fits once every running VM wrote all it can; else why not.
+    /// Nil if one more VM of this kind fits once every running VM and a base
+    /// build wrote all they can; else why not.
     private func short(mac: Bool, _ room: Room) -> String? {
         Supervisor.shortOfDisk(
-            free: room.free, needing: disks.values.reduce(0, +) + writes(mac: mac, room), held: low.contains(mac))
+            free: room.free, needing: supervisor.reserve.total + writes(mac: mac, room), held: low.contains(mac))
     }
 
     /// At start, when a VM starts or ends, and each `diskRecheck`.
@@ -689,7 +682,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     }
 
     private func releaseSlot(_ id: UUID) {
-        disks[id] = nil
+        supervisor.reserve.release(id)
         if macVMs.remove(id) != nil {
             supervisor.macSlots.give()
             publishSlots()
@@ -716,11 +709,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
 
     // MARK: VMs
 
+    /// `id` holds the VM's room on the disk already.
     private func start(
-        _ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, retired: Flag, taken: C.Instant, writes: UInt64
+        _ id: UUID, _ offer: Offer, _ key: LiveOffer, _ scheduler: any Scheduler, retired: Flag, taken: C.Instant
     ) {
         let shown = offer.label.cleaned
-        let id = UUID()
         let guest = scheduler.guest
         live.insert(key)
         state.vms.append(
@@ -730,7 +723,6 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         publish.yield(state)
         log("starting \(name: shown.text)")
         if guest.isMac { macVMs.insert(id) }
-        disks[id] = writes
         // The settings of this moment: a later `apply` does not change a running VM.
         let job = Job(
             guest: guest, image: settings.image, setup: guest.isMac ? nil : setup,
@@ -782,6 +774,10 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 ending = .outcome(outcome)
             }
         } catch is CancellationError {
+            ending = .stopped
+        } catch let error as DiskAlmostFull {
+            // Catflap's own doing, as a stop is: GitHub is told at once.
+            log("stopping \(name: offer.label.cleaned.text): \(error)")
             ending = .stopped
         } catch {
             ending = .failed(Offer.cleanLabel("\(error)"))
