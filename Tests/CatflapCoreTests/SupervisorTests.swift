@@ -58,7 +58,7 @@ final class FakeEngine: Engine, @unchecked Sendable {
     /// A job VM's guest ends its job when the config disk's last block marks a stop, as the init does.
     let answersStop: Bool
     /// What this engine's prep VMs write, so two engines' bases differ.
-    let baseBytes = Data("base \(UUID().uuidString)".utf8)
+    let baseBytes: Data
     private let lock = NSLock()
     private var _boots: [Boot] = []
     private var _machines: [FakeMachine] = []
@@ -69,8 +69,10 @@ final class FakeEngine: Engine, @unchecked Sendable {
     init(
         console: String = "", hang: Bool = false, fail: Bool = false, failBoots: Set<Int> = [],
         prep: String = "catflap-exit 0\n", prepDelay: Duration = .zero, prepFailures: Int = 0, stopHangs: Bool = false,
-        jobStopHangs: Bool = false, jobBootGate: Latch? = nil, prepGate: Latch? = nil, answersStop: Bool = false
+        jobStopHangs: Bool = false, jobBootGate: Latch? = nil, prepGate: Latch? = nil, answersStop: Bool = false,
+        baseBytes: Data = Data("base \(UUID().uuidString)".utf8)
     ) {
+        self.baseBytes = baseBytes
         self.answersStop = answersStop
         self.jobBootGate = jobBootGate
         self.prepGate = prepGate
@@ -650,6 +652,53 @@ extension VMSuites {
 
             #expect(f.ourFiles() == ["catflap-live"])
             #expect(try await f.supervisor(FakeEngine()).leftovers() == ["catflap-relay pid \(orphan.pid)"])
+        }
+    }
+}
+
+extension VMSuites {
+    @Suite struct GuardTests {
+        @Test func aCheckedRunStartsNoJobUnlessTheCheckPassed() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(console: "\ncatflap-exit 0\n")
+            let s = f.supervisor(engine)
+            await #expect(throws: CheckFailed.self) {
+                _ = try await s.runChecked(job(), check: { .fake(passing: false) }) { _ in }
+            }
+            #expect(engine.boots.isEmpty)
+            #expect(try await s.runChecked(job(), check: { .fake(passing: true) }) { _ in } == .exited(0))
+        }
+
+        @Test func everyRunningVMStopsWhenTheMacsDiskIsAlmostFull() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(hang: true), space = Space()
+            var s = f.supervisor(engine)
+            s.freeDisk = { try await space.read() }
+            s.diskWatch = .milliseconds(20)
+            let supervisor = s
+            let runs = (0..<2).map { _ in Task { try await supervisor.run(job()) { _ in } } }
+            try await waitFor { engine.modes.filter { $0 == "run" }.count == 2 }
+            // Under the floor for a new job, and read as unknown: both run on.
+            space.set(gib: Supervisor.diskStopGiB)
+            try await Task.sleep(for: .milliseconds(200))
+            space.set(bytes: nil)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(engine.boots.indices.filter { engine.modes[$0] == "run" }.allSatisfy { engine.machines[$0].stopCalls == 0 })
+
+            space.set(FreeDisk(now: UInt64(Supervisor.diskStopGiB) << 30 - 1, purging: .max))
+            for run in runs { await #expect(throws: DiskAlmostFull.self) { _ = try await run.value } }
+            #expect(f.ourFiles().isEmpty)
+        }
+
+        @Test func aBaseDiskThatReadsAsAnotherFormatIsNotKept() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            let engine = FakeEngine(console: "\ncatflap-exit 0\n", baseBytes: Data("shdw and more".utf8))
+            await #expect(throws: CatflapError.self) { _ = try await f.supervisor(engine).run(job()) { _ in } }
+            #expect(engine.modes == ["prep"])
+            #expect(f.baseFiles().isEmpty)
         }
     }
 }

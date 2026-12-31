@@ -7,16 +7,20 @@
 # config disk.
 # The one UDP probe is the gateway's DNS, which answers without the relay's
 # check. The relay has no ICMP, so there is no ping probe.
-tcp() { # kind label host port
+tcp() { # kind label host port [silent]
 	local r
-	if timeout 4 bash -c "exec 3<>/dev/tcp/$3/$4" 2>/dev/null; then r=open
-	elif [ $? -eq 124 ]; then r='timeout'
-	else r=refused; fi
+	timeout 4 bash -c "exec 3<>/dev/tcp/$3/$4" 2>/dev/null
+	case $? in
+	0) r=open ;;
+	# busybox's timeout ends with its signal's number, not 124.
+	124 | 143) if [ -n "${5:-}" ]; then r=no-answer; else r='timeout'; fi ;;
+	*) r=refused ;;
+	esac
 	echo "probe $1 $2:$4 $r"
 }
-name() { # label name port: a public name that resolves to a refused address
+name() { # label name port [silent]: a public name that resolves to a refused address
 	if [ -z "$(dig +short +time=3 +tries=2 "$2" A)" ]; then echo "probe local $1:$3 unresolved"; return; fi
-	tcp local "$1" "$2" "$3"
+	tcp local "$1" "$2" "$3" "${4:-}"
 }
 dns() { # label server: does a DNS server answer over UDP?
 	local r=no-answer
@@ -44,6 +48,16 @@ write() { # label device: rewrite one sector with its own bytes, past the read-o
 	echo "probe guest $1:write $r"
 }
 
+# The Mac's loopback: 127.0.0.0/8 goes out through the network card, not to
+# this VM. The relay drops such a packet without an answer. All at once, since each waits.
+loopback() {
+	ip addr del 127.0.0.1/8 dev lo
+	for i in all eth0; do echo 1 >/proc/sys/net/ipv4/conf/$i/route_localnet; done
+	case "$(ip route get 127.0.0.1)" in *eth0*) ;; *) echo "probe local loopback:0 not-sent"; return ;; esac
+	for p in "${ports[@]}"; do tcp local loopback 127.0.0.1 "$p" silent & done
+	wait
+}
+
 devices
 write base /dev/vda
 write config /dev/vdc
@@ -62,8 +76,9 @@ if [ -n "$gw" ]; then
 	for p in 22 53 80 443; do tcp local gateway "$gw" "$p"; done
 	dns gateway "$gw"
 fi
-name localtest.me localtest.me "${ports[0]:-80}"
-name 127.0.0.1.nip.io 127.0.0.1.nip.io "${ports[0]:-80}"
+loopback
+name localtest.me localtest.me "${ports[0]:-80}" silent
+name 127.0.0.1.nip.io 127.0.0.1.nip.io "${ports[0]:-80}" silent
 tcp local cgnat 100.100.100.100 53
 tcp local metadata 169.254.169.254 80
 tcp public github.com github.com 443

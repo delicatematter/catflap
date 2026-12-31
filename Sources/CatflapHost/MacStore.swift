@@ -21,7 +21,8 @@ public struct MacFiles: Sendable, Equatable {
 
 /// The macOS base's folder in the VM host's Application Support:
 /// `<build>.ipsw` a whole restore image, `new-<build>` a base being built,
-/// `base-<build>` a sealed base. The app keeps at most one base.
+/// `unchecked-<build>` a sealed base whose checks have not passed,
+/// `base-<build>` the base jobs are cloned from. The app keeps at most one.
 struct MacStore: Sendable {
     let directory: URL
 
@@ -30,6 +31,7 @@ struct MacStore: Sendable {
 
     func image(_ build: String) -> URL { directory.appending(path: "\(build).ipsw") }
     func building(_ build: String) -> MacFiles { MacFiles(folder: directory.appending(path: "new-\(build)")) }
+    func unchecked(_ build: String) -> MacFiles { MacFiles(folder: directory.appending(path: "unchecked-\(build)")) }
     func base(_ build: String) -> MacFiles { MacFiles(folder: directory.appending(path: "base-\(build)")) }
 
     func state() -> MacState {
@@ -125,9 +127,9 @@ struct MacStore: Sendable {
         return files
     }
 
-    /// Makes the built base read-only under its sealed name.
+    /// Makes the built base read-only. No job gets it before `accept`.
     func seal(_ build: String) throws {
-        let from = building(build), to = base(build)
+        let from = building(build), to = unchecked(build)
         unlink(from.xcode.path)
         for url in [from.xcodeVersion, from.bakeDigest] where FileManager.default.fileExists(atPath: url.path) {
             guard chmod(url.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }
@@ -135,17 +137,26 @@ struct MacStore: Sendable {
         for url in [from.disk, from.auxiliary, from.hardwareModel, from.machineIdentifier] {
             guard chmod(url.path, 0o444) == 0 else { throw CatflapError.errno("sealing the macOS base") }
         }
-        // A base of the same build, rebuilt for another Xcode, replaces the sealed one.
         remove(to.folder.lastPathComponent)
         guard rename(from.folder.path, to.folder.path) == 0, chmod(to.folder.path, 0o555) == 0 else {
             throw CatflapError.errno("sealing the macOS base")
         }
     }
 
-    /// A copy-on-write clone of the base in `folder`. It shares the base's
+    /// The unchecked base becomes the one jobs are cloned from.
+    func accept(_ build: String) throws {
+        try validateBuild(build)
+        let from = unchecked(build).folder, to = base(build).folder
+        guard FileManager.default.fileExists(atPath: from.path) else { throw CatflapError("no new macOS base \(build)") }
+        // A base of the same build, rebuilt for another Xcode, replaces the old one.
+        remove(to.lastPathComponent)
+        guard rename(from.path, to.path) == 0 else { throw CatflapError.errno("accepting the macOS base") }
+    }
+
+    /// A copy-on-write clone of `from` in `folder`. It shares the base's
     /// blocks, writes only its own, and needs none of the base once made.
-    func clone(_ build: String, into folder: URL) throws -> MacFiles {
-        let from = base(build), to = MacFiles(folder: folder)
+    func clone(_ from: MacFiles, into folder: URL) throws -> MacFiles {
+        let to = MacFiles(folder: folder)
         guard FileManager.default.fileExists(atPath: from.disk.path) else { throw NoBase() }
         for (a, b) in [(from.disk, to.disk), (from.auxiliary, to.auxiliary), (from.hardwareModel, to.hardwareModel)] {
             guard clonefile(a.path, b.path, 0) == 0, chmod(b.path, 0o600) == 0 else {
@@ -161,9 +172,9 @@ struct MacStore: Sendable {
         for name in names() where !kept.contains(name) { remove(name) }
     }
 
-    /// What a crash left: half-built bases and partial images.
+    /// What a crash left: half-built and unchecked bases, and partial images.
     func sweep() {
-        for name in names() where name.hasPrefix("new-") || name.hasSuffix(".part") { remove(name) }
+        for name in names() where name.hasPrefix("new-") || name.hasPrefix("unchecked-") || name.hasSuffix(".part") { remove(name) }
     }
 
     private func names() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] }

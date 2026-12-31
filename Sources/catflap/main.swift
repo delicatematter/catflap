@@ -152,7 +152,7 @@ if args.first == "credential" {
 }
 // One Catflap only, checked before anything is made. Held until exit.
 let runLock: RunLock?
-if args.first == "serve" || args.first == "macos-base" {
+if ["serve", "macos-base", "run", "check"].contains(args.first) {
     do { runLock = try RunLock.take(RunLock.inContainer) } catch { fail("\(error)") }
     if runLock == nil {
         FileHandle.standardError.write(Data("Catflap is already running\n".utf8))
@@ -169,9 +169,15 @@ case "run":
     await runToEnd {
         // A terminal acts on control bytes; a job must not drive the owner's terminal.
         let filter = isatty(STDOUT_FILENO) == 1 ? OSAllocatedUnfairLock(initialState: TerminalFilter()) : nil
-        let outcome = try await supervisor.run(job) { data in
-            let shown = filter?.withLock { $0.filter(data) } ?? data
-            do { try FileHandle.standardOutput.write(contentsOf: shown) } catch { stopper.stop(code: 128 + SIGPIPE) }
+        let outcome: Outcome
+        do {
+            outcome = try await supervisor.runChecked(job) { data in
+                let shown = filter?.withLock { $0.filter(data) } ?? data
+                do { try FileHandle.standardOutput.write(contentsOf: shown) } catch { stopper.stop(code: 128 + SIGPIPE) }
+            }
+        } catch let failed as CheckFailed {
+            for line in failed.report.failures { log("FAIL \(line)") }
+            fail("the isolation check failed; no job runs", code: 125)
         }
         switch outcome {
         case .exited(let code): return code
@@ -222,7 +228,7 @@ case "serve":
         // A signal cancels this; the dispatcher then stops every VM before it returns.
         do {
             try await dispatcher.run()
-        } catch let failed as Dispatcher<ContinuousClock>.CheckFailed {
+        } catch let failed as CheckFailed {
             for line in failed.report.failures { print("FAIL \(line)") }
             fail("the isolation check failed; no job runs", code: 1)
         }

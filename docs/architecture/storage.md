@@ -32,12 +32,12 @@ Nothing is stored on the Mac for the long term, build caches included.
 **Given up:** a moving tag such as `latest` can be up to a day old. Each base is a sparse file of up to 16 GiB.
 
 ### The macOS base is kept until the next macOS
-**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`. The restore image of its build, `<build>.ipsw`, stays beside it. A start's sweep removes a half-built base and a partial image ([macos.md](macos.md)).
+**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`, then `unchecked-<build>` until it passed its checks. The restore image of its build, `<build>.ipsw`, stays beside it. A start's sweep removes a half-built or unchecked base and a partial image ([macos.md](macos.md)).
 **Over:** a day's age, as Linux bases have.
 **Because:** a base takes about half an hour to build and holds only Apple's macOS, the Command Line Tools and the runner. A newer macOS replaces it.
 
 ### A half-written base is never used
 **Chose:** the prep VM writes into its run folder. The file moves into the store only when the prep VM exits 0. One lock on the store, across processes, covers the build and lasts until the job VM has the base open.
 **Over:** writing in place, or a lock per image.
-**Because:** a prep VM that is killed, times out or fails leaves no base, and two runs never build the same base at once. A rename leaves a running VM on the inode it opened.
+**Because:** a prep VM that is killed, times out or fails leaves no base, and two runs never build the same base at once. A disk that starts like Apple's sparse image format is refused, since Virtualization.framework picks the format from those bytes. A rename leaves a running VM on the inode it opened.
 **Given up:** runs wait for each other while any base is built. A signal ends the wait at once.

@@ -82,9 +82,10 @@ graph LR
 
 ### What is not covered
 - Bugs in the VM's isolation itself: Virtualization.framework, the hypervisor, the virtio devices. The guest runs in Apple's `com.apple.Virtualization.VirtualMachine` process, which Virtualization.framework starts for the VM host.
+- A program already running as the Mac's user. It can act as Catflap and read its token.
 - The owner's keychain file. The VM host can open it read-only, and its contents are encrypted. The host holds no keychain code, and an item trusts only the app that stored it. Measured and accepted.
 - What a job sends to the internet. It can reach anything public.
 - The router's public address, and any port there that forwards back to the Mac. The router sees a job's connection come from the Mac, inside the network, so it may trust it more than one from outside. Turn UPnP and NAT-PMP off on the router: they let a program inside the network open ports to it.
 - A VPN that carries all of the Mac's traffic. A job goes out through it too, and reaches every public address the VPN reaches, also one that only its members can ([relay.md](relay.md#one-way-out)).
-- Denial of service: a job can use all the CPU, memory and disk it was given, and the relay's bandwidth. The relay's own CPU time and memory come on top of the VM's, within its caps ([limits.md](limits.md#the-relay-caps-a-vms-flows)).
+- Denial of service: a job can use all the CPU, memory and disk it was given, and the relay's bandwidth. The relay's own CPU time and memory come on top of the VM's, within its caps ([limits.md](limits.md#the-relay-caps-a-vms-flows)). When the Mac's disk is almost full, every VM stops ([limits.md](limits.md#every-vm-stops-when-the-macs-disk-is-almost-full)).
 - The Mac's IPv6 addresses are not probed from a Linux VM, since it has no IPv6. The macOS probe tries them.

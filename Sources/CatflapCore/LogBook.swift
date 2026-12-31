@@ -12,6 +12,9 @@ public final class LogBook: Sendable {
     public static let vmsKept = 20
     /// A longer line is cut into pieces of this many bytes.
     public static let lineBytes = 1000
+    /// What one VM can add in a second. Shaping lines costs the app far more
+    /// than printing them costs a guest.
+    public static let bytesPerSecond = 512 * 1024
     /// Catflap's own lines: kept by the same bounds, never dropped for a VM's.
     public static let catflap = UUID(uuidString: "00000000-0000-0000-0000-00000000CA7F")!
 
@@ -26,18 +29,35 @@ public final class LogBook: Sendable {
         var entry: Entry
         var filter = TerminalFilter()
         var partial = Data()
+        /// The bytes taken since `second`, and if more came than fit.
+        var second: ContinuousClock.Instant
+        var taken = 0
+        var cut = false
     }
 
     /// Oldest first.
     private let book = OSAllocatedUnfairLock(initialState: [Shaping]())
 
     private let system: SystemLogSink?
+    private let now: @Sendable () -> ContinuousClock.Instant
 
-    public init(system: SystemLogSink? = nil) { self.system = system }
+    public init(system: SystemLogSink? = nil, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.system = system
+        self.now = now
+    }
 
+    /// Past `bytesPerSecond` the rest of a VM's second is left out, with one line that says so.
     public func feed(_ id: UUID, _ data: Data) {
+        let now = now()
         book.withLock { all in
-            let i = Self.index(id, in: &all)
+            let i = Self.index(id, in: &all, now)
+            if now - all[i].second >= .seconds(1) { (all[i].second, all[i].taken, all[i].cut) = (now, 0, false) }
+            if id != Self.catflap, all[i].taken >= Self.bytesPerSecond {
+                if !all[i].cut { Self.add(Data("[Catflap left out lines: too many in a second]".utf8), to: &all[i].entry) }
+                (all[i].cut, all[i].partial, all[i].filter) = (true, Data(), TerminalFilter())
+                return
+            }
+            all[i].taken += data.count
             var bytes = all[i].partial
             bytes.append(all[i].filter.filter(data))
             var start = bytes.startIndex
@@ -71,8 +91,9 @@ public final class LogBook: Sendable {
     public func note(_ line: String) { note(LogLine(line)) }
 
     public func name(_ id: UUID, _ label: String) {
+        let now = now()
         book.withLock { all in
-            let i = Self.index(id, in: &all)
+            let i = Self.index(id, in: &all, now)
             all[i].entry.label = label
         }
     }
@@ -90,7 +111,7 @@ public final class LogBook: Sendable {
     /// Newest first.
     public var entries: [Entry] { book.withLock { $0.reversed().map(\.entry) } }
 
-    private static func index(_ id: UUID, in all: inout [Shaping]) -> Int {
+    private static func index(_ id: UUID, in all: inout [Shaping], _ now: ContinuousClock.Instant) -> Int {
         if let i = all.firstIndex(where: { $0.entry.id == id }) { return i }
         let vms = all.filter { $0.entry.id != catflap }
         if id != catflap, vms.count >= vmsKept {
@@ -98,7 +119,7 @@ public final class LogBook: Sendable {
             let drop = (vms.first { !$0.entry.running } ?? vms[0]).entry.id
             all.removeAll { $0.entry.id == drop }
         }
-        all.append(Shaping(entry: Entry(id: id, label: "", running: true, lines: [])))
+        all.append(Shaping(entry: Entry(id: id, label: "", running: true, lines: []), second: now))
         return all.count - 1
     }
 

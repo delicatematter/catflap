@@ -63,15 +63,16 @@ Three checks each refuse the whole copy. The source is the one bundle path. The 
 - Measured with Xcode 27.3: the checks and the copy take 30 s, the bake 3½ min more, and the base grows 4.4 GB.
 - `xcodebuild -version` and `xcodebuild build` work on both runners. `xcodebuild test` works only on `<name>-macos-gpu`: with nobody logged in, Xcode's test daemon `testmanagerd` cannot start.
 
-### The exit line seals the base
-**Chose:** the bake script's last step prints `catflap-exit 0`. Only then is the base kept: its files and folder become read-only. A clone of it then boots with no graphics device and a config disk that runs `Runner.Listener --version` as `runner`. Only its exit 0 makes it the base; anything else deletes it.
-**Because:** a job never writes the base, and a base whose LaunchDaemon fails is never used. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
+### A new base is no job's until it passed its checks
+**Chose:** the bake script's last step prints `catflap-exit 0`. Only then is the new base kept: its files and folder become read-only, as `unchecked-<build>`. A clone of it then boots with no graphics device and a config disk that runs `Runner.Listener --version` as `runner`. A second clone runs the isolation check's macOS probes ([check.md](check.md)). Only when both pass is it renamed to `base-<build>`, which jobs are cloned from. Anything else deletes it, and the old base stays, also one of the same build.
+**Because:** a job never writes the base, a base whose LaunchDaemon fails is never used, and [invariant 6](../../INVARIANTS.md) holds for a base built after the start's check.
+**Given up:** a build whose checks fail for want of the internet is built again a day later. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
 
 ### A build holds a macOS slot
-**Chose:** the supervisor keeps one count of the Mac's two macOS slots, and the dispatcher takes and gives back its jobs' slots through it. A build takes one slot for its install, first start and clone check, and waits for it ahead of any job. It checks for room on the disk first and holds no slot while it waits for room. A pause does not hold it. While it waits the base's row reads `Queued`. While it holds the slot a macOS job's wait line reads `waits: macOS base is being built`, or `low on disk` when that holds the job too: the owner can act on that one.
+**Chose:** the supervisor keeps one count of the Mac's two macOS slots, and the dispatcher takes and gives back its jobs' slots through it. A build takes one slot for its install, first start and checks, and waits for it ahead of any job. It checks for room on the disk first and holds no slot while it waits for room. A pause does not hold it. While it waits the base's row reads `Queued`. While it holds the slot a macOS job's wait line reads `waits: macOS base is being built`, or `low on disk` when that holds the job too: the owner can act on that one.
 **Over:** a count in the dispatcher, or a slot per step.
 **Because:** Virtualization.framework runs at most two macOS guests at once, and a rebuild runs beside the runners of the sealed base. Uncounted, the bake and a GPU job held both guests, and each third start failed at once with VZ error 6. A build can outlive a dispatcher that is stopped and started again, and a slot per step let a busy macOS set hold a build back between steps. Decided in review.
-**Given up:** `catflap macos-base build` runs in its own process, so its VMs are not counted. Schedulers see a build's take one step late, so one offer taken then can wait out the start limit and end as `no free slot`.
+**Given up:** schedulers see a build's take one step late, so one offer taken then can wait out the start limit and end as `no free slot`.
 
 ### What the base bends
 Invariants 8 to 12 allow each of these but the guest's model.

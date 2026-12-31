@@ -139,6 +139,8 @@ public enum HostService {
             let from = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try await core.macReceiveXcode(
                 build: XPCObject.string(m, "build"), version: XPCObject.string(m, "version"), from: from)
+        case "macAccept":
+            try await core.macAccept(build: XPCObject.string(m, "build"))
         case "macKeep":
             await core.macKeep(
                 base: xpc_dictionary_get_string(m, "base").map { String(cString: $0) },

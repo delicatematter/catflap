@@ -259,7 +259,7 @@ final class Checks: @unchecked Sendable {
                 login: login, notifier: notifier, relaunch: { relaunches.afterLoss.append($0) }, relaunchedAt: relaunchedAt, hostCores: 16,
                 macBase: MacBase.Parts(
                     supervisor: supervisor, source: macSource, baker: baker, script: "bake",
-                    sleep: { try await Task.sleep(for: $0) }, xcode: xcode), computerName: computerName))
+                    sleep: { try await Task.sleep(for: $0) }, xcode: xcode, probe: { _ in [] }), computerName: computerName))
     }
 
     func model() -> MenuModel { bar.model() }
@@ -1634,6 +1634,23 @@ extension VMSuites {
         let id = UUID()
         book.feed(id, Data("a\u{202E}b\u{200B}c\u{2066}d\u{200F}e\u{00E9}\n".utf8))
         #expect(book.entries.first?.lines == ["abcde\u{00E9}"])
+    }
+
+    @Test func aVMThatFloodsItsConsoleAddsOnlySoMuchASecond() {
+        let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let book = LogBook(now: { clock.withLock { $0 } })
+        let id = UUID(), other = UUID()
+        let chunk = Data(String(repeating: "flood\n", count: 10_000).utf8)
+        for _ in 0..<100 { book.feed(id, chunk) }
+        book.feed(id, Data("late\n".utf8))
+        book.feed(other, Data("calm\n".utf8))
+        func lines(_ id: UUID) -> [String]? { book.entries.first { $0.id == id }?.lines }
+        #expect(lines(id)?.suffix(2) == ["flood", "[Catflap left out lines: too many in a second]"])
+        #expect(lines(other) == ["calm"], "each VM has its own share")
+
+        clock.withLock { $0 += .seconds(1) }
+        book.feed(id, Data("next\n".utf8))
+        #expect(lines(id)?.last == "next")
     }
 
     @Test func manyShortLinesTakeTimeInProportion() {

@@ -269,7 +269,7 @@ struct Served {
         schedulers: [any Scheduler]? = nil, check: CheckReport = .fake(passing: true), clock: ManualClock = ManualClock(),
         output: VMOutput? = nil, fixture: Fixture? = nil, supervisor: Supervisor? = nil,
         command: [String] = ["/usr/local/bin/catflap-with-docker", "run"], slots: FreeSlots = FreeSlots(),
-        space: Space = Space()
+        space: Space = Space(), diskWatch: Duration = .seconds(2)
     ) throws {
         self.clock = clock
         self.space = space
@@ -284,6 +284,7 @@ struct Served {
         let logged = logged, clock = clock, diskClock = diskClock
         var supervisor = supervisor ?? fixture.supervisor(engine)
         supervisor.freeDisk = { try await space.read() }
+        supervisor.diskWatch = diskWatch
         self.supervisor = supervisor
         dispatcher = Dispatcher(
             supervisor: supervisor, settings: settings, setup: setup, schedulers: schedulers ?? [fake],
@@ -558,6 +559,39 @@ extension VMSuites {
             b.add("4")
             try await waitFor { s.jobBoots.count == 2 }
             await s.shutDown()
+        }
+
+        /// Not a failure of the job's: GitHub hears it at once, and the runner waits for nothing.
+        @Test func aJobStoppedForTheMacsDiskEndsAsStopped() async throws {
+            let space = Space()
+            let s = try Served(space: space, diskWatch: .milliseconds(20))
+            s.scheduler.add("1")
+            try await waitForAsync { await s.state().vms.first?.startedAt != nil }
+            space.set(gib: Supervisor.diskStopGiB - 1)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .stopped)
+            #expect(s.logged.lines.contains { $0.hasPrefix("stopping job 1") && $0.contains("disk is almost full") })
+            await s.shutDown()
+        }
+
+        @Test func aMacOSBaseBuildAndAJobCountAgainstOneRoom() async throws {
+            let space = Space()
+            space.set(gib: Supervisor.diskFloorGiB + 7 + 6)
+            let s = try Served(space: space)
+            let build = UUID(), reserve = s.supervisor.reserve
+            #expect(reserve.claim(build, 7 << 30, free: .success(try await space.read())) == nil)
+            s.scheduler.add("1")
+            try await waitFor {
+                s.logged.lines.contains("low on disk: 33.0 GiB free, 34.0 GiB needed: no new Linux job starts")
+            }
+            #expect(s.jobBoots.isEmpty)
+
+            reserve.release(build)
+            try await s.recheckDisk()
+            try await waitFor { s.jobBoots.count == 1 }
+            #expect(reserve.claim(build, 7 << 30, free: .success(try await space.read())) != nil, "the job holds its room")
+            await s.shutDown()
+            #expect(reserve.total == 0)
         }
 
         @Test func freeDiskThatCannotBeReadHoldsEveryJobAndSaysWhy() async throws {

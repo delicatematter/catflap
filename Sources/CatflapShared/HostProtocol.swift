@@ -9,6 +9,8 @@ package enum GuestMode: String {
     case macInstall, macSetup, mac
     /// A clone of the macOS base with a graphics device, for the GPU runner.
     case macGPU
+    /// A clone of a new macOS base that has not passed its checks.
+    case macCheck
 
     /// The VM's disk is kept when it exits 0.
     package var keepsDisk: Bool { [.prep, .macInstall, .macSetup].contains(self) }
@@ -21,7 +23,7 @@ package func validateBuild(_ build: String) throws {
 
 /// The macOS bases and restore images the VM host keeps.
 package struct MacState: Sendable, Equatable {
-    /// Sealed bases by build, with the bytes each takes on the Mac.
+    /// Bases that passed their checks, by build, with the bytes each takes on the Mac.
     package var bases: [String: UInt64]
     /// Whole restore images by build, with the bytes each takes on the Mac.
     package var images: [String: UInt64]
@@ -181,6 +183,8 @@ package protocol VMHost: Sendable {
     /// Stores the Xcode archive read from `from` for the base of `build`
     /// being built: its first start gets it as a read-only disk.
     func macReceiveXcode(build: String, version: String, from: FileHandle) async throws
+    /// Makes the unchecked base of `build` the one jobs are cloned from.
+    func macAccept(build: String) async throws
     /// Removes every macOS base and restore image but these.
     func macKeep(base: String?, image: String?) async throws
 }

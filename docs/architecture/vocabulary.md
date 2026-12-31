@@ -27,6 +27,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Disk | `Disk`, `BootSpec.disks` | A file the VM sees as a virtio block device, writable or read-only at the device. |
 | Base disk | `BaseStore` | One image's files after its setup script, and the guest's tools, written by a prep VM. Read-only to job VMs. At most 8 are kept, none older than 24 hours. |
 | macOS base | `MacBase`, `MacStore`, `macos/` | The one sealed macOS disk every macOS job is cloned from, built from the newest restore image ([macos.md](macos.md)). Off out of the box. |
+| Unchecked base | `MacStore.unchecked`, `unchecked-<build>` | A new macOS base that has not passed its checks. No job is cloned from it ([macos.md](macos.md)). |
 | Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. The image of the base's build is kept beside it ([macos.md](macos.md)). |
 | First start | `GuestMode.macSetup` | The macOS base's one boot with a graphics device, in which Apple's guest setup makes the guest user and the bake runs. |
 | Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
@@ -80,5 +81,6 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Usage | `VMUsage`, `UsageMeter`, `VMProcess` | A VM's CPU cores and memory in use, as the Mac counts its process. Asked only while the menu is open ([menubar.md](menubar.md)). |
 | Connection | `Connection` | Whether a scheduler can hand over jobs now: connected, or not connected with its last problem ([scheduler.md](scheduler.md)). |
 | Pause | `Dispatcher.setPaused` | No scheduler is asked for an offer; running VMs go on. |
+| Disk reserve | `DiskReserve` | What the running jobs and a macOS base build may still write to the Mac's disk. One count for all of them ([limits.md](limits.md)). |
 | Low on disk | `Dispatcher.State.lowOnDisk` | A scheduler is asked for no offer until the Mac's disk has room for one more VM ([limits.md](limits.md)). |
 | Log book | `LogBook` | The last console lines of the last few VMs, in memory, for the Logs window. |

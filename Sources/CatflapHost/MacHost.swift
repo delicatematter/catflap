@@ -55,7 +55,8 @@ extension VMHostCore {
         default:
             let folder = try RunFolder(in: stateDirectory)
             sessions[id]?.folder = folder
-            let files = try mac.clone(build, into: folder.url)
+            let base = request.mode == .macCheck ? mac.unchecked(build) : mac.base(build)
+            let files = try mac.clone(base, into: folder.url)
             let config = try folder.makeConfig(request.config)
             try Task.checkCancellation()
             machine = try await engine.boot(
@@ -96,6 +97,8 @@ extension VMHostCore {
             }
         }
     }
+
+    func macAccept(build: String) throws { try mac.accept(build) }
 
     func macKeep(base: String?, image: String?) { mac.keep(base: base, image: image) }
 }

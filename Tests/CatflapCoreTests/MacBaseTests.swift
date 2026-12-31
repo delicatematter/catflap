@@ -21,6 +21,7 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
     }
 
     var failInstall = false
+    var installHangs = false
     var cloneLine = "catflap-exit 0\n"
     /// A clone runs, printing nothing, until it is stopped: a job that takes long.
     var cloneHangs = false
@@ -43,6 +44,7 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
         for url in [files.hardwareModel, files.machineIdentifier, files.auxiliary] { try Data("x".utf8).write(to: url) }
         try bytes.write(to: files.disk)
         progress(0.5)
+        if installHangs { try await Task.sleep(for: .seconds(60)) }
         progress(1)
         if failInstall { throw CatflapError("install failed") }
     }
@@ -209,6 +211,27 @@ struct Mac {
     let store: URL
     let lines = Collected()
     let space = Space()
+    /// What the isolation probe of a new base finds.
+    let probed = Probed()
+
+    final class Probed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _failures: [String] = []
+        private var _builds: [String] = []
+        var failures: [String] {
+            get { lock.withLock { _failures } }
+            set { lock.withLock { _failures = newValue } }
+        }
+        var builds: [String] { lock.withLock { _builds } }
+        var onProbe: @Sendable () async -> Void = {}
+        func probe(_ build: String) async -> [String] {
+            await onProbe()
+            return lock.withLock {
+                _builds.append(build)
+                return _failures
+            }
+        }
+    }
 
     final class Steps: @unchecked Sendable {
         private let lock = NSLock()
@@ -221,17 +244,19 @@ struct Mac {
         func add(_ p: MacBase.Progress?) { lock.withLock { list.append(p) } }
     }
 
-    init() throws {
+    init(diskWatch: Duration = .seconds(2)) throws {
         fixture = try Fixture()
         store = fixture.root.appending(path: "macos")
         baker = FakeBaker(engine: engine)
         var supervisor = fixture.supervisor(FakeEngine(), mac: engine)
         supervisor.freeDisk = { [space] in try await space.read() }
+        supervisor.diskWatch = diskWatch
         self.supervisor = supervisor
         base = MacBase(
             MacBase.Parts(
                 supervisor: supervisor, source: source, baker: baker, script: "the bake script",
-                sleep: { try await Task.sleep(for: $0) }, xcode: xcode, recheck: .milliseconds(20))
+                sleep: { try await Task.sleep(for: $0) }, xcode: xcode, recheck: .milliseconds(20),
+                probe: { [probed] in await probed.probe($0) })
         ) { [lines] in lines.append(Data("\($0)\n".utf8)) }
         let steps = steps, base = base
         base.onProgress { steps.add(base.progress) }
@@ -242,7 +267,7 @@ struct Mac {
         MacBase(
             MacBase.Parts(
                 supervisor: supervisor, source: source, baker: baker, script: script,
-                sleep: { try await Task.sleep(for: $0) }, xcode: xcode)
+                sleep: { try await Task.sleep(for: $0) }, xcode: xcode, probe: { [probed] in await probed.probe($0) })
         ) { [lines] in lines.append(Data("\($0)\n".utf8)) }
     }
 
@@ -498,6 +523,146 @@ extension VMSuites {
             try await eventually { m.base.ready }
             #expect(slots.free == 1 && !slots.building)
             await m.base.turn(false)
+            slots.give()
+        }
+
+        /// The Mac's room is one: a build counts what running jobs may still write.
+        @Test func aBuildCountsTheRunningJobsRoom() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.space.set(gib: Supervisor.diskFloorGiB + VMRequest.macDiskGiB + 1)
+            let job = UUID(), reserve = m.supervisor.reserve
+            #expect(reserve.claim(job, 1 << 30, free: .success(Space.plenty)) == nil)
+            #expect(await !m.base.refresh())
+            #expect(m.lines.text.contains("low on disk: 117.0 GiB free, 118.0 GiB needed"))
+            #expect(reserve.total == 1 << 30, "a build that did not start holds none")
+
+            reserve.release(job)
+            let held = Collected()
+            m.base.onProgress { [base = m.base] in
+                if let p = base.progress { held.append(Data("\(p.step.rawValue) \(reserve.total >> 30)\n".utf8)) }
+            }
+            #expect(await m.base.refresh())
+            #expect(held.text.contains("Downloading 97\n") && held.text.contains("Baking 96\n"))
+            #expect(reserve.total == 0)
+        }
+
+        @Test(arguments: [true, false])
+        func aBuildStoppedForTheMacsDiskKeepsItsImageAndStartsAgainWithRoom(installing: Bool) async throws {
+            let m = try Mac(diskWatch: .milliseconds(20))
+            defer { m.remove() }
+            (m.engine.installHangs, m.baker.hangs) = (installing, !installing)
+            await m.base.turn(true)
+            try await eventually { installing ? !m.engine.installs.isEmpty : !m.baker.asked.isEmpty }
+            m.space.set(gib: Supervisor.diskStopGiB - 1)
+            try await eventually { m.lines.text.contains("disk is almost full") && m.base.progress == nil }
+            #expect(!m.base.ready && m.files == ["26C62.ipsw"])
+
+            (m.engine.installHangs, m.baker.hangs) = (false, false)
+            m.space.set(gib: 1000)
+            try await eventually { m.base.ready }
+            #expect(m.source.downloads == 1)
+            await m.base.turn(false)
+        }
+
+        @Test func aNewBaseThatFailsTheIsolationProbeIsNotUsed() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.probed.failures = ["FAIL local  macos/mac-if1:80 open"]
+            #expect(await !m.base.refresh())
+            #expect(m.probed.builds == ["26C62"])
+            #expect(!m.base.ready && m.files == ["26C62.ipsw"])
+            #expect(m.lines.text.contains("the isolation check failed in the new base: FAIL local  macos/mac-if1:80 open"))
+
+            m.probed.failures = []
+            #expect(await m.base.refresh())
+            #expect(m.base.ready)
+        }
+
+        @Test func aRebuildOfTheSameBuildThatFailsItsCheckLeavesTheOldBase() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+            let next = m.base(script: "a newer bake script")
+            m.engine.cloneLine = "catflap-exit 1\n"
+
+            #expect(await !next.refresh())
+            #expect(try await m.state().bake == ["26C62": MacBase.digest("the bake script")])
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+
+            m.engine.cloneLine = "catflap-exit 0\n"
+            #expect(await next.refresh())
+            #expect(try await m.state().bake == ["26C62": MacBase.digest("a newer bake script")])
+        }
+
+        @Test func noJobIsClonedFromABaseWhoseChecksHaveNotPassed() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            let seen = Collected()
+            m.probed.onProbe = { [supervisor = m.supervisor] in
+                let bases = (try? await supervisor.host.macState().bases.keys.sorted()) ?? []
+                seen.append(Data("\(bases)".utf8))
+            }
+            #expect(await m.base.refresh())
+            #expect(seen.text == "[]", "the new base is no job's while it is probed")
+            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+        }
+
+        @Test func aStartRemovesABaseWhoseChecksHadNotPassed() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            try sealFakeBase(m.fixture)
+            try FileManager.default.createDirectory(at: m.store.appending(path: "unchecked-26D10"), withIntermediateDirectories: true)
+            m.fixture.host(FakeEngine()).sweep()
+            #expect(m.files == ["base-26C62"])
+        }
+
+        /// The probe runs in a clone of the unchecked base, and its own lines decide.
+        @Test func theProbeOfANewBaseReadsItsLinesAndFailsWithoutThem() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            let made = MacStore(directory: m.store)
+            let files = try made.startBuilding("26C62")
+            for url in [files.disk, files.auxiliary, files.hardwareModel, files.machineIdentifier] { try Data("x".utf8).write(to: url) }
+            try made.seal("26C62")
+            let targets = Supervisor.ProbeTargets(
+                addresses: [MacAddress(label: "mac-if1", ip: "192.0.2.1")], router: { _ in nil }, listening: { _ in [80] })
+            let good = """
+                probe local macos/mac-if1:80 refused
+                probe public macos/github.com:443 open
+                probe public macos/1.1.1.1:443 open
+
+                """
+            m.engine.cloneLine = good + "catflap-exit 0\n"
+            #expect(try await m.supervisor.newBaseFailures("26C62", targets: targets, script: "probe").isEmpty)
+            m.engine.cloneLine = good.replacingOccurrences(of: "refused", with: "open") + "catflap-exit 0\n"
+            #expect(try await !m.supervisor.newBaseFailures("26C62", targets: targets, script: "probe").isEmpty)
+            m.engine.cloneLine = "catflap-exit 0\n"
+            #expect(try await !m.supervisor.newBaseFailures("26C62", targets: targets, script: "probe").isEmpty)
+            await #expect(throws: CatflapError.self) {
+                _ = try await m.supervisor.newBaseFailures("26C62", targets: targets, script: nil)
+            }
+        }
+
+        /// Virtualization.framework refuses a third macOS guest.
+        @Test func theChecksMacOSProbeTakesASlotAndStartsNoThirdVM() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            try sealFakeBase(m.fixture)
+            let slots = m.supervisor.macSlots
+            let targets = Supervisor.ProbeTargets(addresses: [], router: { _ in nil }, listening: { _ in [] })
+            #expect(slots.take() && slots.take())
+            #expect(try await m.supervisor.macProbe(targets, script: "probe") == nil)
+            #expect(m.engine.boots.isEmpty)
+
+            slots.give()
+            m.engine.cloneHangs = true
+            let probe = Task { try await m.supervisor.macProbe(targets, script: "probe") }
+            try await waitFor { m.engine.boots.count == 1 }
+            #expect(slots.free == 0)
+            probe.cancel()
+            _ = await probe.result
+            #expect(slots.free == 1)
             slots.give()
         }
 
