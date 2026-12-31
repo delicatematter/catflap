@@ -2,11 +2,6 @@
 
 The one base every macOS job is cloned from. Code: `MacBase.swift`, `MacSources.swift`, `Sources/CatflapHost/Mac*.swift`, `guest/macos-bake.sh`, `guest/macos-job.sh`, `relay/bake/`. Its life, and a job's: [guests.md](guests.md).
 
-```mermaid
-graph LR
-  catalog[Apple's catalog] --> download --> install --> first[first start and bake] --> check[clone check] --> sealed[sealed base]
-```
-
 Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, depending on what else ran.
 
 | Step | Where | Took |

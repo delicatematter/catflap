@@ -4,18 +4,9 @@ A job runs in a Linux guest or a macOS guest. Code: `Supervisor.swift`, `Sources
 
 ## Life of a Linux guest
 
-```mermaid
-flowchart TB
-  subgraph once["once per image"]
-    direction LR
-    image["OCI image"] --> prep["prep VM"] --> base["base disk"]
-  end
-  subgraph perjob["per job"]
-    direction LR
-    scratch["scratch disk"] --> boot --> run["job"] --> del["delete"]
-  end
-  once -->|read-only| perjob
-```
+Once per image: OCI image, prep VM, base disk.
+
+Per job: scratch disk, boot, job, delete.
 
 - A prep VM pulls the image through the relay and writes its base disk ([engine.md](engine.md)).
 - A base is kept for at most 24 hours ([storage.md](storage.md)).
@@ -24,18 +15,9 @@ flowchart TB
 
 ## Life of a macOS guest
 
-```mermaid
-flowchart TB
-  subgraph once["once per macOS version"]
-    direction LR
-    image["restore image"] --> install --> first["first start"] --> bake --> check["clone check"] --> base["sealed base"]
-  end
-  subgraph perjob["per job"]
-    direction LR
-    clone --> boot --> run["job"] --> del["delete"]
-  end
-  once -->|clonefile| perjob
-```
+Once per macOS version: restore image, install, first start, bake, clone check, sealed base.
+
+Per job: clone, boot, job, delete.
 
 - The base is Apple's newest restore image, the Command Line Tools and the GitHub runner. No Xcode ([macos.md](macos.md)).
 - A newer macOS gets a new base. The old one goes once the new one passed its check.
@@ -45,20 +27,12 @@ flowchart TB
 
 ## Inside the macOS guest
 
-```mermaid
-flowchart LR
-  subgraph guest["macOS guest"]
-    config["config disk"] -->|reads| job["catflap-job"]
-    job -->|as runner| runner["catflap-runner"]
-    job -.->|GPU runner| session["catflap-session"]
-    session -.->|as runner| runner
-    runner --> actions["GitHub runner"]
-    job -->|exit line| console
-    actions --> nic["net card"]
-  end
-  console --> app["catflap"]
-  nic --> relay["catflap-relay"]
-```
+| Part | Gets | Hands on |
+|---|---|---|
+| `catflap-job` | the config disk | the job to `catflap-runner`, or to `catflap-session` on the GPU runner; the exit line to the console, which `catflap` reads |
+| `catflap-session` | the job, on the GPU runner | the job to `catflap-runner` |
+| `catflap-runner` | the job, as the user `runner` | the one-job config to GitHub's runner |
+| GitHub's runner | the one-job config | its traffic to the network card, which `catflap-relay` serves |
 
 - `catflap-job` is a LaunchDaemon. It reads the config disk at boot and runs its script as the user `runner`.
 - The script starts `catflap-runner`, which hands the one-job config in `CATFLAP_OFFER` to GitHub's runner.

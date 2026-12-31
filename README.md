@@ -8,10 +8,7 @@ The project came from me being tired of waiting for my old and slow server to ex
 
 The aim is to isolate those workloads completely from the Mac itself and its local network. Think of them as cores and RAM floating in the air that we can hook into.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/menu-dark.png">
-  <img src="docs/menu-light.png" width="420" alt="Catflap's menu: three running jobs, one in a macOS VM and two in Linux VMs, each with its repository, task, CPU and memory. Below them the totals, recent jobs, and Check Isolation: Passed.">
-</picture>
+<img src="docs/menu.png" alt="Catflap's menu in dark and in light: three running jobs, one in a macOS VM and two in Linux VMs, each with its repository, task, CPU and memory. Below them the totals, recent jobs, and Check Isolation: Passed.">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
@@ -25,82 +22,21 @@ The aim is to isolate those workloads completely from the Mac itself and its loc
 - The GitHub token stays in the login keychain. A VM gets only a one-job runner config.
 - `catflap check` boots a probe VM at start and tests its network, its devices and its read-only disks. When a macOS base exists, it tests the network from a clone of it too. If it fails, no job runs.
 
-The details, and what is not covered: [docs/architecture/isolation.md](docs/architecture/isolation.md).
-
-## Guests
-
-### Life of a Linux guest
-
-```mermaid
-flowchart TB
-  subgraph once["once per image"]
-    direction LR
-    image["OCI image"] --> prep["prep VM"] --> base["base disk"]
-  end
-  subgraph perjob["per job"]
-    direction LR
-    scratch["scratch disk"] --> boot --> run["job"] --> del["delete"]
-  end
-  once -->|read-only| perjob
-```
-
-- A Linux job boots a read-only base disk, kept up to a day, and a fresh scratch disk.
-
-### Life of a macOS guest
-
-```mermaid
-flowchart TB
-  subgraph once["once per macOS version"]
-    direction LR
-    image["restore image"] --> install --> first["first start"] --> bake --> check["clone check"] --> base["sealed base"]
-  end
-  subgraph perjob["per job"]
-    direction LR
-    clone --> boot --> run["job"] --> del["delete"]
-  end
-  once -->|clonefile| perjob
-```
-
-- A macOS job boots a clone of a base built from Apple's newest macOS, with the Command Line Tools and no Xcode.
-- At most two macOS guests run at once.
-
-### Inside the macOS guest
-
-```mermaid
-flowchart LR
-  subgraph guest["macOS guest"]
-    config["config disk"] -->|reads| job["catflap-job"]
-    job -->|as runner| runner["catflap-runner"]
-    job -.->|GPU runner| session["catflap-session"]
-    session -.->|as runner| runner
-    runner --> actions["GitHub runner"]
-    job -->|exit line| console
-    actions --> nic["net card"]
-  end
-  console --> app["catflap"]
-  nic --> relay["catflap-relay"]
-```
-
-- `catflap-job` runs the job as the user `runner`, prints its exit code on the console and shuts the guest down.
-- On the GPU runner, `runner` is logged in and the job runs in its desktop session.
-
-How the two compare: [docs/architecture/guests.md](docs/architecture/guests.md).
-
-## Risks
-
-- A job reaches the internet, so it can send out anything it can read: its code, the secrets it is given, its logs.
-- A job reaches the Mac's services that the internet can reach, through the router's public address, like a port forward to the Mac.
-- If a VPN carries all of the Mac's traffic, a job goes out through it too, and reaches what the VPN's address reaches on the internet.
+How it works, and what it does not protect against: [docs/architecture/isolation.md](docs/architecture/isolation.md). What each VM is made of: [docs/architecture/guests.md](docs/architecture/guests.md).
 
 ## Install
 
-- Needs macOS 26 or later on Apple silicon. macOS guests need macOS 27.
-- Works with a GitHub organization, not a personal account. For a public repository, read [docs/github.md](docs/github.md#5-take-jobs-from-a-public-repository) first.
-- Download `Catflap.zip` from Releases, move `Catflap.app` to Applications, open it.
-- macOS blocks the first open because the app is not notarized: System Settings, Privacy & Security, Open Anyway.
-- In Settings, fill in Org, `Name` (this Mac's own name; each Mac needs its own) and a fine-grained token with "Self-hosted runners: Read and write" ([docs/github.md](docs/github.md)).
-- In a workflow: `runs-on: catflap-linux` for any Mac, or the `Name` for this one.
-- For macOS, turn on `macOS guests` in Settings. Once its base is built: `runs-on: catflap-macos`. With `GPU runner` on too: `runs-on: catflap-macos-gpu`.
+You need a Mac with Apple silicon and macOS 26 or later, and a GitHub organization. A personal account does not work.
+
+1. Download `Catflap.zip` from [Releases](https://github.com/delicatematter/catflap/releases/latest), unzip it, and move `Catflap.app` to Applications.
+2. Open it. macOS blocks the first try, because the app is not notarized. In System Settings, Privacy & Security, click **Open Anyway**.
+3. [Make a GitHub token](docs/github.md#1-make-a-token-on-github).
+4. In Catflap's Settings, fill in your organization, a name for this Mac and the token. Save.
+5. In a workflow, write `runs-on: catflap-linux`.
+
+**macOS jobs** need macOS 27. Turn on `macOS guests` in Settings and wait for the base to build. Then use `runs-on: catflap-macos`, or `catflap-macos-gpu` with `GPU runner` on.
+
+**Public repositories** need [a few more settings](docs/github.md#5-take-jobs-from-a-public-repository) first.
 
 ## Build from source
 
