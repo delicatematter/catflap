@@ -165,10 +165,10 @@ struct SettingsView: View {
             // In line with the grouped boxes, which the system insets 20 points.
             .padding([.horizontal, .bottom], 20)
         }
-        // A hand-hosted form gets no width from the system. Past 760 points
-        // the form scrolls, so the window fits a small screen.
+        // A hand-hosted form gets no width from the system. All of it shows
+        // where the screen has room; on a smaller one it scrolls.
         .frame(width: 480)
-        .frame(maxHeight: 760)
+        .frame(maxHeight: min(960, (NSScreen.main?.visibleFrame.height ?? 820) - 60))
         .onChange(of: focus) {
             if focus == .token { form.token.focus() } else { form.token.blur() }
         }

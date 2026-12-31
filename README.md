@@ -8,7 +8,7 @@ The project came from me being tired of waiting for my old and slow server to ex
 
 The aim is to isolate those workloads completely from the Mac itself and its local network. Think of them as cores and RAM floating in the air that we can hook into.
 
-<img src="docs/menu.png" alt="Catflap's menu in dark and in light: three running jobs, one in a macOS VM and two in Linux VMs, each with its repository, task, CPU and memory. Below them the totals, recent jobs, and Check Isolation: Passed.">
+<img src="docs/screenshot.png" alt="Catflap's menu and its Settings. The menu: three running jobs, one in a macOS VM and two in Linux VMs, each with its repository, task, CPU and memory, then recent jobs and Check Isolation: Passed. Settings: the GitHub organization, the limits of a VM, the labels it accepts, and the isolation results.">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
