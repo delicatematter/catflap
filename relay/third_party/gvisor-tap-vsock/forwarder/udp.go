@@ -22,6 +22,11 @@ const (
 	MaxUDPFlows = 1024
 	// udpIdle ends a flow that carried nothing either way for this long.
 	udpIdle = 30 * time.Second
+	// A name lookup opens a flow or two of its own, and a build does
+	// thousands. A flow to port 53 ends dnsDone after its last question is
+	// answered, or dnsIdle after one that is not.
+	dnsIdle = 5 * time.Second
+	dnsDone = 500 * time.Millisecond
 	// udpDialTimeout bounds a UDP dial, which holds its flow's lock.
 	udpDialTimeout = 5 * time.Second
 )
@@ -53,7 +58,11 @@ func udpForwarder(s *stack.Stack, live slots, idle time.Duration, dial dialFunc)
 			return false
 		}
 
-		p, _ := NewUDPProxy(gonet.NewUDPConn(&wq, ep), idle, func(_ net.Addr) (net.Conn, error) {
+		idle, done := idle, idle
+		if r.ID().LocalPort == 53 {
+			idle, done = dnsIdle, dnsDone
+		}
+		p, _ := NewUDPProxy(gonet.NewUDPConn(&wq, ep), idle, done, func(_ net.Addr) (net.Conn, error) {
 			// It waits only for the deny check: it sends nothing.
 			ctx, cancel := context.WithTimeout(context.Background(), udpDialTimeout)
 			defer cancel()

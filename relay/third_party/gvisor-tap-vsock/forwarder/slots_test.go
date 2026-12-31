@@ -293,6 +293,49 @@ func TestAnIdleUDPFlowFreesItsPlace(t *testing.T) {
 	}
 }
 
+func lookupFlow(t *testing.T, guest *stack.Stack) net.Conn {
+	t.Helper()
+	to := internet
+	to.Port = 53
+	c, err := gonet.DialUDP(guest, nil, &to, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// A build looks up far more names than there are places for flows that stay idle.
+func TestAnAnsweredLookupFreesItsPlaceWhileAnotherFlowStays(t *testing.T) {
+	live := newSlots(2)
+	guest, openUDP := guestBehindRelay(t, newSlots(1), live, time.Minute, nil)
+	other := flow(t, guest)
+	if !echoes(other, 5*time.Second) {
+		t.Fatal("the other flow carried nothing")
+	}
+	for range 3 {
+		lookup := lookupFlow(t, guest)
+		// Two questions on one flow, as glibc asks for both address families.
+		for range 2 {
+			if !echoes(lookup, 5*time.Second) {
+				t.Fatal("a lookup got no answer")
+			}
+		}
+		waitFor(t, "the answered lookup's place", dnsIdle/2, func() bool { return len(live) == 1 })
+		if n := openUDP(); n != 1 {
+			t.Fatalf("%d host sockets open, want the other flow's", n)
+		}
+		// A resolver that keeps its socket asks again later.
+		if !echoes(lookup, 5*time.Second) {
+			t.Fatal("a question after the flow ended got no answer")
+		}
+		waitFor(t, "the lookup's place again", dnsIdle/2, func() bool { return len(live) == 1 })
+	}
+	if !echoes(other, 5*time.Second) || len(live) != 1 {
+		t.Fatal("the other flow ended with the lookups")
+	}
+}
+
 func TestAFailedTCPDialGivesItsPlaceBack(t *testing.T) {
 	live := newSlots(1)
 	guest, _ := guestBehindRelay(t, live, newSlots(1), time.Minute, func(string) error {
