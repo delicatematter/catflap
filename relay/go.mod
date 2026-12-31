@@ -1,13 +1,15 @@
 module github.com/delicatematter/catflap/relay
 
-go 1.27
+go 1.27.4
+
+toolchain go1.27.5
 
 require (
 	github.com/containers/gvisor-tap-vsock v0.9.2-0.20261218165719-1690ee147376
 	github.com/foxcpp/go-mockdns v1.3.0
 	github.com/inetaf/tcpproxy v0.0.0-20260515195445-c159a6051109
 	github.com/sirupsen/logrus v1.10.2
-	gvisor.dev/gvisor v0.0.0-20261008000517-3b87f090dbda
+	gvisor.dev/gvisor v0.0.0-20261207201845-820ace4e285a
 )
 
 require (

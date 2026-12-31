@@ -16,13 +16,13 @@ var routeSeq atomic.Int32
 // App Sandbox allows: it is what `route -n get` uses. A /32 asks which route
 // the kernel would send that address by; a shorter prefix asks for the route
 // of exactly that prefix.
-func kernelRoute(dst netip.Prefix) (int, error) {
+func kernelRoute(dst netip.Prefix) (hop, error) {
 	if !dst.Addr().Is4() {
-		return 0, errNoRoute
+		return hop{}, errNoRoute
 	}
 	fd, err := syscall.Socket(syscall.AF_ROUTE, syscall.SOCK_RAW, syscall.AF_UNSPEC)
 	if err != nil {
-		return 0, err
+		return hop{}, err
 	}
 	defer syscall.Close(fd)
 	// One second for the whole lookup: the read timeout restarts on every
@@ -51,7 +51,7 @@ func kernelRoute(dst netip.Prefix) (int, error) {
 	binary.LittleEndian.PutUint32(msg[20:], uint32(seq))
 	if _, err := syscall.Write(fd, msg); err != nil {
 		// ESRCH: no route.
-		return 0, err
+		return hop{}, err
 	}
 
 	pid := int32(os.Getpid())
@@ -59,15 +59,15 @@ func kernelRoute(dst netip.Prefix) (int, error) {
 	for {
 		left := time.Until(deadline)
 		if left <= 0 {
-			return 0, syscall.ETIMEDOUT
+			return hop{}, syscall.ETIMEDOUT
 		}
 		tv := syscall.NsecToTimeval(left.Nanoseconds())
 		if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
-			return 0, err
+			return hop{}, err
 		}
 		n, err := syscall.Read(fd, buf)
 		if err != nil {
-			return 0, err
+			return hop{}, err
 		}
 		// Every routing socket sees every process's messages: take only our answer.
 		if n < syscall.SizeofRtMsghdr || buf[3] != syscall.RTM_GET ||
@@ -75,14 +75,15 @@ func kernelRoute(dst netip.Prefix) (int, error) {
 			continue
 		}
 		if e := binary.LittleEndian.Uint32(buf[24:]); e != 0 {
-			return 0, syscall.Errno(e)
+			return hop{}, syscall.Errno(e)
 		}
-		return replyInterface(buf[:n])
+		return replyHop(buf[:n])
 	}
 }
 
-// replyInterface reads the index of the interface sockaddr in an RTM_GET answer.
-func replyInterface(m []byte) (int, error) {
+// replyHop reads the gateway and the index of the interface in an RTM_GET answer.
+func replyHop(m []byte) (hop, error) {
+	var h hop
 	got := binary.LittleEndian.Uint32(m[12:])
 	at := syscall.SizeofRtMsghdr
 	for bit := uint32(1); bit <= syscall.RTA_IFP; bit <<= 1 {
@@ -90,17 +91,23 @@ func replyInterface(m []byte) (int, error) {
 			continue
 		}
 		if at >= len(m) {
-			return 0, errNoRoute
+			return hop{}, errNoRoute
 		}
 		size := int(m[at])
-		if bit == syscall.RTA_IFP {
+		switch bit {
+		case syscall.RTA_GATEWAY:
+			// A route with no gateway, like a tunnel's, has a link-level address here.
+			if size >= 8 && at+8 <= len(m) && m[at+1] == syscall.AF_INET {
+				h.gateway = netip.AddrFrom4([4]byte(m[at+4 : at+8]))
+			}
+		case syscall.RTA_IFP:
 			if size < 4 || at+4 > len(m) || m[at+1] != syscall.AF_LINK {
-				return 0, errNoRoute
+				return hop{}, errNoRoute
 			}
-			if i := int(binary.LittleEndian.Uint16(m[at+2:])); i > 0 {
-				return i, nil
+			if h.ifIndex = int(binary.LittleEndian.Uint16(m[at+2:])); h.ifIndex > 0 {
+				return h, nil
 			}
-			return 0, errNoRoute
+			return hop{}, errNoRoute
 		}
 		// Each sockaddr is padded to four bytes; an empty one takes four.
 		if size == 0 {
@@ -108,7 +115,7 @@ func replyInterface(m []byte) (int, error) {
 		}
 		at += (size + 3) &^ 3
 	}
-	return 0, errNoRoute
+	return hop{}, errNoRoute
 }
 
 func sockaddrIn(a netip.Addr) []byte {

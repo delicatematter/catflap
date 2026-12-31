@@ -132,7 +132,7 @@ func standIn(t *testing.T, prefixes []string, routes map[string]int) {
 		addrs = append(addrs, n)
 	}
 	macAddrs = func() ([]net.Addr, error) { return addrs, nil }
-	route = func(dst netip.Prefix) (int, error) {
+	route = func(dst netip.Prefix) (hop, error) {
 		best, out := -1, 0
 		for s, i := range routes {
 			r := netip.MustParsePrefix(s)
@@ -141,9 +141,9 @@ func standIn(t *testing.T, prefixes []string, routes map[string]int) {
 			}
 		}
 		if best < 0 {
-			return 0, errNoRoute
+			return hop{}, errNoRoute
 		}
-		return out, nil
+		return hop{ifIndex: out}, nil
 	}
 }
 
@@ -295,9 +295,9 @@ func TestADialThatWaitsTooLongForARouteCheckIsRefused(t *testing.T) {
 	routePermits <- struct{}{}
 	looked := false
 	standIn(t, nil, oneWayOut)
-	route = func(netip.Prefix) (int, error) {
+	route = func(netip.Prefix) (hop, error) {
 		looked = true
-		return 7, nil
+		return hop{ifIndex: 7}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -316,5 +316,23 @@ func TestADialThatWaitsTooLongForARouteCheckIsRefused(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > 2*time.Second {
 		t.Errorf("the dial waited %v past its context", waited)
+	}
+}
+
+func TestARouteThroughAnotherGatewayIsRefused(t *testing.T) {
+	// Both gateways are on the way out's interface.
+	standIn(t, nil, nil)
+	first, second := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	behindSecond := netip.MustParsePrefix("1.2.3.0/24")
+	route = func(dst netip.Prefix) (hop, error) {
+		if behindSecond.Contains(dst.Addr()) {
+			return hop{7, second}, nil
+		}
+		return hop{7, first}, nil
+	}
+	for addr, want := range map[string]bool{"1.2.3.4": false, "1.2.4.1": true} {
+		if got := Allowed(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("Allowed(%s) = %v, want %v", addr, got, want)
+		}
 	}
 }

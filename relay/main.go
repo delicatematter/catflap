@@ -47,6 +47,9 @@ func main() {
 		watchParent(parent, os.Getppid, time.NewTicker(time.Second).C)
 		os.Exit(0)
 	}()
+	if err := forwarder.SelfTest(); err != nil {
+		log.Fatalf("self-test: %v", err)
+	}
 	ctx := context.Background()
 	var with []func(*stack.Stack)
 	// Without -bake, descriptor 4 may be the Go runtime's own: never touch it.
