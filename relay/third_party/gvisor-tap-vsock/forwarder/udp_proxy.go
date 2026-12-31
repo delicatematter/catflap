@@ -146,7 +146,7 @@ func (proxy *UDPProxy) Run() {
 			_ = proxyConn.SetReadDeadline(time.Now().Add(proxy.idle))
 			written, err := proxyConn.Write(readBuf[i:read])
 			if err != nil {
-				log.Errorf("Can't proxy a datagram to udp: %s\n", err)
+				log.Debugf("Can't proxy a datagram to udp: %s\n", err)
 				break
 			}
 			i += written

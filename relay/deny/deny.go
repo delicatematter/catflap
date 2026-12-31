@@ -113,10 +113,16 @@ const MaxRouteSockets = 64
 // routePermits is a variable so tests can stand in a smaller count.
 var routePermits = make(chan struct{}, MaxRouteSockets)
 
-// The kernel's routing table: the index of the interface its route for dst
-// leaves through. A /32 asks for the route the kernel would use for that
-// address, a shorter prefix for exactly that route. A variable so tests can
-// stand in a table.
+// hop is where a route leads: the interface it leaves through, and its gateway
+// there, invalid if it has none.
+type hop struct {
+	ifIndex int
+	gateway netip.Addr
+}
+
+// The kernel's routing table: where its route for dst leads. A /32 asks for the
+// route the kernel would use for that address, a shorter prefix for exactly
+// that route. A variable so tests can stand in a table.
 var route = kernelRoute
 
 var (
@@ -125,9 +131,9 @@ var (
 	upperHalf    = netip.MustParsePrefix("128.0.0.0/1")
 )
 
-// wayOut is the interface of the Mac's default route. A tunnel that takes the
+// wayOut is where the Mac's default route leads. A tunnel that takes the
 // whole internet with two half routes, as many VPNs do, is the way out instead.
-func wayOut() (int, error) {
+func wayOut() (hop, error) {
 	lo, errLo := route(lowerHalf)
 	hi, errHi := route(upperHalf)
 	if errLo == nil && errHi == nil && lo == hi {
@@ -148,12 +154,12 @@ func leaves(addr netip.Addr) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	// A route through any other interface, like a VPN or a bridge, reaches
-	// what only that network reaches.
+	// A route through any other interface, like a VPN or a bridge, or through
+	// another gateway reaches what only that network reaches.
 	if via, err := route(netip.PrefixFrom(addr, 32)); err != nil || via != out {
 		return 0, false
 	}
-	return out, true
+	return out.ifIndex, true
 }
 
 var dialer = net.Dialer{ControlContext: control}

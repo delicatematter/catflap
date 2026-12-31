@@ -9,7 +9,11 @@ user=$(id -un)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 refuse() { echo "$1 holds the account name $user" >&2; exit 1; }
-in_path() { LC_ALL=C grep -aqE "/$user([^A-Za-z0-9._-]|\$)" "$1"; }
+# in_path <folder before the name> <file>
+in_path() { LC_ALL=C grep -aqE "$1/$user([^A-Za-z0-9._-]|\$)" "$2"; }
+# A build path is in the account's home. Not any path: a release is built as "runner", and the app
+# names /home/runner, which is in the Linux guest.
+in_text() { in_path /Users "$1"; }
 
 # BSD tar also reads the zip and the initrd. It lists "owner group" after a
 # link count; GNU tar, in CI, lists "owner/group".
@@ -22,7 +26,7 @@ check_archive() {
 		END { exit !found }
 	' "$work/list" && refuse "a file's owner in $1"
 	tar -tf "$1" | sed 's|^|/|' >"$work/names"
-	if in_path "$work/names"; then refuse "a file name in $1"; fi
+	if in_path "" "$work/names"; then refuse "a file name in $1"; fi
 }
 
 zip=build/Catflap.zip
@@ -31,14 +35,14 @@ initrd=$work/initrd
 
 check_archive "$zip"
 tar --exclude '*/licenses/*' -xOf "$zip" >"$work/contents"
-if in_path "$work/contents"; then refuse "a file in $zip"; fi
+if in_text "$work/contents"; then refuse "a file in $zip"; fi
 
 cat build/Catflap.app/Contents/XPCServices/*/Contents/Resources/initrd >"$initrd"
 check_archive "$initrd"
 tar -xOf "$initrd" >"$work/contents"
-if in_path "$work/contents"; then refuse "a file in the initrd"; fi
+if in_text "$work/contents"; then refuse "a file in the initrd"; fi
 
 check_archive "$source"
 tar -xOf "$source" Catflap-source/NOTICE.txt >"$work/contents"
-if in_path "$work/contents"; then refuse "NOTICE.txt in $source"; fi
+if in_text "$work/contents"; then refuse "NOTICE.txt in $source"; fi
 echo "no account name in $zip or $source"

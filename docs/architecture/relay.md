@@ -6,7 +6,7 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 **Chose:** the VM's one network card is a socket into the relay, a gvisor-based network stack in its own process. The relay opens every outbound connection itself.
 **Over:** vmnet, including macOS 26's custom networks; a Seatbelt network filter.
 **Because:** vmnet has no destination filter, and the Mac always has an address on the network it makes. A Seatbelt profile cannot express address ranges. Measured before the design.
-**Given up:** a job reaches a service on the Mac or the local network only from outside, like any outside workload.
+**Given up:** a job reaches a service on the Mac or the local network only through the router's public address. The router sees that connection come from inside the network ([isolation.md](isolation.md#what-is-not-covered)).
 **Revisit if:** vmnet gains a destination filter.
 
 ### The deny check runs on the address really dialed
@@ -16,15 +16,21 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.31.196/24` and `192.175.48/24` (AS112), `192.52.193/24` (AMT), `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4`, `192.88.99/24` (6to4 relay), Azure `168.63.129.16`. That is every entry of IANA's special-purpose registry, including the few it calls globally reachable; a test holds the registry as a table.
 **Revisit if:** a dial path appears that the hook cannot cover.
 
+### The relay tests its deny check at start
+**Chose:** before it takes the VM's first frame, the relay dials a few refused addresses over TCP and UDP, through the dial its forwarders use. If one is not refused, it exits and the VM has no network.
+**Over:** the isolation check's probes alone.
+**Because:** a refused UDP dial looks like silence from inside a VM. A refused dial sends nothing, so the test costs no traffic.
+**Revisit if:** the forwarders get more than one dial.
+
 ### The Mac's networks are refused whatever their range
 **Chose:** besides the ranges, the whole prefix of each of the Mac's interfaces, read at each dial. If the list cannot be read, every address counts as on the Mac's networks.
 **Over:** the Mac's own addresses only.
 **Because:** a public IPv4 address of the Mac, or of a device beside it on the same network, is in no refused range. Dialing the Mac's reaches its own listeners; dialing a neighbor reaches the local network directly, not through the internet. Interfaces change, so the list is not cached.
 
 ### One way out
-**Chose:** a relay connection leaves only through the way out: the interface of the Mac's default route. Before each dial the relay asks the kernel's routing table which interface the destination's route leaves through, and refuses any other. Then it binds the socket to the way out with `IP_BOUND_IF`. If no way out is found, every dial is refused.
+**Chose:** a relay connection leaves only through the way out: the interface and gateway of the Mac's default route. Before each dial the relay asks the kernel's routing table where the destination's route leads, and refuses any other interface or gateway. Then it binds the socket to the way out's interface with `IP_BOUND_IF`. If no way out is found, every dial is refused.
 **Over:** a route lookup alone; a binding alone.
-**Because:** a destination the Mac routes through a VPN tunnel, a bridge or another network reaches what only that network reaches. The lookup gives the refusal. The binding holds if the routes change between the lookup and the connect: the kernel then sends nothing rather than take another interface. Measured with loopback as the second interface: the lookup names it for `127.0.0.1`; a socket bound to the way out gets "can't assign requested address" connecting to a loopback listener; a socket bound to loopback gets "network is unreachable" for a public address. Both use a routing socket, which `route -n get` in the check already uses inside the App Sandbox.
+**Because:** a destination the Mac routes through a VPN tunnel, a bridge or another gateway reaches what only that network reaches. The lookup gives the refusal. The binding holds if the routes change between the lookup and the connect: the kernel then sends nothing rather than take another interface. Measured with loopback as the second interface: the lookup names it for `127.0.0.1`; a socket bound to the way out gets "can't assign requested address" connecting to a loopback listener; a socket bound to loopback gets "network is unreachable" for a public address. Both use a routing socket, which `route -n get` in the check already uses inside the App Sandbox.
 **Given up:** a VPN that takes the whole internet, as `0/1` and `128/1` beside the default route, is the way out when both halves go through it. Then every public address leaves through it, and a job reaches what the VPN reaches. Without this a Mac on such a VPN would refuse every address.
 **Revisit if:** a job needs a second way out.
 
@@ -52,7 +58,7 @@ Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `1
 **Because:** a fresh macOS install asks DHCP for its address and has no way to run a command before it. A job's relay never gets the flag. Without it, descriptor 4 may be the Go runtime's own, which the relay must not touch.
 
 ### No ICMP
-**Chose:** the relay's network has IPv4 and ARP only, and TCP and UDP. A ping fails.
+**Chose:** the relay's network has IPv4 and ARP only, and TCP and UDP. A ping to any address but the relay's own gets no answer.
 **Over:** an ICMP forwarder.
 **Because:** the App Sandbox refuses the unprivileged ICMP socket a forwarder needs (`bind: operation not permitted`), so it could never send. The path was removed.
 **Revisit if:** the sandbox allows the socket, or a job needs ping.
