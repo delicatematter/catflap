@@ -31,6 +31,8 @@ package struct MacState: Sendable, Equatable {
     package var xcode: [String: String]
     /// The digest of the bake script a sealed base was baked with, by build.
     package var bake: [String: String]
+    /// When a base was baked, by build.
+    package var built: [String: Date] = [:]
 
     package init(
         bases: [String: UInt64] = [:], images: [String: UInt64] = [:], xcode: [String: String] = [:], bake: [String: String] = [:]

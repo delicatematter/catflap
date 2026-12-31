@@ -45,7 +45,7 @@ Code: `scripts/build.sh`, `scripts/inputs.sh`, `scripts/notice.sh`, `scripts/sou
 **Because:** a version bump would leave a hand-kept list wrong, and nobody would see it.
 **Given up:** a Kata version that does not build the pinned kernel stops `source.sh`, and so a release, but not a plain build. Kata's release is too big to download for each build.
 
-### Every downloaded input is checked before use
+### A downloaded input is checked where a checksum exists
 **Chose:** each input is checked before it is used, against a SHA-256 or SHA-512 where one exists, and a mismatch stops with one line.
 
 | Input | Checked against | Updates |
@@ -55,7 +55,8 @@ Code: `scripts/build.sh`, `scripts/inputs.sh`, `scripts/notice.sh`, `scripts/sou
 | Linux source, in `source.sh` | its SHA-256 in `inputs.sh` | with the kernel |
 | Alpine packages' source, in `source.sh` | the SHA-512 in each package's recipe | with the minirootfs |
 | Alpine recipes and Kata's source, in `source.sh` | HTTPS only; Kata's versions must match `inputs.sh` | with the minirootfs and the kernel |
-| GitHub runner for macOS, in the bake | the SHA-256 in its release notes | by itself: always the newest |
+| Apple's restore image and Command Line Tools, for a macOS base | HTTPS from Apple | by themselves: the newest at each base build |
+| GitHub runner for macOS, in the bake | the SHA-256 in its release notes | by itself: the newest at each base build, and a base is at most about 30 days old |
 | shellcheck, in CI | its SHA-256 per architecture in `ci.yml` | by hand: version and SHA-256 |
 | `golang:1` and `buildpack-deps:scm` in CI; `ghcr.io/actions/actions-runner:latest` by default | the registry's digests, by the puller | by tag |
 

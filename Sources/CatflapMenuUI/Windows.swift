@@ -104,6 +104,7 @@ struct SettingsView: View {
                             HStack {
                                 Toggle("GPU runner", isOn: $form.macOSGPU).toggleStyle(.checkbox).disabled(!form.macOS)
                                 Text(form.runnerName(.macOSGPU))
+                                Text("Weaker isolation").foregroundStyle(.secondary)
                             }
                             .gridCellColumns(2)
                         }

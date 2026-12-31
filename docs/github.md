@@ -12,7 +12,11 @@ Open your profile picture, then **Settings**, **Developer settings**, **Personal
 - **Repository access:** Public repositories (read-only). Catflap needs no repository.
 - **Permissions**, **Organization permissions:** **Self-hosted runners**: Read and write. Nothing else.
 
+- **Expiration:** short, like 90 days. Then make a new one and store it the same way.
+
 An organization may need to approve the token before it works. Copy it once it is shown.
+
+GitHub has no smaller permission for this. Whoever holds the token can add runners to your organization, remove them, and change its runner groups. A runner added that way can take your jobs and see their secrets. If the token may have leaked, delete it at once, on the page where you made it. Then look for runners you do not know in your organization's **Settings**, **Actions**, **Runners**.
 
 ## 2. Store it in the keychain
 
@@ -50,7 +54,7 @@ It runs the isolation check, builds the runner image's base disk, and registers 
 runs-on: catflap-linux
 ```
 
-`catflap-linux` reaches every Mac that accepts that label, and any other runner with it. `runs-on: my-mac`, the `name` from the settings, reaches only this Mac. To take jobs from workflows that already exist, accept their `runs-on` labels. In the menu bar app, Accepts under Linux lists them.
+`catflap-linux` reaches every Mac that accepts that label, and any other runner with it, even one that gives a job no VM. `runs-on: my-mac`, the `name` from the settings, reaches only this Mac. To take jobs from workflows that already exist, accept their `runs-on` labels. In the menu bar app, Accepts under Linux lists them.
 
 A job gets 30 minutes, 4 CPUs, 8 GiB of memory and 32 GiB of disk unless the settings say otherwise. It can use Docker. Like a container, it has `localhost`, `/dev/fd` and `/dev/shm`, and `/tmp` is on its disk. It reaches the internet, and nothing on your Mac or your local network.
 
@@ -66,6 +70,11 @@ A runner group lets in only private repositories by default, and every runner st
 4. Create the group.
 5. In Catflap's Settings, type the name in **Group** under your organization, and save. For `catflap serve`, add `"group": "Catflap"` to the entry's `options`.
 
-Catflap then deletes its scale set in the old group and creates one in the new. Changing the group restarts that entry: jobs still running after a few seconds are cut off, as with a change of organization or name. Keep your other runners in Default, so public repositories reach only the Mac's VMs.
+Catflap then deletes its scale set in the old group and creates one in the new. Changing the group restarts that entry: jobs still running after a few seconds are cut off, as with a change of organization or name. Every runner in a group is open to the same repositories. So put only runners that you trust with a stranger's code in this one, and leave the others in Default.
 
-Whatever the group, protect a public repository with two organization settings under **Actions**, **General**: require approval before workflows from outside contributors run, and make the default workflow token read-only.
+Whatever the group, protect a public repository with two organization settings under **Actions**, **General**:
+
+- **Approval for running fork pull request workflows from contributors:** **Require approval for all external contributors**. The other two options let in anyone who once had a change merged.
+- **Workflow permissions:** the read-only choice.
+
+Read a stranger's change before you approve its run: the workflow comes from their branch. Members of your organization need no approval.

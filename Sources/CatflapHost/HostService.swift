@@ -128,6 +128,9 @@ public enum HostService {
             let bake = xpc_dictionary_create(nil, nil, 0)
             for (build, digest) in state.bake { xpc_dictionary_set_string(bake, build, digest) }
             xpc_dictionary_set_value(reply, "bake", bake)
+            let built = xpc_dictionary_create(nil, nil, 0)
+            for (build, date) in state.built { xpc_dictionary_set_double(built, build, date.timeIntervalSince1970) }
+            xpc_dictionary_set_value(reply, "built", built)
         case "macReceive":
             let fd = xpc_dictionary_dup_fd(m, "image")
             guard fd >= 0 else { throw CatflapError("bad image") }

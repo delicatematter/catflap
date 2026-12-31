@@ -250,6 +250,26 @@ extension VMSuites {
             await g.shutDown()
         }
 
+        @Test func aBatchOfUnreadableOrTooManyMessagesIsOneLine() async throws {
+            let g = try GitHubServed()
+            try await g.waitForPolls()
+            func push(_ items: [String]) {
+                g.github.pushEnvelope(["messageType": "RunnerScaleSetJobMessages", "body": "[\(items.joined(separator: ","))]"])
+            }
+            push(Array(repeating: "0", count: 50))
+            push(Array(repeating: "0", count: 5_000))
+            g.github.push((1...51).map { g.github.job("JobAvailable", $0) })
+            try await waitFor { g.github.count("DELETE", "/queue/3") == 1 }
+            #expect(g.lines.filter { $0.contains("skipped") }.count == 3)
+            #expect(g.lines.contains { $0.hasSuffix("50 of 50 job messages could not be read; skipped") })
+            #expect(g.lines.contains { $0.hasSuffix("a batch of 5000 job messages; skipped") })
+            #expect(g.jobBoots.isEmpty)
+
+            g.github.push([g.github.job("JobAvailable", 60)])
+            try await waitFor { g.jobBoots.count == 1 }
+            await g.shutDown()
+        }
+
         @Test func nothingGitHubSendsStartsASecondVMForOneJob() async throws {
             let g = try GitHubServed(maxVMs: 4)
             try await g.waitForPolls()
@@ -484,9 +504,14 @@ extension VMSuites {
             try await g.waitForPolls()
             g.github.push([g.github.job("JobAssigned", 1)])
             try await waitFor { g.jobBoots.count == 1 }
-            g.github.push(
-                (0..<150).map { g.github.job("JobAssigned", 0, jobId: "flood-\($0)") }, statistics: ["totalAssignedJobs": 1])
-            try await g.waitForPolls(2)
+            for batch in 0..<3 {
+                g.github.push(
+                    (0..<50).map { g.github.job("JobAssigned", 0, jobId: "flood-\(batch)-\($0)") },
+                    statistics: ["totalAssignedJobs": 1])
+            }
+            try await waitFor { g.github.count("DELETE", "/queue/4") == 1 }
+            let polls = g.github.headers.count
+            try await waitFor { g.github.headers.count > polls }
             #expect(g.github.headers.last == "101")
             await g.shutDown()
         }

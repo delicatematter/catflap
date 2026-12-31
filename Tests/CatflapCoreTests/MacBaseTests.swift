@@ -144,6 +144,7 @@ final class FakeBaker: Baker, @unchecked Sendable {
     var hangs = false
     /// The guest prints its exit line and stops before ssh reports a failure.
     var guestExits = false
+    var says = "catflap: baking"
     private let lock = NSLock()
     private var _asked: [(user: String, password: String, script: String)] = []
     var asked: [(user: String, password: String, script: String)] { lock.withLock { _asked } }
@@ -154,7 +155,7 @@ final class FakeBaker: Baker, @unchecked Sendable {
         over stream: FileHandle, user: String, password: String, script: String, line: @escaping @Sendable (String) -> Void
     ) async throws -> Int32 {
         lock.withLock { _asked.append((user, password, script)) }
-        line("catflap: baking")
+        line(says)
         if hangs {
             await Task.detached { _ = try? stream.readToEnd() }.value
             return 255
@@ -295,7 +296,8 @@ extension VMSuites {
 
             #expect(await m.base.refresh())
 
-            let state = try await m.state()
+            var state = try await m.state()
+            #expect(state.built.removeValue(forKey: "26C62") != nil)
             #expect(
                 state
                     == MacState(
@@ -762,6 +764,40 @@ extension VMSuites {
             // The sealed base's image is kept, so the rebuild downloads nothing.
             #expect(m.source.downloads == 1)
             #expect(m.engine.installs.count == 2)
+        }
+
+        /// GitHub stops sending jobs to the runner in a base that is too old.
+        @Test func aBaseOlderThanAMonthIsBuiltAgainFromTheKeptImage() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            #expect(await m.base.refresh())
+            func age(days: Double) throws {
+                let disk = m.store.appending(path: "base-26C62/disk.img").path
+                try #require(FileManager.default.fileExists(atPath: disk))
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -days * 86400)], ofItemAtPath: disk)
+            }
+            try age(days: 29)
+            #expect(await m.base.refresh())
+            #expect(m.engine.installs.count == 1)
+
+            try age(days: 31)
+            #expect(await m.base.refresh())
+            #expect(m.engine.installs.count == 2 && m.source.downloads == 1)
+            #expect(await m.base.refresh())
+            #expect(m.engine.installs.count == 2, "the new base is new")
+        }
+
+        @Test func aGuestsWordsReachTheLogWithoutControlSequences() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.engine.cloneLine = "2.330.0\u{1b}]52;c;eA==\u{7}\u{1b}[2J\ncatflap-exit 0\n"
+            m.baker.says = "bak\u{1b}[2Jing"
+            m.probed.failures = ["FAIL local \u{1b}[2Jmacos/x open"]
+            #expect(await !m.base.refresh())
+            for line in ["macOS base: check: 2.330.0", "macOS base: baking", "FAIL local macos/x open"] {
+                #expect(m.lines.text.contains(line))
+            }
+            #expect(!m.lines.text.contains("\u{1b}"))
         }
 
         @Test func aBaseWithNoBakeScriptDigestIsBuiltAgain() async throws {
