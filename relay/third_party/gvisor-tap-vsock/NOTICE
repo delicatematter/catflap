@@ -24,7 +24,8 @@ forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
   their own.
 - NewUDPProxy takes the idle time and wraps its listener in
   autoStoppingListener itself; the listener takes the idle time too. The
-  UDPConnTrackTimeout constant is removed. A UDP flow ends after 30 s idle,
+  UDPConnTrackTimeout constant is removed. A flow to port 53 ends 0.5 s after
+  its last answer, or after 5 s without one. Any other ends after 30 s idle,
   not 90 s.
 - A UDP flow closes its proxy, and so its host socket, when it ends (p.Close()
   in place of ep.Close()), before it frees its place.

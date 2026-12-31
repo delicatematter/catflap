@@ -59,10 +59,10 @@ type UDPProxy struct {
 }
 
 // NewUDPProxy creates a new UDPProxy. It stops once nothing crossed the
-// listener for idle.
-func NewUDPProxy(listener udpConn, idle time.Duration, dialer func(from net.Addr) (net.Conn, error)) (*UDPProxy, error) {
+// listener for idle, or for done once each datagram from the VM has had one back.
+func NewUDPProxy(listener udpConn, idle, done time.Duration, dialer func(from net.Addr) (net.Conn, error)) (*UDPProxy, error) {
 	return &UDPProxy{
-		listener:       &autoStoppingListener{underlying: listener, idle: idle},
+		listener:       &autoStoppingListener{underlying: listener, idle: idle, done: done},
 		connTrackTable: make(connTrackMap),
 		dialer:         dialer,
 		idle:           idle,
@@ -174,16 +174,39 @@ type udpConn interface {
 
 type autoStoppingListener struct {
 	underlying udpConn
-	idle       time.Duration
+	idle, done time.Duration
+
+	mu           sync.Mutex
+	asked, given int
+}
+
+// extend moves the deadline to idle from now, or to done if nothing is owed.
+func (l *autoStoppingListener) extend() {
+	d := l.idle
+	if l.asked > 0 && l.given >= l.asked {
+		d = l.done
+	}
+	_ = l.underlying.SetReadDeadline(time.Now().Add(d))
 }
 
 func (l *autoStoppingListener) ReadFrom(b []byte) (int, net.Addr, error) {
-	_ = l.underlying.SetReadDeadline(time.Now().Add(l.idle))
-	return l.underlying.ReadFrom(b)
+	l.mu.Lock()
+	l.extend()
+	l.mu.Unlock()
+	n, from, err := l.underlying.ReadFrom(b)
+	if err == nil {
+		l.mu.Lock()
+		l.asked++
+		l.mu.Unlock()
+	}
+	return n, from, err
 }
 
 func (l *autoStoppingListener) WriteTo(b []byte, addr net.Addr) (int, error) {
-	_ = l.underlying.SetReadDeadline(time.Now().Add(l.idle))
+	l.mu.Lock()
+	l.given++
+	l.extend()
+	l.mu.Unlock()
 	return l.underlying.WriteTo(b, addr)
 }
 
