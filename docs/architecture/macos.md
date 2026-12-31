@@ -70,10 +70,10 @@ Three checks each refuse the whole copy. The source is the one bundle path. The 
 **Given up:** schedulers see a build's take one step late, so one offer taken then can wait out the start limit and end as `no free slot`.
 
 ### What the base bends
-Invariants 8 to 12 allow each of these but the guest's model.
+Invariants 8 to 11 allow each of these but the guest's model and its password.
 - [Invariant 1](../../INVARIANTS.md): "no device beyond disk, network, console and entropy". The first start and a GPU runner's clone have a graphics device (invariant 8).
 - [Invariant 1](../../INVARIANTS.md): the guest knows it runs on a Mac: its model is `VirtualMac2,1`.
 - [Invariant 2](../../INVARIANTS.md): "the relay connects only to the public internet". The first start's relay connects to the guest's SSH port (invariant 10).
-- [Invariant 4](../../INVARIANTS.md): "no disk ... is kept on the Mac". The base is kept until the next macOS (invariant 11), and its restore image with it.
-- [Invariant 7](../../INVARIANTS.md): "the process that hosts a VM holds ... no credential". It holds the guest user's password while it starts the base (invariant 12).
+- The VM host holds the guest user's password while it starts the base. It is random per base and opens only that guest, so it is none of the owner's credentials ([invariant 7](../../INVARIANTS.md)).
+- The base is kept until the next macOS (invariant 11), and its restore image with it. No job wrote either.
 - The base stores the guest user's password for automatic login, which only a GPU runner's clone turns on. It opens nothing outside the guest.
