@@ -284,11 +284,11 @@ public struct Supervisor: Sendable {
     /// How often the room on the disk is read again, besides when a VM starts or ends.
     public static let diskRecheck: Duration = .seconds(60)
 
-    func readFreeDisk() async -> Result<FreeDisk, any Error> {
+    func readFreeDisk(_ onCancel: OnCancel = .ignore) async -> Result<FreeDisk, any Error> {
         do {
             if let freeDisk { return .success(try await freeDisk()) }
             let host = host
-            return .success(try await ask(.ignore) { try await host.freeDisk() })
+            return .success(try await ask(onCancel) { try await host.freeDisk() })
         } catch {
             return .failure(error)
         }

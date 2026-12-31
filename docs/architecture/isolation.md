@@ -33,12 +33,8 @@ The VM host can also list this user's processes with `sysctl` and read their nam
 ### Each binary links only its side
 **Chose:** three libraries. The app and the VM host each link the shared one and never each other.
 
-```mermaid
-graph LR
-  catflap --> CatflapMenuUI --> CatflapMenu --> CatflapCore
-  catflap --> CatflapCore --> CatflapShared
-  catflap-vmhost --> CatflapHost --> CatflapShared
-```
+- `catflap` links `CatflapMenuUI`, `CatflapMenu`, `CatflapCore` and `CatflapShared`.
+- `catflap-vmhost` links `CatflapHost` and `CatflapShared`.
 
 `CatflapCore` holds the token, the schedulers, GitHub and the clock. `CatflapHost` holds the engine, the base store and the host's end of XPC. `CatflapShared` holds what crosses between them: the request, the errors and the XPC message format.
 **Over:** one library, with the entitlements as the only split.
