@@ -9,6 +9,11 @@ The project came from me being tired of waiting for my old and slow server to ex
 The aim is to isolate those workloads completely from the Mac itself and its local network. Think of them as cores and RAM floating in the air that we can hook into.
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/menu-dark.png">
+  <img src="docs/menu-light.png" width="420" alt="Catflap's menu: three running jobs, one in a macOS VM and two in Linux VMs, each with its repository, task, CPU and memory. Below them the totals, recent jobs, and Check Isolation: Passed.">
+</picture>
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
   <img src="docs/architecture-light.svg" alt="Architecture: Catflap.app on the Mac, with catflap, the VM host, the base store and one relay per VM. A Linux VM and a macOS VM each run one job. The relay reaches only the internet. Red edges mark what is blocked: from each guest the Mac's files, keychain, clipboard, USB, audio and camera; from the relay the Mac's services, the local network, VPN routes, other guests and IPv6; from the VM host the network.">
 </picture>
