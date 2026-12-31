@@ -15,14 +15,13 @@ The aim is to isolate those workloads completely from the Mac itself and its loc
   <img src="docs/architecture-light.svg" alt="Architecture: Catflap.app on the Mac, with catflap, the VM host, the base store and one relay per VM. A Linux VM and a macOS VM each run one job. The relay reaches only the internet. Red edges mark what is blocked: from each guest the Mac's files, keychain, clipboard, USB, audio and camera; from the relay the Mac's services, the local network, VPN routes, other guests and IPv6; from the VM host the network.">
 </picture>
 
-- Each job runs in its own VM: Linux, or macOS when turned on. The VM and its disk are deleted when the job ends.
-- A VM gets its disks, one network card, a console and entropy. A macOS VM on the GPU runner also gets a graphics device. No shared folders, no USB, no clipboard, no audio, no camera.
-- All VM traffic goes through a relay. It refuses the Mac, the local network, VPN routes, other guests and IPv6. Only the public internet is reachable.
-- The process that runs VMs has no network access. The process that talks to GitHub runs no VMs. Both run under the App Sandbox.
-- The GitHub token stays in the login keychain. A VM gets only a one-job runner config.
-- `catflap check` boots a probe VM at start and tests its network, its devices and its read-only disks. When a macOS base exists, it tests the network from a clone of it too. If it fails, no job runs.
+- **One VM per job**, Linux or macOS, deleted when the job ends.
+- **No way into the Mac:** no shared folders, clipboard, USB, audio or camera.
+- **Internet only:** the Mac, the local network and other VMs are blocked.
+- **Your GitHub token stays in the keychain.** Jobs never see it.
+- **Checked at every start.** If the isolation test fails, no job runs.
 
-How it works, and what it does not protect against: [docs/architecture/isolation.md](docs/architecture/isolation.md). What each VM is made of: [docs/architecture/guests.md](docs/architecture/guests.md).
+More: [how the isolation works and what it does not cover](docs/architecture/isolation.md), [what each VM is made of](docs/architecture/guests.md).
 
 ## Install
 
