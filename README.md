@@ -103,10 +103,8 @@ You need:
 
 - macOS 26 or later on Apple silicon.
 - Xcode 27 or later, for its Swift toolchain and the macOS 27 SDK.
-- Go, for the relay.
-- Apple's [`container`](https://github.com/apple/container) tool and its recommended kernel: `container system start`, then `container system kernel set --recommended`. The VM host ships that kernel. `scripts/build.sh` checks its SHA-256 and names the mismatch if `container` installs a newer one.
 
-Then run `scripts/build.sh`. It downloads Alpine's minimal root file system once and writes `build/Catflap.app`, signed ad hoc.
+Then run `scripts/build.sh`. It writes `build/Catflap.app`, signed ad hoc. The first run downloads about 750 MB.
 
 ## Contributing
 
