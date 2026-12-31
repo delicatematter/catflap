@@ -28,7 +28,7 @@ Catflap is a small airlock, not a security product.
 
 **Over:** one process with all three entitlements.
 The VM host can also list this user's processes with `sysctl` and read their name and start time. Its sandbox allows that, and it does so only to find the VM's process ([menubar.md](menubar.md)). Only that process's CPU time and memory leave the host; no other process's name reaches the app.
-**Because:** [invariant 7](../../INVARIANTS.md): the process that hosts a VM holds no network permission and no credential. The app starts no VM and opens no disk. `catflap check` proves the VM host's half each run ([check.md](check.md)). Ad hoc signing is enough, as long as each binary sits in the app bundle. No process has a listening socket or the user's folders.
+**Because:** [invariant 7](../../INVARIANTS.md): the process that hosts a VM holds no network permission and none of the owner's credentials. The app starts no VM and opens no disk. `catflap check` proves the VM host's half each run ([check.md](check.md)). Ad hoc signing is enough, as long as each binary sits in the app bundle. No process has a listening socket or the user's folders.
 
 ### Each binary links only its side
 **Chose:** three libraries. The app and the VM host each link the shared one and never each other.

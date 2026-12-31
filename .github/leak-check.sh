@@ -82,12 +82,17 @@ pull_request() {
   text "the pull request's title or body" <<<"$found"
 }
 
+# In batches: the bash of macOS crashes when one process reads them all.
 files() {
+  git ls-files -z -- . "${skipped[@]}" | xargs -0 -n 20 -P 4 "$0" batch || failed=1
+}
+
+batch() {
   local path
   in_file=true
-  while IFS= read -r -d '' path; do
+  for path; do
     text "$path" < <(tr -d '\0' <"$path")
-  done < <(git ls-files -z -- . "${skipped[@]}" || echo "git ls-files failed")
+  done
 }
 
 case ${1:-} in
@@ -95,6 +100,7 @@ case ${1:-} in
   commits) shift; commits "$@" ;;
   pull-request) pull_request ;;
   files) files ;;
+  batch) shift; batch "$@" ;; # files runs this
   *) echo "usage: leak-check.sh text <name> | commits <range> | pull-request | files" >&2; exit 2 ;;
 esac
 exit $failed
