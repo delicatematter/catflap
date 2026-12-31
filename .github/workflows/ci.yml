@@ -103,8 +103,12 @@ jobs:
           "$sc" --version
           # Each file's dialect comes from its shebang.
           xargs "$sc" < "$RUNNER_TEMP/shell-files"
-      - name: release script checks
-        run: sh scripts/release-test.sh
+      - name: a release's version counts main's commits
+        run: .github/version-test.sh
+      - name: release.sh refuses what must not be released
+        run: |
+          apt-get update -q >/dev/null && apt-get install -qy jq >/dev/null
+          .github/release-test.sh
 
   swift:
     name: swift (CatflapCoreTests, macOS guest)

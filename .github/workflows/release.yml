@@ -1,0 +1,152 @@
+name: release
+
+# Cuts a GitHub release of main's newest commit (docs/release.md).
+# No cache anywhere, and every image and action is pinned: one job here can write.
+on:
+  # Meant for about 07:00 UTC: GitHub starts our daily schedules 5 to 8 hours late.
+  # A scheduled run has no inputs, so dry_run is unset and it publishes.
+  schedule:
+    - cron: "43 23 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build what it would release, and publish nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # Its own job, so a day with nothing to release starts no macOS guest.
+  plan:
+    name: plan
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: catflap-linux
+    timeout-minutes: 10
+    container: &linux buildpack-deps:scm@sha256:89616a31658cb4824ce7265ae639c9240d91662ac28a88538e644b5ae277e02f
+    permissions:
+      contents: read
+      actions: read # did ci.yml pass
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }} # empty if there is nothing to release
+      draft: ${{ steps.plan.outputs.draft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # release.sh reads main's commits and the tags
+      - name: add jq, let git read the checkout
+        run: |
+          apt-get update -q >/dev/null && apt-get install -qy jq >/dev/null
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: .github/release.sh plan
+
+  # Runs what it downloads, so it has no token that can write.
+  pack:
+    name: pack
+    needs: plan
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.plan.outputs.tag }}
+    runs-on: catflap-macos-gpu
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.pack.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # version.sh counts main's commits
+      - id: pack
+        run: .github/release.sh pack "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed
+          path: ${{ runner.temp }}/release
+          compression-level: 0 # it holds compressed files
+          retention-days: 1
+
+  # GitHub signs the SHA-256 that pack gave, so this needs no file.
+  attest:
+    name: attest
+    needs: pack
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' }}
+    runs-on: catflap-linux
+    timeout-minutes: 10
+    container: *linux
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: write down the files' SHA-256
+        env:
+          SUMS: ${{ needs.pack.outputs.sums }}
+        run: printf '%s\n' "$SUMS" | tee "$RUNNER_TEMP/sums"
+      # A private repository never gets here: GitHub signs for one only on an Enterprise plan.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: ${{ !inputs.dry_run }}
+        with:
+          subject-checksums: ${{ runner.temp }}/sums
+
+  # The only job that can write. It runs nothing from the repository and installs nothing.
+  release:
+    name: release
+    needs: [plan, pack, attest]
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' }}
+    runs-on: catflap-linux
+    timeout-minutes: 20
+    container: *linux
+    permissions:
+      contents: write # the tag and the release
+    environment: release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packed
+          path: ${{ runner.temp }}/release
+      # release-test.sh runs the next two steps as they stand here.
+      - name: refuse files that pack did not build
+        env:
+          SUMS: ${{ needs.pack.outputs.sums }}
+          LC_ALL: C # one order for the list and the folder
+        run: |
+          cd "$RUNNER_TEMP/release"
+          sha256sum *
+          diff <(sha256sum *) <(sort -k 2 <<<"$SUMS") || { echo "::error::these are not the files pack built"; exit 1; }
+      - name: publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT: ${{ needs.plan.outputs.draft }}
+        run: |
+          api=$GITHUB_API_URL/repos/$GITHUB_REPOSITORY
+          id=
+          call() { curl -fsS -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "$@"; }
+          # The image has perl and no jq. False prints as 0.
+          field() { perl -MJSON::PP -0777 -ne "print decode_json(\$_)->{$1}"; }
+          trap '[ -z "$id" ] || call -X DELETE "$api/releases/$id"' EXIT
+
+          [ "$(call "$api" | field private)" = 0 ] || { echo "::error::the repository is private"; exit 1; }
+          # A draft until its files are up. Publishing it makes the tag.
+          made=$(call "$api/releases" -d "$DRAFT")
+          id=$(field id <<<"$made")
+          upload=$(field upload_url <<<"$made")
+          for file in Catflap.zip Catflap.zip.sha256 Catflap-source.tar; do
+            # -T streams the file; --data-binary would hold all of it in memory.
+            call -X POST -H "Content-Type: application/octet-stream" -T "$RUNNER_TEMP/release/$file" "${upload%%\{*}?name=$file" >/dev/null
+          done
+          # From here the release may be public, even if the answer is lost. Deleting it would use up its tag.
+          draft=$id id=
+          echo "If this fails now, publish the draft by hand."
+          call --retry 5 --retry-all-errors -X PATCH "$api/releases/$draft" -d '{"draft": false, "make_latest": "true"}' | field html_url
