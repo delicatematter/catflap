@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,12 +42,32 @@ func TestTheSocketIsBoundToTheWayOut(t *testing.T) {
 	t.Cleanup(func() { route = saved })
 	// The lookup says every address leaves the way out, as a route that
 	// changed after the lookup would.
-	route = func(netip.Prefix) (int, error) { return out, nil }
+	route = func(netip.Prefix) (hop, error) { return out, nil }
 	port := listen(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if c, err := Dial(ctx, "tcp", "127.0.0.1:"+port); err == nil {
 		c.Close()
 		t.Error("a socket bound to the way out connected through loopback")
+	}
+}
+
+func TestTheWayOutHasTheDefaultRoutesGateway(t *testing.T) {
+	text, err := exec.Command("/sbin/route", "-n", "get", "default").Output()
+	if err != nil {
+		t.Skipf("this Mac has no default route: %v", err)
+	}
+	_, after, found := strings.Cut(string(text), "gateway: ")
+	if !found {
+		t.Skip("this Mac's default route has no gateway")
+	}
+	line, _, _ := strings.Cut(after, "\n")
+	want, err := netip.ParseAddr(line)
+	if err != nil || !want.Is4() {
+		t.Skip("the default route's gateway is not an IPv4 address")
+	}
+	got, err := route(defaultRoute)
+	if err != nil || got.gateway != want {
+		t.Errorf("the default route's gateway does not match route's (error %v)", err)
 	}
 }

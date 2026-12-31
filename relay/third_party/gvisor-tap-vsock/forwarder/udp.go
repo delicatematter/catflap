@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/delicatematter/catflap/relay/deny"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -28,7 +27,7 @@ const (
 )
 
 func UDP(s *stack.Stack) *udp.Forwarder {
-	return udpForwarder(s, newSlots(MaxUDPFlows), udpIdle, deny.Dial)
+	return udpForwarder(s, newSlots(MaxUDPFlows), udpIdle, hostDial)
 }
 
 func udpForwarder(s *stack.Stack, live slots, idle time.Duration, dial dialFunc) *udp.Forwarder {
@@ -42,7 +41,7 @@ func udpForwarder(s *stack.Stack, live slots, idle time.Duration, dial dialFunc)
 				// transient error
 				log.Debugf("r.CreateEndpoint() = %v", tcpErr)
 			} else {
-				log.Errorf("r.CreateEndpoint() = %v", tcpErr)
+				log.Debugf("r.CreateEndpoint() = %v", tcpErr)
 			}
 			return false
 		}

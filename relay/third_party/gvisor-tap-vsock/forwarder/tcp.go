@@ -8,7 +8,6 @@ import (
 	"net"
 	"time"
 
-	"github.com/delicatematter/catflap/relay/deny"
 	"github.com/inetaf/tcpproxy"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -21,13 +20,24 @@ import (
 const (
 	tcpMaxInFlight    = 128
 	tcpConnectTimeout = 30 * time.Second
+	// drainPoll is how often a closed connection is checked for its end.
+	drainPoll = 50 * time.Millisecond
 	// MaxTCPFlows is the most TCP connections one relay carries at once,
 	// handshakes included. Past it a new connection gets a reset.
 	MaxTCPFlows = 1024
 )
 
+// over reports whether a closed endpoint has nothing left to deliver.
+func over(ep tcpip.Endpoint) bool {
+	switch tcp.EndpointState(ep.State()) {
+	case tcp.StateClose, tcp.StateError, tcp.StateTimeWait:
+		return true
+	}
+	return false
+}
+
 func TCP(s *stack.Stack) *tcp.Forwarder {
-	return tcpForwarder(s, newSlots(MaxTCPFlows), deny.Dial)
+	return tcpForwarder(s, newSlots(MaxTCPFlows), hostDial)
 }
 
 func tcpForwarder(s *stack.Stack, live slots, dial dialFunc) *tcp.Forwarder {
@@ -59,7 +69,7 @@ func tcpForwarder(s *stack.Stack, live slots, dial dialFunc) *tcp.Forwarder {
 				// transient error
 				log.Debugf("r.CreateEndpoint() = %v", tcpErr)
 			} else {
-				log.Errorf("r.CreateEndpoint() = %v", tcpErr)
+				log.Debugf("r.CreateEndpoint() = %v", tcpErr)
 			}
 			return
 		}
@@ -71,5 +81,10 @@ func tcpForwarder(s *stack.Stack, live slots, dial dialFunc) *tcp.Forwarder {
 		}
 		// Returns once both directions are done, with both sides closed.
 		remote.HandleConn(gonet.NewTCPConn(&wq, ep))
+		// The endpoint still holds what the VM has not taken, so the
+		// connection keeps its place until it is gone.
+		for !over(ep) {
+			time.Sleep(drainPoll)
+		}
 	})
 }

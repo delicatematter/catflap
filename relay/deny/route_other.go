@@ -9,6 +9,6 @@ import (
 
 // The relay runs only on macOS. Elsewhere there is no routing table to ask,
 // so no address has a way out and every dial is refused.
-func kernelRoute(netip.Prefix) (int, error) { return 0, errNoRoute }
+func kernelRoute(netip.Prefix) (hop, error) { return hop{}, errNoRoute }
 
 func bindTo(syscall.RawConn, int) error { return errNoRoute }
