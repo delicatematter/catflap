@@ -10,16 +10,16 @@ How [invariant 2](../../INVARIANTS.md) holds. Code: `relay/`.
 **Revisit if:** vmnet gains a destination filter.
 
 ### The deny check runs on the address really dialed
-**Chose:** the check is a `Control` hook on the relay's dialer, so it sees the address the socket is about to connect to. The relay resolves no names; the guest does.
+**Chose:** the check is a `Control` hook on the relay's dialer, so it sees the address the socket is about to connect to. The guest looks a name up first and then dials an address.
 **Over:** checking the address the VM asked for.
 **Because:** a name or an alias that leads to a refused address is then refused too, with nothing to forget in each forwarder.
 Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.31.196/24` and `192.175.48/24` (AS112), `192.52.193/24` (AMT), `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4`, `192.88.99/24` (6to4 relay), Azure `168.63.129.16`. That is every entry of IANA's special-purpose registry, including the few it calls globally reachable; a test holds the registry as a table.
 **Revisit if:** a dial path appears that the hook cannot cover.
 
 ### The relay tests its deny check at start
-**Chose:** before it takes the VM's first frame, the relay dials a few refused addresses over TCP and UDP, through the dial its forwarders use. If one is not refused, it exits and the VM has no network.
-**Over:** the isolation check's probes alone.
-**Because:** a refused UDP dial looks like silence from inside a VM. A refused dial sends nothing, so the test costs no traffic.
+**Chose:** before it takes the VM's first frame, the relay dials each of the Mac's addresses and a few fixed refused ones, over TCP and UDP, through the dial its forwarders use. If one is not refused, it exits and the VM has no network.
+**Over:** probes from inside a VM alone.
+**Because:** from inside a VM a refused TCP dial looks like a closed port, and a refused UDP dial looks like silence. Only the relay can tell. A refused dial sends nothing, so the test costs no traffic.
 **Revisit if:** the forwarders get more than one dial.
 
 ### The Mac's networks are refused whatever their range
@@ -46,14 +46,27 @@ Refused IPv4: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `1
 **Because:** read in Apple's TN3179, and tried nothing that could show a prompt. Local Network privacy covers only networks on broadcast-capable interfaces like Wi-Fi and Ethernet, not a VPN or the Mac's own addresses. It starts undetermined, and the first local connection shows the owner an alert; there is no entitlement, key or API to deny it without one, and MDM cannot set it. A command-line tool run from Terminal is always allowed, so `catflap serve` would not get it at all. The App Sandbox's `network.client` is all or nothing, a Seatbelt profile cannot express address ranges, and a sandboxed process cannot apply a second profile ([isolation.md](isolation.md)). A content filter needs a system extension and pf needs root, which [invariant 7](../../INVARIANTS.md) rules out.
 **Revisit if:** macOS gives a sandboxed process a way to refuse itself the local network without a prompt.
 
-### The relay is a gateway and forwarders, nothing else
-**Chose:** TCP and UDP forwarders. No DNS server, no DHCP server, no NAT table, no port forward, no control API, no host alias, no listener. The guest sets its own address, `192.168.127.2/24`, with the relay's gateway at `192.168.127.1`, a random locally administered MAC, and uses the public resolvers 1.1.1.1 and 9.9.9.9.
+### The relay is a gateway, forwarders and name lookups
+**Chose:** TCP and UDP forwarders, and answers to name lookups at the gateway's port 53. No DHCP server, no NAT table, no port forward, no control API, no host alias, no listener on the Mac. The guest sets its own address, `192.168.127.2/24`, with the relay's gateway at `192.168.127.1` as its gateway and resolver, and a random locally administered MAC.
 **Over:** upstream's full network.
-**Because:** each service is a way for a job to reach the relay itself, and DNS is a way to the Mac's resolver.
+**Because:** each service is a way for a job to reach the relay itself.
 **Revisit if:** a job needs something the guest cannot set itself.
 
+### The Mac's resolver answers the guest's lookups
+**Chose:** the relay gives each question to macOS through `DNSServiceQueryRecord`, as any app's lookup goes, and sends the answer back (`relay/names`). It opens no connection for it.
+
+- An address the relay would refuse is left out of the answer.
+- `.local` names do not exist for the guest, since macOS would ask the devices on the local network.
+- An IPv6 question gets an empty answer, since the guest has no IPv6.
+- A name that does not exist gets an empty answer too: macOS reports both the same way.
+
+**Over:** public resolvers set in the guest, 1.1.1.1 and 9.9.9.9 before; the addresses in the Mac's `/etc/resolv.conf`.
+**Because:** a company's VPN can block public resolvers, and then no job ran. The Mac's own setup already works where the Mac is, and no third party sees a job's lookups unless the owner chose it. A resolver in `/etc/resolv.conf` often has a private address, which the relay must not dial, and the file leaves out a VPN's rules for single domains.
+**Given up:** a job can learn whether a name exists on the Mac's network, and read its records other than local addresses. It still cannot connect there.
+**Revisit if:** a job needs lookups the Mac's resolver does not give.
+
 ### The macOS base's first start gets DHCP and a way in
-**Chose:** only a relay started with `-bake` reads descriptor 4, a stream. It answers DHCP, always with `192.168.127.2`, the gateway and the two resolvers, and joins the stream to the guest's port 22 once that accepts ([macos.md](macos.md)). Its dial is inside the relay's own network, so it never reaches the deny check.
+**Chose:** only a relay started with `-bake` reads descriptor 4, a stream. It answers DHCP, always with `192.168.127.2`, with the gateway as router and resolver, and joins the stream to the guest's port 22 once that accepts ([macos.md](macos.md)). Its dial is inside the relay's own network, so it never reaches the deny check.
 **Over:** a DHCP server for every VM.
 **Because:** a fresh macOS install asks DHCP for its address and has no way to run a command before it. A job's relay never gets the flag. Without it, descriptor 4 may be the Go runtime's own, which the relay must not touch.
 

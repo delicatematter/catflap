@@ -191,7 +191,6 @@ case "check":
         for p in report.probes {
             print(p.line)
         }
-        print("listener probes: \(report.listenerProbes)")
         print("vm started in \(String(format: "%.2f", report.startSeconds))s, \(report.outcome)")
         print("leftovers: \(report.leftovers.isEmpty ? "none" : report.leftovers.joined(separator: ", "))")
         print(report.passed ? "PASS" : "FAIL")

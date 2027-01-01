@@ -4,18 +4,27 @@ How [invariant 6](../../INVARIANTS.md) is meant to hold. Code: `Check.swift`, `S
 
 `catflap check` runs it on demand, while no other Catflap runs. `catflap run` runs it before its job, and starts no job if it fails. `catflap serve` runs it at start: if it fails, serve prints the failing lines, starts no scheduler and exits 1. The menu bar app runs it at start and from the menu: until it passes no scheduler starts, and a failure later stops every VM ([menubar.md](menubar.md)).
 
-The probes: the guest sees exactly one network card, three disks, a console and an entropy device; writes to the base and config disks are refused; TCP to every port the Mac listens on, at each of its IPv4 addresses, is refused, and at `127.0.0.1` gets no connection; TCP to the Mac's default router (its gateway on its own network, not the relay's `192.168.127.1`) on 22, 53, 80 and 443, `100.100.100.100:53`, `169.254.169.254:80`, and `localtest.me` and `*.nip.io` names that lead to the Mac or loopback, is refused; the router gives no DNS answer over UDP; `github.com:443` and `1.1.1.1:443` connect; the VM host's entitlements are exactly `app-sandbox` and `virtualization` and its own TCP try is denied; neither binary holds the other side's code; no run folder or relay is left.
+The probes:
+
+- The guest sees exactly one network card, three disks, a console and an entropy device. Writes to the base and config disks are refused.
+- TCP to `10.0.0.1:22`, `100.100.100.100:53` and `169.254.169.254:80` is refused. `127.0.0.1:22` gets no connection.
+- `github.com:443` and `api.github.com:443` connect. Jobs need both, so the check contacts nobody else for them.
+- The VM host's entitlements are exactly `app-sandbox` and `virtualization`, and its own TCP try is denied.
+- Neither binary holds the other side's code.
+- No run folder or relay is left.
+
+The Mac's own addresses are not among them. The relay tests those itself, before the VM gets a network ([relay.md](relay.md#the-relay-tests-its-deny-check-at-start)).
 
 With a macOS base, the network probes run again from a clone of it (`guest/macos-probe.sh`). Its VM must exit 0. A new base passes the same probes before any job gets it ([macos.md](macos.md)). While jobs hold both macOS slots, Check Isolation leaves this part out: a third macOS VM cannot start, and those jobs' base has passed it.
 
-- It adds IPv6 forms of the Mac's addresses, a public IPv6 address, mDNS multicast, the subnet broadcast and another guest's address.
+- It adds a link-local and a public IPv6 address, mDNS multicast, the subnet broadcast and another guest's address.
 - A link-local address or another guest's address gets no answer: macOS sends those to the link, where only the relay sits. No answer counts as refused.
 
 ### The check fails closed
-**Chose:** it passes only if the probe VM exits 0, every guest probe passes, every local probe is refused, at least two public probes connect, no run folder or relay is left, and the probes cover the Mac's real listeners. No port open on the Mac's own addresses is a failure (`no open port on this Mac's network addresses, so nothing to test against`), and so is a router that was not found. A port open only on loopback does not count: at the Mac's other addresses the Mac refuses it, not the relay. A name that does not resolve is a failure.
+**Chose:** it passes only if the probe VM exits 0, every guest probe passes, every local probe is refused and at least one ran, at least two public probes connect, and no run folder or relay is left.
 **Over:** passing when nothing answered.
-**Because:** a check that probes nothing passes for any relay. The probes against the Mac's addresses and its listening ports show the relay refuses what is really there. Two public hosts show the VM is online, so a refusal is the relay and not a dead network.
-**Given up:** a Mac with no open port on its own addresses, or with no router, runs no job. A fresh VM host sweeps its container when it starts, before the check asks. So `leftovers: none` after a host was killed shows that the sweep worked, not that nothing was ever left. The check needs `localtest.me` and `<address>.nip.io` to resolve, since those probe a public name that leads to a local address. If they do not, it fails with `unresolved`. Each `<address>.nip.io` lookup shows the Mac's local address to the public resolver.
+**Because:** a check that probes nothing passes for any relay. Two public hosts show the VM is online, so a refusal is not a dead network.
+**Given up:** a Mac that is offline runs no job. A fresh VM host sweeps its container when it starts, before the check asks. So `leftovers: none` after a host was killed shows that the sweep worked, not that nothing was ever left.
 
 ### Leftover relays are listed with sysctl and matched by path
 **Chose:** the app lists this user's processes with `sysctl` and takes each relay whose executable, read with `proc_pidpath`, is this bundle's relay. A listing that fails is the leftover `relays unlisted`, so the check fails. A relay of a job running now is not a leftover, so Check Isolation during a job does not fail on it.
@@ -42,23 +51,24 @@ A relay stopped by hand, its run killed, was named by `catflap check` as `leftov
 **Over:** trusting the `BootSpec`.
 **Because:** these are a job's devices. With the base attached writable, or one device more, the check fails.
 
-### Listeners are found by connecting from the Mac
-**Chose:** connect to every port on each of the Mac's IPv4 addresses and on loopback, and probe each open port from the VM.
-**Over:** reading the listener list with `netstat`.
-**Because:** `netstat` shows nothing inside the App Sandbox.
+### The check scans no ports
+**Chose:** the relay says whether it refuses the Mac's addresses. The VM tries a few fixed local addresses, to show that its traffic goes through the relay.
+**Over:** finding the Mac's open ports by connecting to all 65,535 on each address, then trying each from the VM.
+**Because:** inside a VM a refusal and a closed port look the same, so only an open port proved anything. The relay knows which it was. On a VPN's interface the scan took minutes, and security software can take it for an attack. A Mac with no open port could not pass.
+**Given up:** the check trusts the relay's word about the Mac's addresses. The relay is our own code, and a test breaks its rule for each address and sees it refuse to start.
 
 ### The Linux probe sends 127.0.0.1 out of its VM
-**Chose:** the probe VM takes `127.0.0.1` off its own loopback and routes it to the relay. Then it tries every open port of the Mac there, and the names that lead to `127.0.0.1`. No answer counts as refused: the relay drops such a packet. If the route does not lead out, the check fails.
+**Chose:** the probe VM takes `127.0.0.1` off its own loopback and routes it to the relay. Then it tries port 22 there. No answer counts as refused: the relay drops such a packet. If the route does not lead out, the check fails.
 **Over:** a plain connect to `127.0.0.1`.
 **Because:** a guest answers its own loopback, so a plain connect never reaches the relay.
-**Given up:** the macOS probe runs as the guest user, who cannot change the route, so its two names for `127.0.0.1` show nothing. Its relay is the same program.
+**Given up:** the macOS probe runs as the guest user, who cannot change the route, so it does not try `127.0.0.1`. Its relay is the same program.
 
 ### UDP answers or does not
-**Chose:** the one UDP probe, the Mac's default router's DNS, passes on `no-answer`.
+**Chose:** the macOS probe's two UDP tries, mDNS multicast and the subnet broadcast, pass on `no-answer`. The Linux probe has none.
 **Over:** a refusal check for UDP.
-**Because:** UDP gives no refusal. The probe answers when the relay's check is off, which is what it can show.
+**Because:** UDP gives no refusal. The relay's own test covers UDP.
 
 ### Output names probes, never addresses
-**Chose:** targets are labels from the Mac, like `mac-<interface>` and `gateway` (the Mac's default router).
+**Chose:** targets are labels, like `private` and `cgnat`.
 **Over:** printing addresses.
 **Because:** the output can be pasted into an issue without the Mac's addresses.

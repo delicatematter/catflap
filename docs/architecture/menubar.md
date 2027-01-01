@@ -10,7 +10,7 @@ Catflap is one minimal `.app`: download it from GitHub and it starts. It can sta
 **Because:** one bundle, one signature, one sandbox container. Finder and login start it with no arguments. A second process has a VM host of its own, whose sweep at start would remove a base the first one is building.
 
 ### The app runs what `serve` runs
-**Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check from the menu that fails stops every VM.
+**Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking, the menu shows which part runs, like `Testing a Linux VM`, and Logs opens. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check from the menu that fails stops every VM.
 **Over:** starting the schedulers beside the check.
 **Because:** [invariant 6](../../INVARIANTS.md). Without a dispatcher no scheduler can be asked for a job.
 
@@ -128,7 +128,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 
 ### Settings show the last isolation check by category
 **Chose:** the Isolation section has two halves. The left one shows Mac, and under it five categories, indented: Sandbox, Mounts, Devices, Network and Leftovers. The right one shows Local network and Internet. Each half is a grid: marks in one column, names in one, words in one. Each check line gets its category where the line is made. The binaries' links and the probe VM's exit count as Sandbox. Each line shows a mark, its name and one word when every line in it passed: `Enforced`, `None`, `Denied`, `Blocked` or `Reachable`. Otherwise the mark is red and the word is its first failed line. The word takes the rest of its half, wraps onto a second line, and is cut in the middle only past that. Mac reads `Isolated` when all five pass, and `Failed` when one fails; the failed category carries the reason. Before a check ends the section reads Checking. While a check runs, the header shows a spinner. The window reads the result every second. It has no button: Check Isolation in the menu runs the check. The full report stays in `catflap check` and the Logs window.
-**Over:** one row per check line, which ran to 60 rows on a Mac with many listening ports.
+**Over:** one row per check line.
 
 ### The state says whether a job can reach this Mac
 **Chose:** the header reads the first that holds:

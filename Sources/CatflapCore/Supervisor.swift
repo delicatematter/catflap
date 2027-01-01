@@ -447,9 +447,9 @@ public struct Supervisor: Sendable {
         id: UUID = UUID(), mode: GuestMode, image: String, setup: SetupScript?, config: Data, cpus: Int,
         memoryGiB: Int, diskGiB: Int,
         bootLimit: @escaping @Sendable () async throws -> Void, limit: @escaping @Sendable () async throws -> Void,
-        lifetime: Duration, prepared: @Sendable () -> Void = {}, started: @escaping @Sendable () -> Void = {},
-        filled: @escaping @Sendable () -> Void = {}, system: (@Sendable (String) -> Void)? = nil,
-        output: @escaping @Sendable (Data) -> Void
+        lifetime: Duration, preparing: @Sendable () -> Void = {}, prepared: @Sendable () -> Void = {},
+        started: @escaping @Sendable () -> Void = {}, filled: @escaping @Sendable () -> Void = {},
+        system: (@Sendable (String) -> Void)? = nil, output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
         try validateImage(image)
         let request = VMRequest(
@@ -466,6 +466,7 @@ public struct Supervisor: Sendable {
         do {
             return try await attempt()
         } catch is NoBase {
+            preparing()
             try await prepare(image, setup: setup)
             prepared()
             return try await attempt()

@@ -32,11 +32,13 @@ forwarder/ is upstream pkg/services/forwarder, changed for Catflap:
 - A UDP proxy whose dial fails with nothing tracked stops at once. A UDP dial
   gives up after 5 s.
 - The UDP reply loop closes its host socket before it leaves the table.
+- The gateway answers name lookups on port 53 (relay/names, not from
+  upstream).
 - TCP connections get a fixed 256 KiB send and receive buffer, and UDP flows
   a 64 KiB receive buffer (buffers.go, Catflap's own; set from network/).
 
 network/ replaces upstream pkg/virtualnetwork with only the gateway and the
-TCP and UDP forwarders: no ICMP, no DNS or DHCP server, no NAT, no port
+TCP and UDP forwarders: no ICMP, no DHCP server, no NAT, no port
 forwards, no HTTP API. The switch reads and writes the VM's socket through
 card.go, Catflap's own: it serves one card address and drops a frame the VM
 does not take. Its Serve takes hooks run on the stack before the VM

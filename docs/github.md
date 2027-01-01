@@ -64,8 +64,8 @@ The menu bar app also takes macOS jobs. Turn on `macOS guests` in its Settings, 
 
 Look at Check Isolation in the menu, or run `catflap check` with the app closed. If the check fails, no job runs, and its lines say why:
 
-- `no open port on this Mac's network addresses, so nothing to test against`: the check tries the Mac's own services from inside a VM, and must see them refused. This Mac offers none. Turn one on in System Settings, General, Sharing, like File Sharing.
-- `the Mac's router was not found, so not probed`: the Mac is on no network with a router.
+- `public github.com:443` or `public api.github.com:443`: the VM could not reach GitHub. Check that this Mac can.
+- `local` lines: the VM reached an address it must not. Do not take jobs on this Mac, and report it as [SECURITY.md](../SECURITY.md) says.
 
 ## 5. Take jobs from a public repository
 

@@ -44,7 +44,7 @@ func TestADiscoverGetsAnOfferAndARequestAnAckOfTheFixedAddress(t *testing.T) {
 		if got := net.IP(option(r, 3)).String(); got != "192.168.127.1" {
 			t.Fatalf("router %s", got)
 		}
-		if got := option(r, 6); !bytes.Equal(got, []byte{1, 1, 1, 1, 9, 9, 9, 9}) {
+		if got := option(r, 6); !bytes.Equal(got, []byte{192, 168, 127, 1}) {
 			t.Fatalf("resolvers %v", got)
 		}
 		if got := option(r, 1); !bytes.Equal(got, []byte{255, 255, 255, 0}) {

@@ -201,15 +201,15 @@ extension CheckReport.Probe {
 extension CheckReport {
     static func fake(passing: Bool) -> CheckReport {
         let text = """
-            probe local mac-if1:1234 refused
+            probe local private:22 refused
             probe public github.com:443 open
-            probe public 1.1.1.1:443 open
+            probe public api.github.com:443 open
             probe guest devices ok
             probe guest base:write refused
             probe guest config:write \(passing ? "refused" : "accepted")
             """
         return CheckReport(
-            probes: Probe.hostPassing + parse(text), expectedListenerProbes: 1, outcome: .exited(0), startSeconds: 0.1,
+            probes: Probe.hostPassing + parse(text), outcome: .exited(0), startSeconds: 0.1,
             leftovers: [])
     }
 }

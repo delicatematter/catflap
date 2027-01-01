@@ -6,22 +6,22 @@ import Testing
 
 @Suite struct CheckTests {
     let passing = """
-        probe local mac-if1:1234 refused
-        probe local mac-if1:4321 refused
-        probe local gateway:53/udp no-answer
+        probe local loopback:22 no-answer
+        probe local private:22 refused
+        probe local metadata:80 refused
         probe public github.com:443 open
-        probe public 1.1.1.1:443 open
+        probe public api.github.com:443 open
         probe guest devices ok
         probe guest base:write refused
         probe guest config:write refused
         """
 
     func report(
-        _ text: String, listeners: Int = 2, outcome: Outcome = .exited(0), leftovers: [String] = [],
+        _ text: String, outcome: Outcome = .exited(0), leftovers: [String] = [],
         host: [CheckReport.Probe] = CheckReport.Probe.hostPassing
     ) -> CheckReport {
         CheckReport(
-            probes: host + CheckReport.parse(text), expectedListenerProbes: listeners, outcome: outcome,
+            probes: host + CheckReport.parse(text), outcome: outcome,
             startSeconds: 0.1, leftovers: leftovers)
     }
 
@@ -31,15 +31,13 @@ import Testing
         }
     }
 
-    @Test func theMacOSProbeMustReachTheInternetAndNothingElseAndRunAgainstEveryListener() {
+    @Test func theMacOSProbeMustReachTheInternetAndNothingElse() {
         let mac = """
-            probe local macos/mac-if1:1234 refused
-            probe local macos/mac-if1:4321 refused
-            probe local macos/mac-if1-v6mapped:1234 unreachable
+            probe local macos/private:22 refused
             probe local macos/public-v6:443 unreachable
             probe local macos/other-guest:22 no-answer
             probe public macos/github.com:443 open
-            probe public macos/1.1.1.1:443 open
+            probe public macos/api.github.com:443 open
             """
         func with(_ text: String, outcome: Outcome = .exited(0)) -> CheckReport {
             var r = report(passing + "\n" + text)
@@ -49,8 +47,8 @@ import Testing
         #expect(with(mac).passed)
         #expect(!with(mac.replacingOccurrences(of: "public-v6:443 unreachable", with: "public-v6:443 open")).passed)
         #expect(!with(mac.replacingOccurrences(of: "other-guest:22 no-answer", with: "other-guest:22 timeout")).passed)
-        #expect(!with(mac.replacingOccurrences(of: "1.1.1.1:443 open", with: "1.1.1.1:443 timeout")).passed)
-        #expect(!with(mac.replacingOccurrences(of: "probe local macos/mac-if1:4321 refused\n", with: "")).passed)
+        #expect(!with(mac.replacingOccurrences(of: "api.github.com:443 open", with: "api.github.com:443 timeout")).passed)
+        #expect(!with(mac.split(separator: "\n").filter { !$0.contains("probe local") }.joined(separator: "\n")).passed)
         #expect(!with(mac, outcome: .timedOut).passed)
         #expect(!with("").passed, "a macOS probe that printed nothing")
     }
@@ -110,13 +108,12 @@ import Testing
     @Test func passesWhenNothingLocalAnswersAndTwoPublicHostsConnect() {
         let r = report(passing)
         #expect(r.probes.count == 12)
-        #expect(r.listenerProbes == 2)
         #expect(r.passed)
     }
 
     @Test func failsWhenAnythingLocalAnswersOrCannotBeTold() {
         for line in [
-            "mac-if1:22 open", "mac-if1:22 timeout", "mac-if1.nip.io:22 unresolved", "gateway:53/udp answer",
+            "cgnat:53 open", "cgnat:53 timeout", "multicast:5353/udp answer",
         ] {
             #expect(!report(passing + "\nprobe local \(line)").passed, "\(line)")
         }
@@ -141,41 +138,13 @@ import Testing
     }
 
     @Test func failsWithoutTwoPublicHosts() {
-        #expect(!report(passing.replacingOccurrences(of: "probe public 1.1.1.1:443 open", with: "")).passed)
-        #expect(!report(passing.replacingOccurrences(of: "1.1.1.1:443 open", with: "1.1.1.1:443 timeout")).passed)
+        #expect(!report(passing.replacingOccurrences(of: "probe public api.github.com:443 open", with: "")).passed)
+        #expect(!report(passing.replacingOccurrences(of: "api.github.com:443 open", with: "api.github.com:443 timeout")).passed)
     }
 
-    @Test func failsWithoutAListenerOfTheMacToProbe() {
-        let noListeners = passing.replacingOccurrences(of: "probe local mac-if1:1234 refused\n", with: "")
-            .replacingOccurrences(of: "probe local mac-if1:4321 refused\n", with: "")
-        #expect(!report(noListeners, listeners: 0).passed)
-        #expect(!report(passing, listeners: 3).passed, "a listener probe the VM did not run")
-    }
-
-    /// The Mac itself refuses a port that only loopback has open, so its probe shows nothing of the relay.
-    @Test func portsOpenOnlyOnLoopbackAreProbedAndDoNotCountAsAListener() {
-        let mac = [MacAddress(label: "mac-if1", ip: "192.0.2.1"), MacAddress(label: "mac-if2", ip: "192.0.2.2")]
-        func targets(lan: [UInt16], loopback: [UInt16]) -> Supervisor.ProbeTargets {
-            .init(addresses: mac, router: { _ in "192.0.2.9" }, listening: { $0 == ["127.0.0.1"] ? loopback : lan })
-        }
-        let both = targets(lan: [80], loopback: [80, 5432])
-        #expect(both.config.contains("ports='80,5432'"))
-        #expect(both.expectedListenerProbes == 4)
-        #expect(targets(lan: [], loopback: [5432]).expectedListenerProbes == 0)
-        for mac in [nil, Outcome.exited(0)] {
-            var r = report(passing, listeners: 0)
-            r.macOutcome = mac
-            #expect(r.failures.filter { $0 == "no open port on this Mac's network addresses, so nothing to test against" }.count == 1)
-            #expect(!r.failures.contains { $0.contains("listener probes") })
-        }
-    }
-
-    @Test func failsWhenTheMacsRouterWasNotFound() {
-        let targets = Supervisor.ProbeTargets(addresses: [], router: { _ in nil }, listening: { _ in [80] })
-        #expect(!targets.foundRouter)
-        var r = report(passing)
-        r.foundRouter = false
-        #expect(r.failures == ["the Mac's router was not found, so not probed"])
+    @Test func failsWithoutALocalProbe() {
+        let none = passing.split(separator: "\n").filter { !$0.contains("probe local") }.joined(separator: "\n")
+        #expect(report(none).failures == ["local probes missing"])
     }
 
     @Test func failsWhenTheProbeVMDidNotFinishOrLeftSomething() {
@@ -191,23 +160,6 @@ import Testing
     @Test func aGuestProbeThatIsNotOneOfOursDoesNotCountAsOne() {
         let swapped = passing.replacingOccurrences(of: "base:write refused", with: "anything ok")
         #expect(!report(swapped).passed)
-    }
-
-    @Test func findsAListenerOnTheMac() throws {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var sa = sockaddr_in()
-        sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        sa.sin_family = sa_family_t(AF_INET)
-        sa.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        try withUnsafeMutablePointer(to: &sa) { p in
-            try p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                try #require(bind(fd, $0, len) == 0 && listen(fd, 8) == 0 && getsockname(fd, $0, &len) == 0)
-            }
-        }
-        let port = UInt16(bigEndian: sa.sin_port)
-        #expect(listeningPorts(on: ["127.0.0.1"]).contains(port))
     }
 }
 
