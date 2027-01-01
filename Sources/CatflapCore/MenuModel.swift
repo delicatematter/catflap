@@ -93,7 +93,7 @@ public struct MenuModel: Sendable, Equatable {
     public enum RowWord: String, Sendable {
         case queued = "Queued", starting = "Starting", building = "Building"
         case downloading = "Downloading", installing = "Installing", copyingXcode = "Copying Xcode"
-        case settingUp = "Setting up", baking = "Baking"
+        case settingUp = "Setting up", baking = "Baking", failed = "Failed"
 
         /// A switch, so a new step does not compile without a word: a row with no word draws as a running VM.
         init(_ step: MacBase.Step) {
@@ -105,6 +105,7 @@ public struct MenuModel: Sendable, Equatable {
                 case .copyingXcode: .copyingXcode
                 case .settingUp: .settingUp
                 case .baking: .baking
+                case .failed: .failed
                 }
         }
     }
@@ -116,7 +117,7 @@ public struct MenuModel: Sendable, Equatable {
         public var ref: String? = nil
         /// Nil once the VM runs its job.
         public var word: RowWord?
-        /// A running job's run time over its limit, `3m 05s / 30m`; a base's percent.
+        /// A running job's run time over its limit, `3m 05s / 30m`; a base's percent, or when a failed one is tried again.
         public var time: String
         /// A VM, starting or running, can be stopped; a queued job or a base disk cannot.
         public var stoppable: Bool
@@ -148,7 +149,7 @@ public struct MenuModel: Sendable, Equatable {
 
     /// The base disk's row.
     public static let baseDiskID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    /// The macOS base's row, while it is built. Its time is the step's percent, if it has one.
+    /// The macOS base's row, while it is built or waits for its next try. Its time is the step's percent, if it has one.
     public static let macBaseID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
 
     public struct Totals: Sendable, Equatable {
@@ -237,7 +238,8 @@ public struct MenuModel: Sendable, Equatable {
         let mac = macBase.map { p in
             VMRow(
                 id: Self.macBaseID, label: "macOS base", word: RowWord(p.step),
-                time: p.percent.map { "\($0)%" } ?? "", stoppable: false)
+                time: p.next.map { "· again in \(Self.duration($0.timeIntervalSince(now)))" } ?? p.percent.map { "\($0)%" } ?? "",
+                stoppable: false)
         }
         let queued = state.queued.map {
             VMRow(

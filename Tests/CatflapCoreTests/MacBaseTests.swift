@@ -99,11 +99,28 @@ final class FakeMacEngine: MacEngine, @unchecked Sendable {
     }
 }
 
-/// Serves one restore image per build; `failAfter` cuts a download short.
+/// Serves one restore image per build. `failAfter` breaks each download at
+/// that byte; `cuts` break one each, in turn.
 final class FakeSource: ImageSource, @unchecked Sendable {
     private let lock = NSLock()
     private var _newest = "26C62"
     var failAfter: Int?
+    private var _cuts: [Int] = []
+    var cuts: [Int] {
+        get { lock.withLock { _cuts } }
+        set { lock.withLock { _cuts = newValue } }
+    }
+    /// Apple changes what it offers once a download broke.
+    var onBreak: @Sendable (FakeSource) -> Void = { _ in }
+    private var _extra: Int64 = 0
+    /// Added to the image's true length.
+    var extra: Int64 {
+        get { lock.withLock { _extra } }
+        set { lock.withLock { _extra = newValue } }
+    }
+    private var _froms: [Int64] = []
+    /// Where each download started.
+    var froms: [Int64] { lock.withLock { _froms } }
     var catalogFails = false
     var newestVersion = "27.3"
     private var _downloads = 0
@@ -120,16 +137,26 @@ final class FakeSource: ImageSource, @unchecked Sendable {
         return RestoreImage(build: newestBuild, version: newestVersion, url: URL(string: "https://example.invalid/\(newestBuild).ipsw")!)
     }
 
-    func length(_ image: RestoreImage) async throws -> Int64 { Int64(Self.bytes(image.build).count) }
+    func length(_ image: RestoreImage) async throws -> Int64 { Int64(Self.bytes(image.build).count) + extra }
 
-    func download(_ image: RestoreImage, to: FileHandle, got: @escaping @Sendable (Int64) -> Void) async throws {
-        lock.withLock { _downloads += 1 }
+    func download(
+        _ image: RestoreImage, size: Int64, from: Int64, to: FileHandle, got: @escaping @Sendable (Int64) -> Void
+    ) async throws {
+        let cut = lock.withLock {
+            _downloads += 1
+            _froms.append(from)
+            return _cuts.isEmpty ? failAfter : _cuts.removeFirst()
+        }
         let bytes = Self.bytes(image.build)
-        if let failAfter {
-            try to.write(contentsOf: bytes.prefix(failAfter))
+        if let cut {
+            if cut > from {
+                try to.write(contentsOf: bytes[Int(from)..<cut])
+                got(Int64(cut))
+            }
+            onBreak(self)
             throw CatflapError("download failed")
         }
-        for start in stride(from: 0, to: bytes.count, by: 10000) {
+        for start in stride(from: Int(from), to: bytes.count, by: 10000) {
             try to.write(contentsOf: bytes[start..<min(start + 10000, bytes.count)])
             got(Int64(min(start + 10000, bytes.count)))
         }
@@ -245,7 +272,8 @@ struct Mac {
         func add(_ p: MacBase.Progress?) { lock.withLock { list.append(p) } }
     }
 
-    init(diskWatch: Duration = .seconds(2)) throws {
+    /// With `clock`, every wait of the base runs on it.
+    init(diskWatch: Duration = .seconds(2), clock: ManualClock? = nil) throws {
         fixture = try Fixture()
         store = fixture.root.appending(path: "macos")
         baker = FakeBaker(engine: engine)
@@ -257,7 +285,8 @@ struct Mac {
         base = MacBase(
             MacBase.Parts(
                 supervisor: supervisor, source: source, baker: baker, script: "the bake script",
-                sleep: { try await Task.sleep(for: $0) }, xcode: xcode, recheck: .milliseconds(20),
+                sleep: { if let clock { try await clock.sleep(for: $0) } else { try await Task.sleep(for: $0) } }, xcode: xcode,
+                recheck: .milliseconds(20),
                 probe: { [probed] in await probed.probe($0) })
         ) { [lines] in lines.append(Data("\($0)\n".utf8)) }
         let steps = steps, base = base
@@ -420,7 +449,7 @@ extension VMSuites {
             m.source.newestBuild = "26D10"
             switch failure {
             case .catalog: m.source.catalogFails = true
-            case .download: m.source.failAfter = 1000
+            case .download: (m.source.failAfter, m.source.onBreak) = (1000, { $0.extra = 1 })
             case .install: m.engine.failInstall = true
             case .bake: m.baker.code = 1
             case .sshAfterExit: (m.baker.code, m.baker.guestExits) = (255, true)
@@ -443,6 +472,99 @@ extension VMSuites {
             #expect(Array(state.images.keys) == (image.map { [$0] } ?? []))
             #expect(m.files == (image.map { ["\($0).ipsw"] } ?? []) + ["base-26C62"])
             #expect(m.fixture.ourFiles().isEmpty)
+            #expect(m.base.progress == nil)
+        }
+
+        /// Waits out the base's next waits, each of which must be as long as said.
+        func passWaits(_ waits: [Duration], _ clock: ManualClock) async throws {
+            for wait in waits {
+                try await eventually { clock.sleeping(due: wait) == 1 }
+                clock.advance(by: wait)
+            }
+        }
+
+        @Test func aBrokenDownloadGoesOnFromItsLastByte() async throws {
+            let clock = ManualClock(), m = try Mac(clock: clock)
+            defer { m.remove() }
+            m.source.cuts = [1000, 30_000, 30_000]
+            let refresh = Task { await m.base.refresh() }
+
+            // Each new byte starts the waits again.
+            try await passWaits([.seconds(1), .seconds(1), .seconds(2)], clock)
+
+            #expect(await refresh.value)
+            #expect(m.source.froms == [0, 1000, 30_000, 30_000])
+            #expect(m.engine.installs == [FakeSource.bytes("26C62")], "the whole image, each byte once")
+            #expect(m.lines.text.contains("the download stopped at 50%, going on in 1.0 seconds: download failed"))
+        }
+
+        @Test(arguments: [true, false])
+        func anImageAppleChangedDuringItsDownloadStartsOver(build: Bool) async throws {
+            let clock = ManualClock(), m = try Mac(clock: clock)
+            defer { m.remove() }
+            m.source.cuts = [1000]
+            m.source.onBreak = { if build { $0.newestBuild = "26D10" } else { $0.extra = 1 } }
+            let refresh = Task { await m.base.refresh() }
+            try await passWaits([.seconds(1)], clock)
+            #expect(await !refresh.value)
+            #expect(m.source.froms == [0] && m.files.isEmpty)
+
+            m.source.extra = 0
+            #expect(await m.base.refresh())
+            #expect(m.source.froms == [0, 0])
+            #expect(m.engine.installs == [FakeSource.bytes(build ? "26D10" : "26C62")])
+        }
+
+        @Test func aDownloadThatGetsNoByteInTwentyTriesFails() async throws {
+            let clock = ManualClock(), m = try Mac(clock: clock)
+            defer { m.remove() }
+            m.source.failAfter = 1000
+            let refresh = Task { await m.base.refresh() }
+            try await passWaits((0..<MacBase.downloadTries - 1).map { .seconds(min(1 << $0, 600)) }, clock)
+            #expect(await !refresh.value)
+            #expect(m.source.downloads == MacBase.downloadTries && m.files.isEmpty)
+        }
+
+        @Test func aCatalogThatDoesNotLoadIsReadAgainInMinutesAndTheRowSaysSo() async throws {
+            let clock = ManualClock(), m = try Mac(clock: clock)
+            defer { m.remove() }
+            m.source.catalogFails = true
+            await m.base.turn(true)
+            try await eventually { clock.sleeping(due: .seconds(60)) == 1 }
+            let shown = try #require(m.base.progress)
+            let next = try #require(shown.next)
+            #expect(shown.step == .failed && abs(next.timeIntervalSinceNow - 60) < 20)
+
+            clock.advance(by: .seconds(60))
+            try await eventually { clock.sleeping(due: .seconds(120)) == 1 }
+            m.source.catalogFails = false
+            clock.advance(by: .seconds(120))
+            try await eventually { clock.sleeping(due: MacBase.every) == 1 }
+            #expect(m.base.ready && m.base.progress == nil)
+
+            // With a base to serve jobs, the row stays away.
+            m.source.catalogFails = true
+            clock.advance(by: MacBase.every)
+            try await eventually { clock.sleeping(due: .seconds(60)) == 1 }
+            #expect(m.base.ready && m.base.progress == nil)
+            await m.base.turn(false)
+        }
+
+        @Test func aBaseThatKeepsFailingItsIsolationCheckIsBuiltThreeTimesThenOnceADay() async throws {
+            let clock = ManualClock(), m = try Mac(clock: clock)
+            defer { m.remove() }
+            m.probed.failures = ["FAIL local  macos/x open"]
+            await m.base.turn(true)
+            var built = 0
+            for wait: Duration in [.seconds(60), .seconds(120), MacBase.every, MacBase.every] {
+                built += 1
+                // A boot's limit is a minute too, so first the build is over.
+                try await eventually { m.base.progress?.step == .failed && clock.sleeping(due: wait) == 1 }
+                #expect(m.engine.installs.count == built && !m.base.ready)
+                clock.advance(by: wait)
+            }
+            #expect(m.source.downloads == 1)
+            await m.base.turn(false)
             #expect(m.base.progress == nil)
         }
 
