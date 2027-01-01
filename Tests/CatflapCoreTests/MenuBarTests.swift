@@ -129,6 +129,12 @@ final class Checks: @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [CheckReport] = []
     private var waiter: CheckedContinuation<CheckReport, Never>?
+    private var error: (any Error)?
+    /// The next check throws it.
+    func fail(_ e: any Error) { lock.withLock { error = e } }
+    func throwIfFailing() throws {
+        if let e = lock.withLock({ defer { error = nil }; return error }) { throw e }
+    }
     /// A check is running and waits for its report.
     var waiting: Bool { lock.withLock { waiter != nil } }
 
@@ -154,6 +160,15 @@ final class Checks: @unchecked Sendable {
             if let ready { c.resume(returning: ready) }
         }
     }
+}
+
+/// A Mac's network that changes when a test says so.
+final class FakeNetwork: Sendable {
+    private let open = OSAllocatedUnfairLock(initialState: [AsyncStream<Void>.Continuation]())
+    func changes() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { c in open.withLock { $0.append(c) } }
+    }
+    func change() { open.withLock { $0 }.forEach { $0.yield() } }
 }
 
 /// A menu bar app over the fake engine, with one stand-in scheduler made
@@ -197,6 +212,7 @@ final class Checks: @unchecked Sendable {
     let relaunches = Relaunches()
     let clock = ManualClock()
     let checks = Checks()
+    let network = FakeNetwork()
     let token = MemoryToken()
     let login = FakeLogin()
     let notifier = FakeNotifier()
@@ -233,7 +249,7 @@ final class Checks: @unchecked Sendable {
                 schedulers: [SchedulerSettings(kind: "github", options: ["organization": "example", "name": "cats"])],
                 macOS: macOS))
         let checks = checks, schedulers = schedulers, relaunches = relaunches, supervisor = supervisor, notifier = notifier
-        let clock = clock
+        let clock = clock, network = network
         // With a stand-in GitHub, the settings' entry is a real GitHub scheduler against it.
         let target = try github?.target(name: "cats")
         bar = MenuBar(
@@ -241,11 +257,13 @@ final class Checks: @unchecked Sendable {
                 supervisor: supervisor, clock: clock,
                 check: { phase in
                     phase("Testing a Linux VM")
+                    try checks.throwIfFailing()
                     var report = await checks.next()
                     // As the real check reads them, after its own VM.
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
                     return report
                 },
+                networkChanges: { network.changes() },
                 makeScheduler: { entry, guest, accepts, slots, _, log in
                     if let github, let target {
                         return GitHubScheduler(
@@ -511,6 +529,122 @@ extension VMSuites {
             #expect(b.scheduler.ending("1") == .stopped && b.scheduler.ending("2") == .stopped)
             #expect(b.model().vms.isEmpty)
             #expect(b.model().glyph == .blocked)
+            await b.shutDown()
+        }
+
+        @Test func aCheckThatCannotReachTheInternetStopsNoJobStartsNoneAndRunsAgain() async throws {
+            let b = try Bar(maxVMs: 1)
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1")
+            try await until { b.jobBoots.count == 1 && b.model().word == .running }
+
+            b.checks.add(.offline)
+            b.bar.recheck()
+            await b.bar.checked()
+            try await until { b.model().word == .connecting }
+            #expect(b.model().check == .connecting && b.model().glyph == .cat(1))
+            #expect(b.model().checkLines == ["FAIL public github.com:443 timeout", "FAIL public api.github.com:443 refused"])
+            #expect(StatusMenu.entries(b.model()).map(\.key).contains("check FAIL public github.com:443 timeout"))
+            #expect(b.model().vms.count == 1 && b.scheduler.ending("1") == nil, "the job still runs")
+
+            // A free slot and a waiting job, and still none starts, also while the next check runs.
+            b.scheduler.add("2")
+            b.bar.stop(b.model().vms[0].id)
+            try await until { b.scheduler.ending("1") == .stopped }
+            b.network.change()
+            try await until { b.checks.waiting }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(b.jobBoots.count == 1 && b.model().word == .connecting)
+
+            b.checks.add(.fake(passing: true))
+            try await until { b.jobBoots.count == 2 }
+            #expect(b.model().check == .passed && b.made.count == 1)
+            await b.shutDown()
+        }
+
+        @Test func aJobThatWaitsForASlotDoesNotStartWhileTheCheckCannotReachTheInternet() async throws {
+            let b = try Bar(maxVMs: 2)
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1")
+            try await until { b.jobBoots.count == 1 && b.scheduler.asked == 2 }
+            // The ask is out; with the cap lowered its offer waits for a slot.
+            var form = b.bar.form()
+            form.maxVMs = 1
+            try await b.bar.save(form)
+            b.scheduler.add("2")
+            try await until { b.model().vms.map(\.word).contains(.queued) }
+            b.checks.add(.offline)
+            b.bar.recheck()
+            try await until { b.model().word == .connecting }
+            b.bar.stop(b.model().vms[0].id)
+            try await until { b.scheduler.ending("1") == .stopped }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(b.jobBoots.count == 1, "the slot is free, and the job waits")
+            b.checks.add(.fake(passing: true))
+            b.network.change()
+            try await until { b.jobBoots.count == 2 }
+            await b.shutDown()
+        }
+
+        @Test func aStartWithNoNetworkWaitsForItAndThenStartsTheSchedulers() async throws {
+            let b = try Bar()
+            b.token.refuses = true
+            b.checks.add(.offline)
+            b.bar.start()
+            try await until { b.model().word == .connecting }
+            #expect(b.model().glyph == .flap && !b.model().actions.contains(.pause))
+            #expect(StatusMenu.entries(b.model()).map(\.key).contains("check FAIL public github.com:443 timeout"))
+            #expect(b.made.isEmpty && b.engine.boots.isEmpty, "nothing starts")
+
+            // No event: the timer. Still offline, then the network changes during the check.
+            try await until { b.clock.sleeping(due: .seconds(120)) == 1 }
+            b.clock.advance(by: .seconds(120))
+            try await until { b.checks.waiting }
+            b.network.change()
+            b.checks.add(.offline)
+            try await until { b.checks.waiting }
+            #expect(b.made.isEmpty)
+            #expect(b.token.reads == 1, "a retry does not ask for the token again")
+            b.checks.add(.fake(passing: true))
+            try await until { b.model().check == .passed && b.model().actions.contains(.pause) }
+            await b.shutDown()
+        }
+
+        @Test func aRetryThatEndsInAnErrorIsAViolation() async throws {
+            let b = try Bar()
+            b.checks.add(.offline)
+            b.bar.start()
+            try await until { b.model().word == .connecting }
+            b.checks.fail(CatflapError("the relay ended before its VM"))
+            b.network.change()
+            try await until { b.model().word == .blocked }
+            b.network.change()
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!b.checks.waiting && b.made.isEmpty)
+            await b.shutDown()
+        }
+
+        @Test func aRetryThatFindsAViolationStopsEveryVMAndIsTheLast() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1")
+            try await until { b.jobBoots.count == 1 }
+            b.checks.add(.offline)
+            b.bar.recheck()
+            try await until { b.model().word == .connecting }
+            b.checks.add(.fake(passing: false))
+            b.network.change()
+            try await until { b.model().word == .blocked && b.scheduler.ending("1") == .stopped }
+            b.network.change()
+            b.clock.advance(by: .seconds(600))
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!b.checks.waiting && b.model().word == .blocked, "only a person runs it again")
             await b.shutDown()
         }
 

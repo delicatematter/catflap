@@ -32,6 +32,12 @@ public struct CheckReport: Sendable {
 
     public var passed: Bool { failures.isEmpty }
 
+    /// The check could not test: it failed only because public hosts did not
+    /// connect. Anything else that fails is a violation.
+    public var isOffline: Bool {
+        !passed && otherFailures.isEmpty && probes.allSatisfy { $0.ok || $0.kind == .public }
+    }
+
     /// The check's failing lines as `catflap check` prints them: each failed
     /// probe's line, then each other reason.
     public var failingLines: [String] {
@@ -173,7 +179,7 @@ extension Supervisor {
         guard
             let (outcome, started) = try await runVM(
                 UUID(), request, bootLimit: { try await Task.sleep(for: limit) }, limit: { try await Task.sleep(for: limit) },
-                output: { text.append($0) })
+                needsRelay: true, output: { text.append($0) })
         else { throw CatflapError("the VM host started no VM") }
         return (CheckReport.parse(String(decoding: text.data, as: UTF8.self)), outcome, started)
     }
@@ -208,7 +214,7 @@ extension Supervisor {
         guard
             let (outcome, _) = try await runVM(
                 UUID(), request, bootLimit: { try await Task.sleep(for: limit) }, limit: { try await Task.sleep(for: limit) },
-                output: { text.append($0) })
+                needsRelay: true, output: { text.append($0) })
         else { throw CatflapError("the VM host started no VM") }
         let probes = CheckReport.parse(String(decoding: text.data, as: UTF8.self)).filter { $0.target.hasPrefix("macos/") }
         return (probes, outcome)

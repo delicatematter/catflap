@@ -25,12 +25,14 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         public var paused: Bool
         /// A scheduler takes no offer: the Mac's disk lacks room for one more VM.
         public var lowOnDisk: Bool
+        /// No job starts: the last isolation check did not pass.
+        public var held: Bool
         public var cpusGiven: Int { vms.reduce(0) { $0 + $1.cpus } }
         public var memoryGiBGiven: Int { vms.reduce(0) { $0 + $1.memoryGiB } }
 
         public init(
             vms: [VM] = [], queued: [Queued] = [], building: Bool = false, connections: [Connection] = [],
-            recent: [Ended] = [], paused: Bool = false, lowOnDisk: Bool = false
+            recent: [Ended] = [], paused: Bool = false, lowOnDisk: Bool = false, held: Bool = false
         ) {
             self.vms = vms
             self.queued = queued
@@ -39,6 +41,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             self.recent = recent
             self.paused = paused
             self.lowOnDisk = lowOnDisk
+            self.held = held
         }
     }
 
@@ -414,6 +417,19 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         wakeAll()
     }
 
+    /// Held while the last isolation check did not pass: as paused, and a
+    /// queued job waits too. Running VMs go on.
+    public func setHeld(_ held: Bool) {
+        guard state.held != held else { return }
+        state.held = held
+        publish.yield(state)
+        publishSlots()
+        if held {
+            for ask in asking.values { ask.task.cancel() }
+        }
+        wakeAll()
+    }
+
     /// New settings for VMs started from now on. No running or starting VM
     /// is stopped or resized: each keeps what it was given. A lower cap only
     /// holds the next start. With `schedulers`, one already running goes on
@@ -467,7 +483,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                 offer = try await ask(scheduler, entry: index, mac: mac)
             } catch {
                 if Task.isCancelled || stopping { break }
-                if state.paused || low.contains(mac) || pausedUntil[index].map({ clock.now < $0 }) == true { continue }
+                if state.paused || state.held || low.contains(mac) || pausedUntil[index].map({ clock.now < $0 }) == true { continue }
                 log("a scheduler failed: \(Offer.cleanLabel("\(error)"))")
                 pause(index)
                 continue
@@ -506,11 +522,13 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             // A VM may have started while this offer waited.
             let room = await readRoom(mac: mac)
             let id = UUID()
-            guard supervisor.reserve.claim(id, writes(mac: mac, room), free: room.free, held: low.contains(mac)) == nil else {
+            let held = state.held
+            guard !held, supervisor.reserve.claim(id, writes(mac: mac, room), free: room.free, held: low.contains(mac)) == nil
+            else {
                 if mac { supervisor.macSlots.give() } else { free += 1 }
                 setRoom(room)
                 // Catflap's own doing: it says nothing about the scheduler's next runner.
-                log("refused \(name: offer.label.cleaned.text): low on disk")
+                log("refused \(name: offer.label.cleaned.text): \(held ? "the last isolation check did not pass" : "low on disk")")
                 tell(scheduler, offer.id, .stopped)
                 continue
             }
@@ -575,7 +593,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     private func publishSlots() {
         slots.set(
             linux: free, mac: macFree, building: supervisor.macSlots.building, paused: state.paused, low: low,
-            stopping: stopping)
+            stopping: stopping || state.held)
         // The word only where the disk is what holds a job: a kind at its cap could start none anyway.
         let shown = low.contains { ($0 ? macFree : free) > 0 }
         if state.lowOnDisk != shown {
@@ -651,7 +669,7 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     }
 
     private func waitForSlot(mac: Bool) async {
-        while ((mac ? macFree : free) <= 0 || state.paused || low.contains(mac) || !roomRead) && !stopping
+        while ((mac ? macFree : free) <= 0 || state.paused || state.held || low.contains(mac) || !roomRead) && !stopping
             && !Task.isCancelled
         {
             await waitForChange()
@@ -668,11 +686,11 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         defer { timer.cancel() }
         while true {
             if stopping || Task.isCancelled { return false }
-            if mac, supervisor.macSlots.take() {
+            if !state.held, mac, supervisor.macSlots.take() {
                 publishSlots()
                 return true
             }
-            if !mac, free > 0 {
+            if !state.held, !mac, free > 0 {
                 free -= 1
                 return true
             }

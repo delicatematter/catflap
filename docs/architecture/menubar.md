@@ -10,7 +10,7 @@ Catflap is one minimal `.app`: download it from GitHub and it starts. It can sta
 **Because:** one bundle, one signature, one sandbox container. Finder and login start it with no arguments. A second process has a VM host of its own, whose sweep at start would remove a base the first one is building.
 
 ### The app runs what `serve` runs
-**Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking, the menu shows which part runs, like `Testing a Linux VM`, and Logs opens. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check from the menu that fails stops every VM.
+**Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking, the menu shows which part runs, like `Testing a Linux VM`, and Logs opens. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check that finds a violation later stops every VM. One that only could not reach the internet reads Connecting, with its failing lines, and runs again by itself ([check.md](check.md)).
 **Over:** starting the schedulers beside the check.
 **Because:** [invariant 6](../../INVARIANTS.md). Without a dispatcher no scheduler can be asked for a job.
 
@@ -122,7 +122,7 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 **Because:** reading the secret could ask for keychain approval, and nothing needs it shown.
 
 ### The token is read off the main thread
-**Chose:** every keychain call of the app runs on one serial queue, `KeychainQueue`, and `MenuBar.readToken` is the one read. It runs at start, on Check Isolation and on a save that types no token. A second ask while a read waits joins it, so a person sees one prompt. The check, the base disk build, the menu, Settings and Logs never wait for it. While it waits, no GitHub scheduler is made: the menu reads Connecting with `keychain: waiting for permission`, and the log gets that line once. Deny reads `keychain: access denied` and is read again only on those three. Settings open with the Token field empty and show the dots within a second of the answer.
+**Chose:** every keychain call of the app runs on one serial queue, `KeychainQueue`, and `MenuBar.readToken` is the one read. It runs at start, on Check Isolation and on a save that types no token, not when the check runs again by itself. A second ask while a read waits joins it, so a person sees one prompt. The check, the base disk build, the menu, Settings and Logs never wait for it. While it waits, no GitHub scheduler is made: the menu reads Connecting with `keychain: waiting for permission`, and the log gets that line once. Deny reads `keychain: access denied` and is read again only on those three. Settings open with the Token field empty and show the dots within a second of the answer.
 **Over:** reading on the main thread, which sat in macOS's prompt while the app showed nothing and its menu could not open.
 **Because:** each ad hoc build is a new program to the keychain, so macOS asks again after every update. Seen: four jobs stayed queued for two hours until a person answered.
 
@@ -137,7 +137,9 @@ A line whose value is unknown is left out. A value is cleaned and cut like a job
 |---|---|
 | Checking | the first isolation check has not ended |
 | Blocked | the check failed |
+| Connecting, before the first pass | the check could not reach the internet |
 | Paused | paused |
+| Connecting, also while jobs run | a later check could not reach the internet: no new job starts |
 | Low on disk | a scheduler waits for room on the Mac's disk ([limits.md](limits.md)) |
 | Running | a job has a row |
 | Pending Configuration | no GitHub entry, or no token |

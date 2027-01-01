@@ -94,12 +94,13 @@ import CatflapCore
     static func entries(_ m: MenuModel) -> [Entry] {
         var out: [Entry] = [.row(.header(m.word))] + (m.problem.map { [.row(.problem($0))] } ?? []) + [.separator]
         let actions = { (list: [MenuModel.Action]) -> [Entry] in
-            list.map {
-                switch $0 {
-                case .checkIsolation: .row(.check(m.check))
-                case .startAtLogin: .row(.login(on: m.startsAtLogin, word: m.loginWord))
-                case .notifications: .row(.notifications(on: m.notifies))
-                default: .action($0)
+            list.flatMap { action -> [Entry] in
+                switch action {
+                case .checkIsolation:
+                    [.row(.check(m.check))] + (m.check == .connecting ? m.checkLines.map { .row(.checkLine($0)) } : [])
+                case .startAtLogin: [.row(.login(on: m.startsAtLogin, word: m.loginWord))]
+                case .notifications: [.row(.notifications(on: m.notifies))]
+                default: [.action(action)]
                 }
             }
         }
