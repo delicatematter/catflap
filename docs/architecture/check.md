@@ -2,7 +2,7 @@
 
 How [invariant 6](../../INVARIANTS.md) is meant to hold. Code: `Check.swift`, `Sources/CatflapHost/VMHost.swift`, `guest/probe.sh`.
 
-`catflap check` runs it on demand, while no other Catflap runs. `catflap run` runs it before its job, and starts no job if it fails. `catflap serve` runs it at start: if it fails, serve prints the failing lines, starts no scheduler and exits 1. The menu bar app runs it at start and from the menu: until it passes no scheduler starts, and a failure later stops every VM ([menubar.md](menubar.md)).
+`catflap check` runs it on demand, while no other Catflap runs. `catflap run` runs it before its job, and starts no job if it fails. `catflap serve` runs it at start: if it fails, serve prints the failing lines, starts no scheduler and exits 1. The menu bar app runs it at start and from the menu: until it passes no scheduler starts, and a violation later stops every VM ([menubar.md](menubar.md)).
 
 The probes:
 
@@ -24,7 +24,15 @@ With a macOS base, the network probes run again from a clone of it (`guest/macos
 **Chose:** it passes only if the probe VM exits 0, every guest probe passes, every local probe is refused and at least one ran, at least two public probes connect, and no run folder or relay is left.
 **Over:** passing when nothing answered.
 **Because:** a check that probes nothing passes for any relay. Two public hosts show the VM is online, so a refusal is not a dead network.
-**Given up:** a Mac that is offline runs no job. A fresh VM host sweeps its container when it starts, before the check asks. So `leftovers: none` after a host was killed shows that the sweep worked, not that nothing was ever left.
+**Given up:** a Mac that is offline starts no job. A fresh VM host sweeps its container when it starts, before the check asks. So `leftovers: none` after a host was killed shows that the sweep worked, not that nothing was ever left.
+
+### A check that cannot reach the internet is no violation
+**Chose:** a check passes, finds a violation, or could not test. It could not test only if nothing failed but public probes, whatever their result. The menu bar app then starts no job, leaves running VMs alone, and runs the check again when the Mac's network changes, or after 2 minutes. Everything else that fails, an error of the check included, is a violation.
+**Over:** blocking until a person runs the check again, which also stopped every job in a short outage.
+**Because:** an app that starts at login may start before Wi-Fi is up. No probe got through, so nothing says the running VMs are less isolated. The timer is for a captive portal or an outage elsewhere, which change nothing on the Mac.
+A relay that ends before its VM is an error: one that fails its own test leaves the VM with no network, which looks the same from inside.
+`serve`, `run` and `catflap check` end as on any failure, with the same exit codes. Waiting in `serve` would be a second retry loop with no menu to show it; what starts `serve` at boot can start it again.
+**Measured:** in the signed app, with a relay built to find no way out, as on a Mac with no network, only the two public probes fail.
 
 ### Leftover relays are listed with sysctl and matched by path
 **Chose:** the app lists this user's processes with `sysctl` and takes each relay whose executable, read with `proc_pidpath`, is this bundle's relay. A listing that fails is the leftover `relays unlisted`, so the check fails. A relay of a job running now is not a leftover, so Check Isolation during a job does not fail on it.

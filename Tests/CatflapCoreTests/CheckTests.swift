@@ -142,6 +142,29 @@ import Testing
         #expect(!report(passing.replacingOccurrences(of: "api.github.com:443 open", with: "api.github.com:443 timeout")).passed)
     }
 
+    @Test func onlyPublicProbesThatRanAndFailedReadAsOffline() {
+        let offline = passing.replacingOccurrences(of: "github.com:443 open", with: "github.com:443 timeout")
+        #expect(report(offline).isOffline && !report(offline).passed)
+        #expect(!report(passing).isOffline)
+        #expect(report(passing.replacingOccurrences(of: "api.github.com:443 open", with: "api.github.com:443 refused")).isOffline)
+
+        // A name that does not resolve: offline for a public probe, no proof for a local one.
+        #expect(report(passing.replacingOccurrences(of: "github.com:443 open", with: "github.com:443 failed")).isOffline)
+        #expect(!report(offline + "\nprobe local cgnat:53 failed").isOffline)
+        #expect(!report(offline + "\nprobe local cgnat:53 open").isOffline)
+        #expect(!report(offline + "\nprobe local cgnat:53 timeout").isOffline, "no relay answers")
+        #expect(!report(offline.replacingOccurrences(of: "devices ok", with: "devices none")).isOffline)
+        #expect(!report(offline.replacingOccurrences(of: "base:write refused", with: "base:write accepted")).isOffline)
+        #expect(!report(offline, host: host("network", "open")).isOffline)
+        #expect(!report(offline, leftovers: ["catflap-x"]).isOffline)
+        #expect(!report(offline, outcome: .noExitCode).isOffline)
+        let silent = passing.split(separator: "\n").filter { !$0.contains("probe public") }.joined(separator: "\n")
+        #expect(!report(silent).isOffline, "a guest that never tried is not offline")
+        var mac = report(offline)
+        mac.macOutcome = .timedOut
+        #expect(!mac.isOffline)
+    }
+
     @Test func failsWithoutALocalProbe() {
         let none = passing.split(separator: "\n").filter { !$0.contains("probe local") }.joined(separator: "\n")
         #expect(report(none).failures == ["local probes missing"])

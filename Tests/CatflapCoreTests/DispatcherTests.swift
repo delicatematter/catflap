@@ -199,6 +199,14 @@ extension CheckReport.Probe {
 }
 
 extension CheckReport {
+    /// All passed but the public probes.
+    static var offline: CheckReport {
+        var r = fake(passing: true)
+        r.probes = r.probes.filter { $0.kind != .public }
+            + parse("probe public github.com:443 timeout\nprobe public api.github.com:443 refused")
+        return r
+    }
+
     static func fake(passing: Bool) -> CheckReport {
         let text = """
             probe local private:22 refused

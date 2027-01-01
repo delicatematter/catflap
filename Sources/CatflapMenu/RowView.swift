@@ -167,7 +167,7 @@ final class RowView: NSView {
             let color: NSColor = switch word {
             case .passed: .systemGreen
             case .failed: .systemRed
-            case .checking: .secondaryLabelColor
+            case .checking, .connecting: .secondaryLabelColor
             }
             text(word.rawValue, body, hot ? .white : color, right: Self.right)
         case .login(let on, let word):

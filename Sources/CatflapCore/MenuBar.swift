@@ -16,13 +16,16 @@ public enum LoginState: Sendable {
 /// What the menu bar app runs: what `catflap serve` runs, in its own process.
 /// The isolation check runs first; until it passes no dispatcher exists, so
 /// no scheduler is asked for a job (invariant 6). A check that fails later
-/// stops every VM.
+/// stops every VM. One that only could not reach the internet stops none,
+/// starts no job, and runs again by itself.
 @MainActor public final class MenuBar<C: Clock> where C.Duration == Duration {
     public struct Parts: Sendable {
         public var supervisor: Supervisor
         public var clock: C
         /// Calls its argument with what it does now, in a few words.
         public var check: @Sendable (_ phase: @escaping @Sendable (String) -> Void) async throws -> CheckReport
+        /// Yields at each change of the Mac's network from the call on.
+        public var networkChanges: @Sendable () -> AsyncStream<Void>
         public var makeScheduler:
             @Sendable (
                 SchedulerSettings, Guest, _ accepts: [String], FreeSlots, _ token: String?,
@@ -50,6 +53,7 @@ public enum LoginState: Sendable {
         public init(
             supervisor: Supervisor, clock: C,
             check: @escaping @Sendable (_ phase: @escaping @Sendable (String) -> Void) async throws -> CheckReport,
+            networkChanges: @escaping @Sendable () -> AsyncStream<Void>,
             makeScheduler:
                 @escaping @Sendable (
                     SchedulerSettings, Guest, [String], FreeSlots, String?, @escaping @Sendable (String) -> Void
@@ -71,6 +75,7 @@ public enum LoginState: Sendable {
             self.supervisor = supervisor
             self.clock = clock
             self.check = check
+            self.networkChanges = networkChanges
             self.makeScheduler = makeScheduler
             self.loadSetup = loadSetup
             self.settingsFile = settingsFile
@@ -104,6 +109,8 @@ public enum LoginState: Sendable {
     private var isolationRows: [Isolation.Row] = []
     private var saving = false
     private var checkTask: Task<Void, Never>?
+    /// Waits to run the check again after one that could not reach the internet.
+    private var retry: Task<Void, Never>?
     private var paused = false
     private var loginFailed = false
     /// Set by `quit`: a check that ends after it starts nothing.
@@ -146,6 +153,10 @@ public enum LoginState: Sendable {
 
     /// The VMs' usage is asked at most this often, and only while the menu is open.
     public static var usageEvery: Duration { .seconds(2) }
+
+    /// A check that could not reach the internet runs again after this, if no
+    /// network change came first: a captive portal or an outage elsewhere makes none.
+    public static var recheckEvery: Duration { .seconds(120) }
 
     /// A second loss this soon after a relaunch stops relaunching.
     public static var relaunchWindow: TimeInterval { 600 }
@@ -211,7 +222,8 @@ public enum LoginState: Sendable {
     }
 
     /// Runs the check again, unless it runs now. A pass starts the schedulers
-    /// if they are not running; a failure stops them and every VM.
+    /// if they are not running; a failure stops them and every VM. One that
+    /// only could not reach the internet holds new jobs and runs again.
     public func recheck() {
         guard checkTask == nil, !quitting else { return }
         // Only a new process gets a new VM host.
@@ -220,9 +232,19 @@ public enum LoginState: Sendable {
             return
         }
         readToken()
+        runCheck()
+    }
+
+    /// `recheck` without the token's read: a retry must not bring back a
+    /// keychain prompt the owner denied.
+    private func runCheck() {
+        guard checkTask == nil, !quitting, !hostLost else { return }
+        retry?.cancel()
         check = .checking
         checkLines = []
         changed()
+        // From before the check, so a network that comes up during it counts.
+        let changes = parts.networkChanges()
         checkTask = Task {
             let report: CheckReport?
             do {
@@ -242,7 +264,20 @@ public enum LoginState: Sendable {
             }
             if let report, report.passed {
                 check = .passed
-                if dispatcher == nil && !quitting { startDispatcher(report) }
+                if let dispatcher {
+                    await dispatcher.setHeld(false)
+                } else if !quitting {
+                    startDispatcher(report)
+                }
+            } else if let report, report.isOffline {
+                check = .connecting
+                log("the isolation check could not reach the internet; no new job starts")
+                for line in checkLines { log(line) }
+                await dispatcher?.setHeld(true)
+                retry = Task {
+                    await nextTry(changes)
+                    if !Task.isCancelled { runCheck() }
+                }
             } else {
                 check = .failed
                 log("the isolation check failed; no job runs")
@@ -251,6 +286,17 @@ public enum LoginState: Sendable {
             }
             checkTask = nil
             changed()
+        }
+    }
+
+    /// Returns at the next network change, or after `recheckEvery`.
+    private func nextTry(_ changes: AsyncStream<Void>) async {
+        let clock = parts.clock
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in changes { return } }
+            group.addTask { try? await clock.sleep(for: Self.recheckEvery) }
+            await group.next()
+            group.cancelAll()
         }
     }
 
@@ -435,6 +481,7 @@ public enum LoginState: Sendable {
     public func willQuit() {
         quitting = true
         checkTask?.cancel()
+        retry?.cancel()
     }
 
     /// What to do once opening a fresh copy has finished.

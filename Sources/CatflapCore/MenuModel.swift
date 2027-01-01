@@ -172,6 +172,8 @@ public struct MenuModel: Sendable, Equatable {
 
     public enum CheckWord: String, Sendable {
         case checking = "Checking", passed = "Passed", failed = "Failed"
+        /// The check could not reach the internet, and runs again by itself.
+        case connecting = "Connecting"
     }
 
     public enum Action: String, Sendable {
@@ -211,7 +213,7 @@ public struct MenuModel: Sendable, Equatable {
         macBase: MacBase.Progress? = nil, kernel: String? = nil, macOS: String? = nil, now: Date
     ) {
         let blocked = !running && check == .failed
-        let checking = !running && !blocked
+        let checking = !running && check != .failed && check != .connecting
         let jobs = state.vms.count + state.queued.count
         // The schedulers not connected, each with its last problem if it has one.
         var down: [String?] = []
@@ -222,9 +224,13 @@ public struct MenuModel: Sendable, Equatable {
             ? .blocked
             : checking
                 ? .checking
-                : state.paused
-                    ? .paused
-                    : state.lowOnDisk
+                : !running
+                    ? .connecting
+                    : state.paused
+                        ? .paused
+                        : state.held
+                            ? .connecting
+                            : state.lowOnDisk
                         ? .lowOnDisk
                         : jobs > 0 ? .running : !configured ? .pending : down.isEmpty ? .waiting : .connecting
         problem = word == .connecting ? down.lazy.compactMap { $0 }.first : nil

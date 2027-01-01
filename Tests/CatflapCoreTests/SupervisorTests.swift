@@ -466,6 +466,15 @@ extension VMSuites {
             #expect(working.modes == ["prep", "run"])
         }
 
+        @Test func aCheckWhoseRelayEndedIsAnErrorNotADeadNetwork() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            var s = f.supervisor(FakeEngine(console: "probe public github.com:443 timeout\ncatflap-exit 0\n"))
+            #expect(try await s.check().outcome == .exited(0))
+            s.relay = URL(fileURLWithPath: "/usr/bin/true")
+            await #expect(throws: CatflapError.self) { _ = try await s.check() }
+        }
+
         @Test func aBaseOlderThanADayIsRebuiltAndPruned() async throws {
             let f = try Fixture()
             defer { f.remove() }

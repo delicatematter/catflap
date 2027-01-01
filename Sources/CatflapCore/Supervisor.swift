@@ -498,18 +498,19 @@ public struct Supervisor: Sendable {
     /// disk becomes the base only if it exits 0. Once the host is lost, every
     /// run fails with `hostLost`, a cancelled one too. With `bake`, the relay
     /// joins a stream to the guest's SSH port, and `bake` gets this end once
-    /// the VM runs.
+    /// the VM runs. With `needsRelay`, a relay that ended before its VM, as
+    /// one that failed its own test does, is an error, not a dead network.
     func runVM(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void = {},
         filled: @Sendable () -> Void = {}, system: (@Sendable (String) -> Void)? = nil,
-        bake: (@Sendable (FileHandle) -> Void)? = nil,
+        needsRelay: Bool = false, bake: (@Sendable (FileHandle) -> Void)? = nil,
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
         do {
             return try await runVMOnHost(
-                id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, system: system, bake: bake,
-                output: output)
+                id, request, bootLimit: bootLimit, limit: limit, started: started, filled: filled, system: system,
+                needsRelay: needsRelay, bake: bake, output: output)
         } catch {
             if loss.isLost { throw CatflapError.hostLost }
             throw error
@@ -519,7 +520,7 @@ public struct Supervisor: Sendable {
     private func runVMOnHost(
         _ id: UUID, _ request: VMRequest, bootLimit: @escaping @Sendable () async throws -> Void,
         limit: @escaping @Sendable () async throws -> Void, started: @Sendable () -> Void,
-        filled: @Sendable () -> Void, system: (@Sendable (String) -> Void)?,
+        filled: @Sendable () -> Void, system: (@Sendable (String) -> Void)?, needsRelay: Bool,
         bake: (@Sendable (FileHandle) -> Void)?,
         output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration)? {
@@ -579,6 +580,7 @@ public struct Supervisor: Sendable {
             let keep = request.mode.keepsDisk && code == 0
             if try await ask(.ignore, { try await host.finish(id, keepBase: keep) }) { filled() }
             try Task.checkCancellation()
+            if needsRelay, relay.hasEnded { throw CatflapError("the relay ended before its VM") }
             return (code.map(Outcome.exited) ?? .noExitCode, startedAfter)
         case .success(.timedOut):
             if try await ask(.ignore, { try await host.finish(id, keepBase: false) }) { filled() }

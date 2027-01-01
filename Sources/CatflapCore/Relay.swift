@@ -79,6 +79,12 @@ final class Relay: Sendable {
         lifeline = pipeFDs[1]
     }
 
+    /// The relay ended by itself. Leaves it for `stop` to reap.
+    var hasEnded: Bool {
+        var info = siginfo_t()
+        return waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid == pid
+    }
+
     func stop() {
         guard stopped.withLock({ was in defer { was = true }; return !was }) else { return }
         close(lifeline)

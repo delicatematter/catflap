@@ -2,9 +2,11 @@ import AppKit
 import CoreServices
 import CatflapCore
 import CatflapMenu
+import Network
 import ServiceManagement
 import SystemConfiguration
 import SwiftUI
+import os
 
 /// Start at Login, by `SMAppService.mainApp`.
 struct LoginItem: LoginSwitch {
@@ -19,6 +21,21 @@ struct LoginItem: LoginSwitch {
     func set(_ on: Bool) throws {
         if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         if state == .approve { SMAppService.openSystemSettingsLoginItems() }
+    }
+}
+
+/// Each change of the Mac's network path until the stream is dropped.
+func networkChanges() -> AsyncStream<Void> {
+    AsyncStream(bufferingPolicy: .bufferingNewest(1)) { changes in
+        let monitor = NWPathMonitor()
+        // The first call tells the path of now, and a later one may repeat it.
+        let last = OSAllocatedUnfairLock<NWPath?>(initialState: nil)
+        monitor.pathUpdateHandler = { path in
+            let old = last.withLock { was in defer { was = path }; return was }
+            if let old, old != path { changes.yield() }
+        }
+        changes.onTermination = { _ in monitor.cancel() }
+        monitor.start(queue: .global())
     }
 }
 
@@ -65,6 +82,7 @@ struct LoginItem: LoginSwitch {
         let bar = MenuBar(
             .init(
                 supervisor: supervisor, clock: ContinuousClock(), check: { try await supervisor.check(phase: $0) },
+                networkChanges: { networkChanges() },
                 makeScheduler: { try makeScheduler($0, guest: $1, accepts: $2, slots: $3, memory: memory, token: $4, log: $5) },
                 loadSetup: { try SetupScript.load($0, from: Supervisor.bundledSetupScripts) },
                 settingsFile: .inContainer(), token: GitHubCredential(), login: LoginItem(), notifier: SystemNotifier(), relaunch: { [weak self] in self?.relaunch(afterLoss: $0) },

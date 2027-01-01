@@ -21,7 +21,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Mac's networks | `deny.onLink` | The whole prefix of each of the Mac's interfaces, read at each dial. Refused whatever its range. |
 | Way out | `deny.wayOut` | The interface and gateway of the Mac's default route, or of a VPN that takes the whole internet. A relay connection leaves only through it. |
 | Gateway | `gatewayIP` | The relay's own address inside the VM's network. It serves no service. |
-| Check | `catflap check`, `Supervisor.check`, `CheckReport` | The isolation check: a probe VM tries to reach the Mac and local targets, and the check passes only if all are refused ([check.md](check.md)). |
+| Check | `catflap check`, `Supervisor.check`, `CheckReport` | The isolation check: a probe VM tries to reach the Mac and local targets, and the check passes only if all are refused. One that only could not reach the internet could not test ([check.md](check.md)). |
 | Probe | `CheckReport.Probe`, `guest/probe.sh` | One try inside the check. A local probe must be refused, a public probe must connect, a guest probe checks the VM's own devices, and a host probe checks the VM host's sandbox. |
 | Run folder | `RunFolder`, `catflap-<uuid>` | A folder in the VM host's temporary folder that holds one VM's disk files. Locked while its run is alive. |
 | Disk | `Disk`, `BootSpec.disks` | A file the VM sees as a virtio block device, writable or read-only at the device. |
@@ -80,6 +80,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Job submenu | `JobMenu` | A starting or running job's submenu: Show Log and Stop Job, the only way the menu stops a job ([menubar.md](menubar.md)). |
 | Usage | `VMUsage`, `UsageMeter`, `VMProcess` | A VM's CPU cores and memory in use, as the Mac counts its process. Asked only while the menu is open ([menubar.md](menubar.md)). |
 | Connection | `Connection` | Whether a scheduler can hand over jobs now: connected, or not connected with its last problem ([scheduler.md](scheduler.md)). |
+| Held | `Dispatcher.setHeld` | No job starts, a queued one included, because the last check could not reach the internet; running VMs go on ([check.md](check.md)). |
 | Pause | `Dispatcher.setPaused` | No scheduler is asked for an offer; running VMs go on. |
 | Disk reserve | `DiskReserve` | What the running jobs and a macOS base build may still write to the Mac's disk. One count for all of them ([limits.md](limits.md)). |
 | Low on disk | `Dispatcher.State.lowOnDisk` | A scheduler is asked for no offer until the Mac's disk has room for one more VM ([limits.md](limits.md)). |
