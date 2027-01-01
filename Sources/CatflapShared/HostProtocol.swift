@@ -77,7 +77,7 @@ package struct FreeDisk: Sendable, Equatable {
 /// One VM the app asks the VM host for.
 package struct VMRequest: Sendable, Equatable {
     package var mode: GuestMode
-    /// In the `mac` modes, the macOS build.
+    /// In the `mac` modes, the macOS build. Unused in `check`, whose base is blank.
     package var image: String
     /// The setup script's content: with the image, it names the base. For
     /// `macSetup`, the bake script's digest, which the sealed base records.
@@ -145,7 +145,7 @@ extension Duration {
     }
 }
 
-/// A job or check VM was asked for while its base is missing or stale.
+/// A job VM was asked for while its base is missing or stale.
 package struct NoBase: Error {
     package init() {}
 }
@@ -155,7 +155,7 @@ package struct NoBase: Error {
 /// disks, and the app holds the relay, the console and the clock.
 package protocol VMHost: Sendable {
     /// Boots VM `id` on the given network and console. A prep VM holds the
-    /// base store's lock until `finish`; a job or check VM, until it runs.
+    /// base store's lock until `finish`; a job VM, until it runs.
     /// Cancelling ends the boot and leaves nothing.
     func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted
     /// True once the VM has stopped; false if it still runs after
@@ -208,8 +208,9 @@ public struct Probe: Sendable, Equatable {
 
     public var kind: Kind
     public var target: String
-    /// TCP: open, refused or timeout. UDP: answer or no-answer. Names:
-    /// unresolved if the public name did not resolve. Guest: ok or the
+    /// TCP: open, refused, unreachable, no-answer where silence is right,
+    /// timeout where it is not, or failed for anything else, like a name that
+    /// did not resolve. UDP: answer or no-answer. Guest: ok or the
     /// devices found; refused, accepted, or unreadable if it could not try.
     /// Host: the entitlement names, then denied, open or failed. Links: what
     /// the binary holds that it must not, or none.

@@ -5,7 +5,7 @@
 # Disks by mode, in device order:
 #   prep:  vda new base (written here), vdb config
 #   run:   vda base (read-only), vdb scratch, vdc config (read-only)
-#   check: vda base (read-only), vdb scratch, vdc config (read-only)
+#   check: as run, with a blank base
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # shellcheck disable=SC3040 # the guest shell is busybox ash, which has pipefail
 set -o pipefail
@@ -30,8 +30,6 @@ config() {
 	# shellcheck disable=SC2034 # magic line is read and dropped
 	{ read -r magic && read -r n && head -c "$n"; } <"$1"
 }
-# Tools a base carries for job and check VMs, so they download nothing at boot.
-base_tools() { cp -a /base/tools/. /; }
 # What a container runtime adds to an image: localhost, /dev/fd and its kin,
 # /dev/shm. /tmp goes on the scratch disk, which is larger than memory.
 # Call after the job root's /dev is mounted.
@@ -129,7 +127,8 @@ prep)
 	;;
 run)
 	setup mount -o ro /dev/vda /base
-	base_tools
+	# Tools the base carries, so a job VM downloads nothing at boot.
+	cp -a /base/tools/. /
 	setup mkfs.ext4 -q /dev/vdb
 	setup mount /dev/vdb /scratch
 	mkdir -p /scratch/upper /scratch/work
@@ -170,11 +169,7 @@ run)
 	finish $?
 	;;
 check)
-	setup mount -o ro /dev/vda /base
-	base_tools
-	config /dev/vdc >/tmp/config || finish 125
-	# shellcheck disable=SC1091 # written just above
-	(set -a && . /tmp/config && exec bash /probe.sh)
+	sh /probe.sh
 	finish $?
 	;;
 esac

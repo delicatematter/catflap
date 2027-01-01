@@ -311,3 +311,46 @@ struct NamespaceRoot {
         #expect(String(decoding: console, as: UTF8.self) == "\ncatflap-exit 3\n")
     }
 }
+
+/// `tcp` of the Linux probe script, with a stand-in `nc` that prints what
+/// busybox's was measured to print and exits as it did.
+@Suite struct GuestProbeTests {
+    func result(_ said: String, _ code: Int, silent: Bool = false) throws -> String {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let probe = try String(contentsOf: repo.appending(path: "guest/probe.sh"), encoding: .utf8)
+        guard let start = probe.range(of: "tcp() {"),
+            let end = probe.range(of: "\n}\n", range: start.upperBound..<probe.endIndex)
+        else { throw CatflapError("no tcp in the probe script") }
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+        sh.arguments = [
+            "-c",
+            "nc() { echo \"\(said)\" >&2; return \(code); }\n" + String(probe[start.lowerBound..<end.upperBound])
+                + "tcp local private 10.0.0.1 22 \(silent ? "silent" : "")\n",
+        ]
+        let out = Pipe()
+        sh.standardOutput = out
+        try sh.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        sh.waitUntilExit()
+        let line = String(decoding: data, as: UTF8.self)
+        #expect(line.hasPrefix("probe local private:22 ") && line.hasSuffix("\n"))
+        return line.split(separator: " ").last.map { $0.trimmingCharacters(in: .newlines) } ?? ""
+    }
+
+    @Test func eachWayAConnectionEndsHasItsOwnResult() throws {
+        #expect(try result("10.0.0.1 (10.0.0.1:22) open", 0) == "open")
+        #expect(try result("nc: 10.0.0.1 (10.0.0.1:22): Connection refused", 1) == "refused")
+        #expect(try result("nc: 10.0.0.1 (10.0.0.1:22): Operation timed out", 1) == "timeout")
+        #expect(try result("nc: 10.0.0.1 (10.0.0.1:22): Operation timed out", 1, silent: true) == "no-answer")
+    }
+
+    /// Or a check whose VM has no route, no names or no `nc` would pass its local probes.
+    @Test func aTryThatNeverReachedTheRelayIsNotARefusal() throws {
+        for said in ["nc: bad address 'github.com'", "nc: 10.0.0.1 (10.0.0.1:22): Host is unreachable", "sh: nc: not found", ""] {
+            #expect(try result(said, 1) == "failed", "\(said)")
+            #expect(try result(said, 1, silent: true) == "failed", "\(said)")
+        }
+    }
+}

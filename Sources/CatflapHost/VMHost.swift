@@ -119,34 +119,41 @@ actor VMHostCore: VMHost {
         if [.macInstall, .macSetup, .mac, .macGPU, .macCheck].contains(request.mode) {
             return try await startMac(id, request, network: network, console: console)
         }
-        try validateImage(request.image)
-        let lock = try await bases.lock()
-        sessions[id]?.lock = lock
-        let base = bases.url(for: request.image, setup: request.setup)
         let prep = request.mode == .prep
-        if prep && bases.isFresh(base) { return .fresh }
-        if !prep && !bases.isFresh(base) { throw NoBase() }
+        var stored: URL?
+        // The check reads nothing from its base, so it gets a blank one below
+        // and waits for no download.
+        if request.mode != .check {
+            try validateImage(request.image)
+            let lock = try await bases.lock()
+            sessions[id]?.lock = lock
+            let base = bases.url(for: request.image, setup: request.setup)
+            if prep && bases.isFresh(base) { return .fresh }
+            if !prep && !bases.isFresh(base) { throw NoBase() }
+            stored = base
+        }
 
         let folder = try RunFolder(in: stateDirectory)
         sessions[id]?.folder = folder
         let config = try folder.makeConfig(request.config)
         let disks: [Disk]
-        let unlinked: [URL]
-        if prep {
+        var unlinked = [config.url]
+        if prep, let stored {
             // Written in the run folder and moved into the store only on success, so a
             // half-written base is never used, and a crash leaves it to the sweep.
             let disk = try folder.makeDisk(name: "base.img", gib: VMRequest.prepDiskGiB)
-            sessions[id]?.store = (disk, base)
+            sessions[id]?.store = (disk, stored)
             disks = [Disk(url: disk, readOnly: false), Disk(url: config.url, readOnly: true)]
-            unlinked = [config.url]
         } else {
             let scratch = try folder.makeDisk(name: "scratch.img", gib: request.diskGiB)
             sessions[id]?.scratch = try ScratchDisk(url: scratch)
             if request.mode == .run { sessions[id]?.config = config }
+            unlinked.append(scratch)
+            let base = try stored ?? folder.makeDisk(name: "base.img", gib: 1)
+            if stored == nil { unlinked.append(base) }
             disks = [
                 Disk(url: base, readOnly: true), Disk(url: scratch, readOnly: false), Disk(url: config.url, readOnly: true),
             ]
-            unlinked = [scratch, config.url]
         }
         try Task.checkCancellation()
         let machine = try await engine.boot(
@@ -163,7 +170,7 @@ actor VMHostCore: VMHost {
         try config.fill()
         try Task.checkCancellation()
         // Held until now, so no build replaces the base before the VM has it open.
-        if !prep { lock.release() }
+        if !prep { sessions[id]?.lock?.release() }
         return .running
     }
 

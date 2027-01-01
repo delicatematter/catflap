@@ -8,7 +8,7 @@ The probes:
 
 - The guest sees exactly one network card, three disks, a console and an entropy device. Writes to the base and config disks are refused.
 - TCP to `10.0.0.1:22`, `100.100.100.100:53` and `169.254.169.254:80` is refused. `127.0.0.1:22` gets no connection.
-- `github.com:443` and `api.github.com:443` connect. Jobs need both, so the check contacts nobody else for them.
+- `github.com:443` and `api.github.com:443` connect. Jobs need both, and the probe VM contacts nobody else.
 - The VM host's entitlements are exactly `app-sandbox` and `virtualization`, and its own TCP try is denied.
 - Neither binary holds the other side's code.
 - No run folder or relay is left.
@@ -47,9 +47,15 @@ A relay stopped by hand, its run killed, was named by `catflap check` as `leftov
 **Because:** [invariant 7](../../INVARIANTS.md). A try from the app would show nothing about the VM host. A guest's console never gives a host probe, so a job cannot print one. Measured: with `network.client` added to the VM host by hand, the entitlements probe and the network probe both fail, and `serve` starts nothing.
 
 ### The guest checks its own devices
-**Chose:** the probe VM has the same devices as a job VM, with a base of `alpine:3`. It checks that its virtio devices are exactly one network card, three disks, a console and an entropy device. It also tries to write a sector of the base and of the config disk after `blockdev --setrw`. Each guest probe must give its own expected result: `devices ok`, and `refused` for each write. A probe that could not try reports `unreadable`, which fails.
+**Chose:** the probe VM has the same devices as a job VM. It checks that its virtio devices are exactly one network card, three disks, a console and an entropy device. It also tries to write a sector of the base and of the config disk after `blockdev --setrw`. Each guest probe must give its own expected result: `devices ok`, and `refused` for each write. A probe that could not try reports `unreadable`, which fails.
 **Over:** trusting the `BootSpec`.
 **Because:** these are a job's devices. With the base attached writable, or one device more, the check fails.
+
+### The check downloads nothing
+**Chose:** the probe VM boots with a blank base, attached read-only as a job's is. `probe.sh` uses only the busybox in the initrd.
+**Over:** a base built from a small image, with tools from Alpine's servers.
+**Because:** no job runs until the check passes. With a base built each day, a registry or package server that was down or blocked stopped every job. Busybox's `nc` names why a connection failed, so a name that did not resolve or a missing route reads `failed`, not `refused`.
+**Given up:** the check no longer shows that a base can be built and mounted. A job's own prep shows that.
 
 ### The check scans no ports
 **Chose:** the relay says whether it refuses the Mac's addresses. The VM tries a few fixed local addresses, to show that its traffic goes through the relay.

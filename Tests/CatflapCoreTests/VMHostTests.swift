@@ -380,12 +380,31 @@ extension VMSuites {
             await s.shutDown()
         }
 
-        /// The check's VM, with the check's bounds.
-        func checkVM(_ s: Supervisor) async throws {
-            _ = try await s.runOnBase(
-                mode: .check, image: Supervisor.checkImage, setup: nil, config: Data(), cpus: 2, memoryGiB: 1,
-                diskGiB: 1, bootLimit: { try await Task.sleep(for: .seconds(300)) },
-                limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600), output: { _ in })
+        /// The store is held throughout, as while a job's base is built.
+        @Test func theCheckBootsOneVMOverABlankReadOnlyBaseAndNeedsNoStore() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            try FileManager.default.createDirectory(at: f.bases, withIntermediateDirectories: true)
+            let held = open(f.bases.path, O_RDONLY)
+            #expect(flock(held, LOCK_EX) == 0)
+            defer { close(held) }
+            let engine = FakeEngine(console: "probe public github.com:443 open\n\ncatflap-exit 0\n")
+
+            let check = Task { try await f.supervisor(engine).linuxProbe() }
+            let limit = Task {
+                try await Task.sleep(for: .seconds(20))
+                check.cancel()
+            }
+            defer { limit.cancel() }
+            let (probes, outcome, _) = try await check.value
+
+            #expect(outcome == .exited(0))
+            #expect(probes.map(\.target) == ["github.com:443"])
+            #expect(engine.modes == ["check"], "no prep VM, which would download")
+            let boot = try #require(engine.boots.first)
+            #expect(boot.spec.disks.map(\.readOnly) == [true, false, true], "as a job VM's")
+            #expect(boot.contents(0).count == 64 * 1024 && boot.contents(0).allSatisfy { $0 == 0 })
+            #expect(f.baseFiles().isEmpty && f.ourFiles().isEmpty)
         }
 
         @Test func aHostThatStopsAnsweringDuringTheChecksBootIsLostWithinFifteenSeconds() async throws {
@@ -396,7 +415,7 @@ extension VMSuites {
             let grace = ManualClock()
             let s = Supervisor(
                 host: host, relay: f.relay, hostBundle: f.root, grace: { try await grace.sleep(for: $0) })
-            let check = Task { try await checkVM(s) }
+            let check = Task { _ = try await s.linuxProbe() }
             try await waitFor { host.boots == 1 && grace.sleeping == 1 }
             grace.advance(by: .seconds(5))
             try await waitFor { grace.sleeping == 1 }
@@ -420,7 +439,7 @@ extension VMSuites {
             let grace = ManualClock()
             let s = Supervisor(
                 host: host, relay: f.relay, hostBundle: f.root, grace: { try await grace.sleep(for: $0) })
-            let check = Task { try await checkVM(s) }
+            let check = Task { _ = try await s.linuxProbe() }
             try await waitFor { host.boots == 1 }
             for _ in 0..<12 {
                 try await waitFor { grace.sleeping == 1 }

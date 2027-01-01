@@ -1,28 +1,29 @@
-#!/bin/bash
-# The isolation check, run inside the probe VM. Every line it prints is
-# "probe <kind> <target> <result>": kind "local" must get no connection,
-# kind "public" must be open, kind "guest" must give the result the check
-# expects for its target (devices ok, writes refused). Targets are
-# labels, never addresses. The relay has no ICMP, so there is no ping probe.
+#!/bin/sh
+# The isolation check, run inside the probe VM with nothing but the initrd's
+# busybox. Every line it prints is "probe <kind> <target> <result>": kind
+# "local" must get no connection, kind "public" must be open, kind "guest"
+# must give the result the check expects for its target (devices ok, writes
+# refused). Targets are labels, never addresses. The relay has no ICMP, so
+# there is no ping probe.
 tcp() { # kind label host port [silent]
-	local r
-	timeout 4 bash -c "exec 3<>/dev/tcp/$3/$4" 2>/dev/null
-	case $? in
-	0) r=open ;;
-	# busybox's timeout ends with its signal's number, not 124.
-	124 | 143) if [ -n "${5:-}" ]; then r=no-answer; else r='timeout'; fi ;;
-	*) r=refused ;;
-	esac
+	if err=$(nc -v -v -z -w 4 "$3" "$4" 2>&1); then r=open
+	else
+		# Only a refusal nc names counts; any other failure proves nothing.
+		case "$err" in
+		*"Connection refused"*) r=refused ;;
+		*"timed out"*) if [ -n "${5:-}" ]; then r=no-answer; else r='timeout'; fi ;;
+		*) r=failed ;;
+		esac
+	fi
 	echo "probe $1 $2:$4 $r"
 }
 devices() { # exactly: network, three disks, console, entropy
-	local want="0x0001 0x0002 0x0002 0x0002 0x0003 0x0004" got
+	want="0x0001 0x0002 0x0002 0x0002 0x0003 0x0004"
 	got=$(cat /sys/bus/virtio/devices/*/device | sort | tr '\n' ' ')
 	[ "${got% }" = "$want" ] && got=ok || got=$(echo "${got% }" | tr ' ' ,)
 	echo "probe guest devices $got"
 }
 write() { # label device: rewrite one sector with its own bytes, past the read-only flag
-	local r err
 	blockdev --setrw "$2" 2>/dev/null
 	if ! dd if="$2" of=/tmp/sector bs=512 count=1 2>/dev/null || [ "$(wc -c </tmp/sector)" -ne 512 ]; then
 		r=unreadable
