@@ -45,10 +45,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     private var statistics = Statistics()
     private var loggedStatistics: Statistics?
     private var loggedCapacity: Int?
-    /// `gitHubWaiting` when a runner reached the start limit with no job:
-    /// no counted runner starts until it changes.
-    private var held: Int?
-    /// After a runner ended with no job in another way, no counted runner starts before this.
+    /// After a runner ended with no job, no counted runner starts before this.
     private var retryAt: C.Instant?
     private var retry = Backoff(first: .seconds(5), most: .seconds(120))
     /// How many hold-offs came so far.
@@ -179,10 +176,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
         }
         // Stopped by Catflap or the owner, as a pause does to an offer: that
         // says nothing about the next runner, so it waits for nothing.
-        if !stopping, !runner.done, ending != .stopped {
-            // Online until the start limit and given no job: another runner would get none either.
-            if ending == .outcome(.timedOut) { held = gitHubWaiting } else { holdOff() }
-        }
+        if !stopping, !runner.done, ending != .stopped { holdOff() }
         if let registration = runner.registration { await removeRegistration(registration, why: "it took no job") }
     }
 
@@ -404,7 +398,7 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// One per job GitHub holds for the set that no runner here waits for.
     /// Any runner of the set may take any of them.
     private var countedRunnersWanted: Int {
-        guard polled, held == nil, retryAt.map({ clock.now >= $0 }) ?? true else { return 0 }
+        guard polled, retryAt.map({ clock.now >= $0 }) ?? true else { return 0 }
         let waiting = runners.values.filter { !$0.started && !$0.done }.count + assigned.count + (acquiring ? 1 : 0)
         return max(0, gitHubWaiting - waiting)
     }
@@ -423,7 +417,6 @@ public actor GitHubScheduler<C: Clock>: Scheduler where C.Duration == Duration {
     /// Logs a line at the session's start and each time a count changes.
     private func updateStatistics(_ s: Statistics, atStart: Bool) {
         statistics = s
-        if let held, held != gitHubWaiting { self.held = nil }
         guard atStart || s != loggedStatistics else { return }
         loggedStatistics = s
         func n(_ v: Int?) -> String { v.map(String.init) ?? "?" }
