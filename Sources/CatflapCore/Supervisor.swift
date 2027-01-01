@@ -408,7 +408,7 @@ public struct Supervisor: Sendable {
                 output: output)
         }
         return try await runOnBase(
-            id: id, mode: .run, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
+            id: id, image: job.image, setup: job.setup, config: Data(script.utf8), cpus: job.cpus,
             memoryGiB: job.memoryGiB, diskGiB: job.diskGiB, bootLimit: bootLimit, limit: limit, lifetime: lifetime,
             prepared: prepared, started: started, filled: filled, system: system, output: output
         ).0
@@ -441,19 +441,19 @@ public struct Supervisor: Sendable {
     /// user in and runs the script in that desktop session.
     static let gpuLine = "#catflap-gpu"
 
-    /// Boots a job or check VM over the image's base, building the base first if
+    /// Boots a job VM over the image's base, building the base first if
     /// the host has none fresh. The build has its own bounds.
     func runOnBase(
-        id: UUID = UUID(), mode: GuestMode, image: String, setup: SetupScript?, config: Data, cpus: Int,
+        id: UUID, image: String, setup: SetupScript?, config: Data, cpus: Int,
         memoryGiB: Int, diskGiB: Int,
         bootLimit: @escaping @Sendable () async throws -> Void, limit: @escaping @Sendable () async throws -> Void,
-        lifetime: Duration, preparing: @Sendable () -> Void = {}, prepared: @Sendable () -> Void = {},
+        lifetime: Duration, prepared: @Sendable () -> Void = {},
         started: @escaping @Sendable () -> Void = {}, filled: @escaping @Sendable () -> Void = {},
         system: (@Sendable (String) -> Void)? = nil, output: @escaping @Sendable (Data) -> Void
     ) async throws -> (Outcome, started: Duration) {
         try validateImage(image)
         let request = VMRequest(
-            mode: mode, image: image, setup: setup?.content, config: config, cpus: cpus, memoryGiB: memoryGiB,
+            mode: .run, image: image, setup: setup?.content, config: config, cpus: cpus, memoryGiB: memoryGiB,
             diskGiB: diskGiB, lifetime: lifetime + Self.hostMargin)
         let attempt = {
             guard
@@ -466,7 +466,6 @@ public struct Supervisor: Sendable {
         do {
             return try await attempt()
         } catch is NoBase {
-            preparing()
             try await prepare(image, setup: setup)
             prepared()
             return try await attempt()

@@ -145,10 +145,6 @@ extension Probe {
 }
 
 extension Supervisor {
-    /// The probe VM boots like a job VM, scratch disk included, so the devices
-    /// it checks are a job's. A small image keeps its prep short.
-    static let checkImage = "alpine:3"
-
     /// `phase` hears in a few words what the check does now.
     public func check(phase: @escaping @Sendable (String) -> Void = { _ in }) async throws -> CheckReport {
         let hostProbes =
@@ -158,19 +154,28 @@ extension Supervisor {
                 CheckReport.Probe(kind: .app, target: "links", result: Self.appLinks(Bundle.main.executableURL)),
             ]
             + (try await probe())
-        let text = Buffer()
-        let testing = { @Sendable in phase("Testing a Linux VM") }
-        testing()
-        let (outcome, started) = try await runOnBase(
-            mode: .check, image: Self.checkImage, setup: nil, config: Data(), cpus: 2, memoryGiB: 1,
-            diskGiB: 1, bootLimit: { try await Task.sleep(for: .seconds(300)) },
-            limit: { try await Task.sleep(for: .seconds(300)) }, lifetime: .seconds(600),
-            preparing: { phase("Preparing \(Self.checkImage)") }, prepared: testing, output: { text.append($0) })
+        phase("Testing a Linux VM")
+        let (linux, outcome, started) = try await linuxProbe()
         let mac = try await macProbe(starting: { phase("Testing a macOS VM") })
         return CheckReport(
-            probes: hostProbes + CheckReport.parse(String(decoding: text.data, as: UTF8.self))
-                + (mac?.probes ?? []),
+            probes: hostProbes + linux + (mac?.probes ?? []),
             outcome: outcome, macOutcome: mac?.outcome, startSeconds: started / .seconds(1), leftovers: try await leftovers())
+    }
+
+    /// The probe VM boots like a job VM, scratch disk included, so the devices
+    /// it checks are a job's. Its base is blank, so nothing is downloaded for it.
+    func linuxProbe() async throws -> (probes: [CheckReport.Probe], outcome: Outcome, started: Duration) {
+        let text = Buffer()
+        let limit: Duration = .seconds(300)
+        let request = VMRequest(
+            mode: .check, image: "", setup: nil, config: Data(), cpus: 2, memoryGiB: 1, diskGiB: 1,
+            lifetime: limit * 2 + Self.hostMargin)
+        guard
+            let (outcome, started) = try await runVM(
+                UUID(), request, bootLimit: { try await Task.sleep(for: limit) }, limit: { try await Task.sleep(for: limit) },
+                output: { text.append($0) })
+        else { throw CatflapError("the VM host started no VM") }
+        return (CheckReport.parse(String(decoding: text.data, as: UTF8.self)), outcome, started)
     }
 
     /// The app's macOS probe script; nil outside the signed app.

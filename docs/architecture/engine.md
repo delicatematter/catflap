@@ -9,7 +9,7 @@ Code: `Sources/CatflapHost/`, `Supervisor.swift`, `guest/`. VMs run in the VM ho
 **Revisit if:** a job needs something from the Mac at run time that a disk given at boot cannot carry.
 
 ### A prep VM builds each image's base disk
-**Chose:** a prep VM runs our fixed init. It pulls the image through the relay with `crane export` onto a new disk and writes the image's environment beside it. It also copies in the few Alpine tools that job and check VMs need, so they download nothing at boot.
+**Chose:** a prep VM runs our fixed init. It pulls the image through the relay with `crane export` onto a new disk and writes the image's environment beside it. It also copies in the few Alpine tools that job VMs need, so they download nothing at boot.
 **Over:** the Mac pulling or unpacking images, or every job VM pulling its own image.
 **Because:** the Mac never parses image layers, and a second run of an image starts its command with no download. A reference may hold only `A-Z a-z 0-9 . _ : / @ + -`, may not start with `-`, and is at most 512 bytes. Anything else is refused before a VM starts, since crane takes it as an argument and errors print it. Measured with `rust:1-slim`: the command started 8.1 s after the first `catflap run`, and 0.3 s after the second.
 **Given up:** the first run of an image waits for the prep VM.
