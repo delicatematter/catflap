@@ -939,20 +939,19 @@ extension VMSuites {
             await g.shutDown()
         }
 
-        @Test func aCountedRunnerGivenNoJobByTheStartLimitStartsNoneAgainUntilTheCountChanges() async throws {
-            let g = try GitHubServed(maxVMs: 2) { $0.assignWithoutMessage([101]) }
-            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
-            g.clock.advance(by: .seconds(5 * 60))
-            try await waitFor { g.github.removedRunners == [1] }
-            g.github.push([])
-            try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 1, "the same count")
-
-            g.github.assignWithoutMessage([102])
-            g.github.push([])
-            try await waitFor { g.jobBoots.count == 3 }
-            try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 3, "one per job the new count holds")
+        /// A runner that cannot reach GitHub tries until the start limit, and its job still waits.
+        @Test func aCountedRunnerGivenNoJobByTheStartLimitIsStartedAgainAfterAPauseThatGrows() async throws {
+            let g = try GitHubServed { $0.assignWithoutMessage([101]) }
+            for (n, pause) in [(1, 5), (2, 10)] {
+                try await waitFor { g.jobBoots.count == n && g.clock.sleeping == 2 }
+                g.clock.advance(by: .seconds(5 * 60))
+                try await waitFor { g.github.removedRunners.count == n }
+                g.clock.advance(by: .seconds(pause - 1))
+                try await g.waitForPolls(3)
+                #expect(g.jobBoots.count == n)
+                g.clock.advance(by: .seconds(1))
+                try await waitFor { g.jobBoots.count == n + 1 }
+            }
             await g.shutDown()
         }
 
@@ -1198,7 +1197,7 @@ extension VMSuites {
         }
 
         /// A VM once waited 5 minutes for no job and ended as Timeout.
-        @Test func aVMWhoseRunnerGetsNoJobIsStoppedAtTheStartLimitAndNoneStartsInItsPlace() async throws {
+        @Test func aVMWhoseRunnerGetsNoJobIsStoppedAtTheStartLimitAndNoneStartsAtOnceInItsPlace() async throws {
             let g = try GitHubServed()
             g.github.push([g.github.job("JobAssigned", 101)])
             try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
@@ -1210,7 +1209,7 @@ extension VMSuites {
             #expect(g.github.removedRunners == [1])
             g.github.push([])
             try await g.waitForPolls(3)
-            #expect(g.jobBoots.count == 1, "the job is still in the statistics, but no message names it again")
+            #expect(g.jobBoots.count == 1, "the job is still in the statistics, and the next runner waits")
             await g.shutDown()
         }
 
