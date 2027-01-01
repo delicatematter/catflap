@@ -628,22 +628,20 @@ extension VMSuites {
             let files = try made.startBuilding("26C62")
             for url in [files.disk, files.auxiliary, files.hardwareModel, files.machineIdentifier] { try Data("x".utf8).write(to: url) }
             try made.seal("26C62")
-            let targets = Supervisor.ProbeTargets(
-                addresses: [MacAddress(label: "mac-if1", ip: "192.0.2.1")], router: { _ in nil }, listening: { _ in [80] })
             let good = """
-                probe local macos/mac-if1:80 refused
+                probe local macos/private:22 refused
                 probe public macos/github.com:443 open
-                probe public macos/1.1.1.1:443 open
+                probe public macos/api.github.com:443 open
 
                 """
             m.engine.cloneLine = good + "catflap-exit 0\n"
-            #expect(try await m.supervisor.newBaseFailures("26C62", targets: targets, script: "probe").isEmpty)
+            #expect(try await m.supervisor.newBaseFailures("26C62", script: "probe").isEmpty)
             m.engine.cloneLine = good.replacingOccurrences(of: "refused", with: "open") + "catflap-exit 0\n"
-            #expect(try await !m.supervisor.newBaseFailures("26C62", targets: targets, script: "probe").isEmpty)
+            #expect(try await !m.supervisor.newBaseFailures("26C62", script: "probe").isEmpty)
             m.engine.cloneLine = "catflap-exit 0\n"
-            #expect(try await !m.supervisor.newBaseFailures("26C62", targets: targets, script: "probe").isEmpty)
+            #expect(try await !m.supervisor.newBaseFailures("26C62", script: "probe").isEmpty)
             await #expect(throws: CatflapError.self) {
-                _ = try await m.supervisor.newBaseFailures("26C62", targets: targets, script: nil)
+                _ = try await m.supervisor.newBaseFailures("26C62", script: nil)
             }
         }
 
@@ -653,14 +651,13 @@ extension VMSuites {
             defer { m.remove() }
             try sealFakeBase(m.fixture)
             let slots = m.supervisor.macSlots
-            let targets = Supervisor.ProbeTargets(addresses: [], router: { _ in nil }, listening: { _ in [] })
             #expect(slots.take() && slots.take())
-            #expect(try await m.supervisor.macProbe(targets, script: "probe") == nil)
+            #expect(try await m.supervisor.macProbe(script: "probe") == nil)
             #expect(m.engine.boots.isEmpty)
 
             slots.give()
             m.engine.cloneHangs = true
-            let probe = Task { try await m.supervisor.macProbe(targets, script: "probe") }
+            let probe = Task { try await m.supervisor.macProbe(script: "probe") }
             try await waitFor { m.engine.boots.count == 1 }
             #expect(slots.free == 0)
             probe.cancel()

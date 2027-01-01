@@ -35,7 +35,9 @@ cp "$bin/catflap-vmhost" "$host/Contents/MacOS/catflap-vmhost"
 # The debug symbols hold the paths of the build folder, and with them the
 # account name of whoever builds it.
 xcrun strip -S "$app/Contents/MacOS/catflap" "$host/Contents/MacOS/catflap-vmhost"
-(cd relay && CGO_ENABLED=0 "$go" build -trimpath -o "../$app/Contents/MacOS/catflap-relay" .)
+# cgo: the relay asks the Mac's resolver through its C interface.
+export CGO_ENABLED=1 CC="xcrun clang" CGO_CFLAGS="-O2 -mmacosx-version-min=26.0" CGO_LDFLAGS="-mmacosx-version-min=26.0"
+(cd relay && "$go" build -trimpath -ldflags "-s -w" -o "../$app/Contents/MacOS/catflap-relay" .)
 
 cp "$kernel" "$host/Contents/Resources/kernel"
 # The menu shows it; the kernel is an uncompressed arm64 Image, so its banner is plain text.
@@ -66,7 +68,7 @@ cp "$apache_text" "$licenses/Apache-2.0.txt"
 # packages the relay uses. A module with none stops the build.
 (
 	cd relay
-	CGO_ENABLED=0 "$go" list -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}|{{$.Dir}}{{end}}' . | sort -u >../build/relay-packages
+	"$go" list -deps -f '{{with .Module}}{{.Path}}|{{.Dir}}|{{$.Dir}}{{end}}' . | sort -u >../build/relay-packages
 	while IFS='|' read -r module root dir; do
 		while :; do
 			for f in "$dir"/LICEN[CS]E* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/PATENTS*; do

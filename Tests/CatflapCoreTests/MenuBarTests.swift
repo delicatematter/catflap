@@ -6,7 +6,7 @@ import Testing
 @testable import CatflapCore
 @testable import CatflapHost
 @testable import CatflapShared
-import CatflapMenu
+@testable import CatflapMenu
 
 let fakeToken = "ghp_" + String(repeating: "Fake0", count: 8)
 
@@ -239,7 +239,8 @@ final class Checks: @unchecked Sendable {
         bar = MenuBar(
             .init(
                 supervisor: supervisor, clock: clock,
-                check: {
+                check: { phase in
+                    phase("Testing a Linux VM")
                     var report = await checks.next()
                     // As the real check reads them, after its own VM.
                     if checkLeftovers { report.leftovers = try await supervisor.leftovers() }
@@ -828,6 +829,22 @@ extension VMSuites {
             b.bar.start()
             try await until { b.model().check == .failed }
             #expect(b.model().word == .blocked && b.model().glyph == .blocked)
+            await b.shutDown()
+        }
+
+        @Test func whileTheCheckRunsTheMenuShowsItsPhaseAndTheLogCanBeOpened() async throws {
+            let b = try Bar()
+            b.bar.start()
+            try await until { b.model().checkLines == ["Testing a Linux VM"] }
+            #expect(b.model().word == .checking)
+            let status = StatusMenu(model: { b.model() }, logs: { b.bar.logs.entries }, inStatusBar: false) { _ in }
+            status.refresh()
+            let logs = try #require(status.menu.items.first { $0.title == "Logs" })
+            #expect(logs.isEnabled && logs.submenu?.items.map { $0.title } == ["Catflap"])
+
+            b.checks.add(.fake(passing: false))
+            try await until { b.model().check == .failed }
+            #expect(!b.model().checkLines.contains("Testing a Linux VM"), "the failing lines take its place")
             await b.shutDown()
         }
 

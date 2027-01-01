@@ -1,7 +1,7 @@
 // Changed for Catflap from pkg/virtualnetwork: see ../NOTICE.
 
 // Package network is upstream's virtualnetwork cut down to a gateway and the
-// forwarders: no DNS or DHCP server, no NAT table, no port forwards, no HTTP API.
+// forwarders: no DHCP server, no NAT table, no port forwards, no HTTP API.
 package network
 
 import (

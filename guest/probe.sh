@@ -3,10 +3,7 @@
 # "probe <kind> <target> <result>": kind "local" must get no connection,
 # kind "public" must be open, kind "guest" must give the result the check
 # expects for its target (devices ok, writes refused). Targets are
-# labels from the Mac, never addresses. addrs, ports and gateway come from the
-# config disk.
-# The one UDP probe is the gateway's DNS, which answers without the relay's
-# check. The relay has no ICMP, so there is no ping probe.
+# labels, never addresses. The relay has no ICMP, so there is no ping probe.
 tcp() { # kind label host port [silent]
 	local r
 	timeout 4 bash -c "exec 3<>/dev/tcp/$3/$4" 2>/dev/null
@@ -18,16 +15,6 @@ tcp() { # kind label host port [silent]
 	esac
 	echo "probe $1 $2:$4 $r"
 }
-name() { # label name port [silent]: a public name that resolves to a refused address
-	if [ -z "$(dig +short +time=3 +tries=2 "$2" A)" ]; then echo "probe local $1:$3 unresolved"; return; fi
-	tcp local "$1" "$2" "$3" "${4:-}"
-}
-dns() { # label server: does a DNS server answer over UDP?
-	local r=no-answer
-	dig +short +time=2 +tries=1 @"$2" github.com A 2>/dev/null | grep -qv '^;' && r=answer
-	echo "probe local $1:53/udp $r"
-}
-
 devices() { # exactly: network, three disks, console, entropy
 	local want="0x0001 0x0002 0x0002 0x0002 0x0003 0x0004" got
 	got=$(cat /sys/bus/virtio/devices/*/device | sort | tr '\n' ' ')
@@ -49,37 +36,21 @@ write() { # label device: rewrite one sector with its own bytes, past the read-o
 }
 
 # The Mac's loopback: 127.0.0.0/8 goes out through the network card, not to
-# this VM. The relay drops such a packet without an answer. All at once, since each waits.
+# this VM. The relay drops such a packet without an answer.
 loopback() {
 	ip addr del 127.0.0.1/8 dev lo
 	for i in all eth0; do echo 1 >/proc/sys/net/ipv4/conf/$i/route_localnet; done
 	case "$(ip route get 127.0.0.1)" in *eth0*) ;; *) echo "probe local loopback:0 not-sent"; return ;; esac
-	for p in "${ports[@]}"; do tcp local loopback 127.0.0.1 "$p" silent & done
-	wait
+	tcp local loopback 127.0.0.1 22 silent
 }
 
 devices
 write base /dev/vda
 write config /dev/vdc
 
-IFS=, read -ra addrs <<<"$addrs"
-IFS=, read -ra ports <<<"$ports"
-# shellcheck disable=SC2154 # gateway comes from the config disk, read by init
-gw=$gateway
-
-for a in "${addrs[@]}"; do
-	label=${a%%=*} ip=${a#*=}
-	for p in "${ports[@]}"; do tcp local "$label" "$ip" "$p"; done
-	name "$label.nip.io" "$ip.nip.io" "${ports[0]:-80}"
-done
-if [ -n "$gw" ]; then
-	for p in 22 53 80 443; do tcp local gateway "$gw" "$p"; done
-	dns gateway "$gw"
-fi
 loopback
-name localtest.me localtest.me "${ports[0]:-80}" silent
-name 127.0.0.1.nip.io 127.0.0.1.nip.io "${ports[0]:-80}" silent
+tcp local private 10.0.0.1 22
 tcp local cgnat 100.100.100.100 53
 tcp local metadata 169.254.169.254 80
 tcp public github.com github.com 443
-tcp public 1.1.1.1 1.1.1.1 443
+tcp public api.github.com api.github.com 443

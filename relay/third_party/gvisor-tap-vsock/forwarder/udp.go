@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/delicatematter/catflap/relay/names"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -30,6 +31,14 @@ const (
 	// udpDialTimeout bounds a UDP dial, which holds its flow's lock.
 	udpDialTimeout = 5 * time.Second
 )
+
+// gateway is the relay's own address in the guest's network.
+var gateway = tcpip.AddrFrom4([4]byte{192, 168, 127, 1})
+
+// forNames reports whether the guest opened this flow to ask the relay for a name.
+func forNames(id stack.TransportEndpointID) bool {
+	return id.LocalAddress == gateway && id.LocalPort == 53
+}
 
 func UDP(s *stack.Stack) *udp.Forwarder {
 	return udpForwarder(s, newSlots(MaxUDPFlows), udpIdle, hostDial)
@@ -56,6 +65,16 @@ func udpForwarder(s *stack.Stack, live slots, idle time.Duration, dial dialFunc)
 			log.Debugf("udp: %d flows open, dropped one to %s", cap(live), target)
 			ep.Close()
 			return false
+		}
+
+		if forNames(r.ID()) {
+			guest := gonet.NewUDPConn(&wq, ep)
+			go func() {
+				names.ServeUDP(guest)
+				guest.Close()
+				live.free()
+			}()
+			return true
 		}
 
 		idle, done := idle, idle

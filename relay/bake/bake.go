@@ -68,8 +68,8 @@ func serveDHCP(ctx context.Context, s *stack.Stack) error {
 }
 
 // reply answers a discover with an offer and a request with an ack, both
-// for the guest's fixed address, the gateway and the public resolvers the
-// Linux guest uses. Anything else gets nil.
+// for the guest's fixed address, and the gateway, which also answers
+// its name lookups. Anything else gets nil.
 func reply(req []byte) []byte {
 	if len(req) < 240 || req[0] != 1 || !bytes.Equal(req[236:240], cookie) {
 		return nil
@@ -104,7 +104,8 @@ func reply(req []byte) []byte {
 	r = append(r, 51, 4, 0, 1, 0x51, 0x80) // a day
 	r = append(r, 1, 4, 255, 255, 255, 0)
 	r = append(append(r, 3, 4), gateway...)
-	r = append(r, 6, 8, 1, 1, 1, 1, 9, 9, 9, 9, 255)
+	r = append(append(r, 6, 4), gateway...)
+	r = append(r, 255)
 	for len(r) < 300 {
 		r = append(r, 0)
 	}

@@ -21,7 +21,8 @@ public enum LoginState: Sendable {
     public struct Parts: Sendable {
         public var supervisor: Supervisor
         public var clock: C
-        public var check: @Sendable () async throws -> CheckReport
+        /// Calls its argument with what it does now, in a few words.
+        public var check: @Sendable (_ phase: @escaping @Sendable (String) -> Void) async throws -> CheckReport
         public var makeScheduler:
             @Sendable (
                 SchedulerSettings, Guest, _ accepts: [String], FreeSlots, _ token: String?,
@@ -47,7 +48,8 @@ public enum LoginState: Sendable {
         public var computerName: String?
 
         public init(
-            supervisor: Supervisor, clock: C, check: @escaping @Sendable () async throws -> CheckReport,
+            supervisor: Supervisor, clock: C,
+            check: @escaping @Sendable (_ phase: @escaping @Sendable (String) -> Void) async throws -> CheckReport,
             makeScheduler:
                 @escaping @Sendable (
                     SchedulerSettings, Guest, [String], FreeSlots, String?, @escaping @Sendable (String) -> Void
@@ -219,10 +221,13 @@ public enum LoginState: Sendable {
         }
         readToken()
         check = .checking
+        checkLines = []
         changed()
         checkTask = Task {
             let report: CheckReport?
-            do { report = try await parts.check() } catch {
+            do {
+                report = try await parts.check { phase in Task { @MainActor [weak self] in self?.checkIs(phase) } }
+            } catch {
                 report = nil
                 checkLines = ["\(error)"]
             }
@@ -247,6 +252,14 @@ public enum LoginState: Sendable {
             checkTask = nil
             changed()
         }
+    }
+
+    /// The menu shows it while it reads Checking, and the log keeps it.
+    private func checkIs(_ phase: String) {
+        guard check == .checking else { return }
+        checkLines = [phase]
+        log("isolation check: \(phase)")
+        changed()
     }
 
     /// Waits for the check started last.

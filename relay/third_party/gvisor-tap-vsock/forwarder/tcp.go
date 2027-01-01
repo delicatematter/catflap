@@ -8,6 +8,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/delicatematter/catflap/relay/names"
 	"github.com/inetaf/tcpproxy"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -50,6 +51,22 @@ func tcpForwarder(s *stack.Stack, live slots, dial dialFunc) *tcp.Forwarder {
 			return
 		}
 		defer live.free()
+
+		if forNames(r.ID()) {
+			var wq waiter.Queue
+			ep, tcpErr := r.CreateEndpoint(&wq)
+			r.Complete(tcpErr != nil)
+			if tcpErr != nil {
+				return
+			}
+			guest := gonet.NewTCPConn(&wq, ep)
+			names.ServeTCP(guest)
+			guest.Close()
+			for !over(ep) {
+				time.Sleep(drainPoll)
+			}
+			return
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), tcpConnectTimeout)
 		defer cancel()

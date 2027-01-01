@@ -75,6 +75,23 @@ func Refused(addr netip.Addr) bool {
 // tests can stand in a list.
 var macAddrs = func() ([]net.Addr, error) { return net.InterfaceAddrs() }
 
+// MacAddresses is every address of the Mac's interfaces.
+func MacAddresses() ([]netip.Addr, error) {
+	addrs, err := macAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Addr())
+	}
+	return out, nil
+}
+
 // onLink reports whether addr is on one of the Mac's own networks: the whole
 // prefix of each interface, so the Mac's address and every device beside it,
 // public or not. If the list cannot be read, every address is on-link.

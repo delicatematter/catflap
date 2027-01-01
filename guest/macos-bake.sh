@@ -112,7 +112,7 @@ defaults write /Library/Preferences/com.apple.screensaver loginWindowIdleTime -i
 
 # A clone's relay serves no DHCP, so the address is fixed, as in a Linux guest.
 networksetup -setmanual Ethernet 192.168.127.2 255.255.255.0 192.168.127.1
-networksetup -setdnsservers Ethernet 1.1.1.1 9.9.9.9
+networksetup -setdnsservers Ethernet 192.168.127.1
 # Only a base build's relay reaches this port.
 launchctl disable system/com.openssh.sshd
 
