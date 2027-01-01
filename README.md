@@ -37,6 +37,15 @@ You need a Mac with Apple silicon and macOS 26 or later, and a GitHub organizati
 
 **Public repositories** need [a few more settings](docs/github.md#5-take-jobs-from-a-public-repository) first.
 
+## Uninstall
+
+macOS keeps an app's files when you delete the app, and the macOS base takes 30 GB or more.
+
+1. In Settings, turn off `macOS guests`. This deletes the macOS base. Do it first: its files are read-only, so they are hard to delete by hand.
+2. Remove the token: `/Applications/Catflap.app/Contents/MacOS/catflap credential remove github`.
+3. Quit Catflap and move it to the Trash.
+4. Delete the rest: `rm -rf ~/Library/Containers/com.delicatematter.catflap ~/Library/Containers/com.delicatematter.catflap.vmhost`
+
 ## Build from source
 
 You need:

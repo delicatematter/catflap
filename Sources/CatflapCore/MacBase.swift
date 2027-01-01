@@ -241,9 +241,9 @@ public actor MacBase {
             let stale = state.bases[image.build] == nil || state.xcode[image.build] != xcode || otherBake
                 || state.built[image.build].map { Date().timeIntervalSince($0) > Self.oldest } ?? false
             if stale { try await build(image, downloaded: state.images[image.build] != nil, xcode: xcode, bake: bake) }
-            // The image stays, so a rebuild for another bake script or Xcode downloads nothing.
-            if stale || state.bases.count > 1 || state.images.keys.contains(where: { $0 != image.build }) {
-                try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: image.build) }
+            // No job needs the image once its base is built.
+            if stale || state.bases.count > 1 || !state.images.isEmpty {
+                try await supervisor.ask(.ignore) { try await host.macKeep(base: image.build, image: nil) }
             }
             setBase(image.build)
             setReady(true)
@@ -331,7 +331,7 @@ public actor MacBase {
         try await supervisor.ask(.ignore) { try await host.macAccept(build: build) }
         let sealed = try await supervisor.ask(.ignore) { try await host.macState() }
         func gb(_ bytes: UInt64?) -> String { String(format: "%.1f", Double(bytes ?? 0) / 1e9) }
-        log("macOS base: macOS \(build) sealed, \(gb(sealed.bases[build])) GB on disk, and its restore image \(gb(sealed.images[build])) GB")
+        log("macOS base: macOS \(build) sealed, \(gb(sealed.bases[build])) GB on disk")
         if sealed.bake[build] != bake {
             log("macOS base: the VM host did not record the bake script, so the base is not built again for it until Catflap restarts")
             unrecorded = (build, bake)

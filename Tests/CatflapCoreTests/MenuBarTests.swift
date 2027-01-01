@@ -285,7 +285,8 @@ final class FakeNetwork: Sendable {
 
     /// The VM host's macOS store.
     var macFiles: [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: fixture.root.appending(path: "macos").path)) ?? []).sorted()
+        [fixture.root.appending(path: "macos"), fixture.macImages]
+            .flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }.sorted()
     }
 
     /// The VM host stops answering, as its grace would decide.

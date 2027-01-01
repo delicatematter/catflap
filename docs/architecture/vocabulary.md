@@ -28,7 +28,7 @@ Columns: the term as prose uses it, where it lives in the code, and what it mean
 | Base disk | `BaseStore` | One image's files after its setup script, and the guest's tools, written by a prep VM. Read-only to job VMs. The check's VM gets a blank one instead. At most 8 are kept, none older than 24 hours. |
 | macOS base | `MacBase`, `MacStore`, `macos/` | The one sealed macOS disk every macOS job is cloned from, built from the newest restore image ([macos.md](macos.md)). Off out of the box. |
 | Unchecked base | `MacStore.unchecked`, `unchecked-<build>` | A new macOS base that has not passed its checks. No job is cloned from it ([macos.md](macos.md)). |
-| Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. The image of the base's build is kept beside it ([macos.md](macos.md)). |
+| Restore image | `RestoreImage`, `<build>.ipsw` | Apple's macOS installer for virtual Macs, named by its build. In the VM host's Caches until its base is built ([macos.md](macos.md)). |
 | First start | `GuestMode.macSetup` | The macOS base's one boot with a graphics device, in which Apple's guest setup makes the guest user and the bake runs. |
 | Guest user | `macUser`, `runner` | The user Apple's guest setup makes in the macOS base. Its password is random per base and in memory only. |
 | Bake script | `guest/macos-bake.sh` | What the first start runs as root over SSH: the Command Line Tools, the runner, `catflap-job`. The app passes it the job script. |

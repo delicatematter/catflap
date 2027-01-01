@@ -304,8 +304,10 @@ struct Mac {
 
     func state() async throws -> MacState { try await supervisor.host.macState() }
 
-    /// The store's own names: a half-built base or image shows here.
-    var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: store.path)) ?? []).sorted() }
+    /// The names in both of the store's folders: a half-built base or image shows here.
+    var files: [String] {
+        [store, fixture.macImages].flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }.sorted()
+    }
 
     func remove() { fixture.remove() }
 }
@@ -332,10 +334,8 @@ extension VMSuites {
                 state
                     == MacState(
                         bases: ["26C62": try #require(state.bases["26C62"])],
-                        images: ["26C62": try #require(state.images["26C62"])],
                         bake: ["26C62": MacBase.digest("the bake script")]))
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
-            #expect(m.lines.text.contains("and its restore image 0.0 GB"))
+            #expect(m.files == ["base-26C62"])
             #expect(m.engine.installs == [FakeSource.bytes("26C62")])
             let boots = m.engine.boots
             try #require(boots.count == 2)
@@ -416,7 +416,7 @@ extension VMSuites {
 
             #expect(m.source.downloads == 1)
             #expect(m.engine.boots.count == 2)
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.files == ["base-26C62"])
         }
 
         @Test func aNewerImageIsBuiltIntoANewBaseAndTheOldOneGoesAfter() async throws {
@@ -433,7 +433,7 @@ extension VMSuites {
             m.engine.cloneLine = "catflap-exit 0\n"
             #expect(await m.base.refresh())
             #expect(Set(try await m.state().bases.keys) == ["26D10"])
-            #expect(m.files == ["26D10.ipsw", "base-26D10"], "the newer image replaced the older one")
+            #expect(m.files == ["base-26D10"])
             #expect(m.engine.installs.last == FakeSource.bytes("26D10"))
             // The whole image was kept after the failure, so it was not downloaded again.
             #expect(m.source.downloads == 2)
@@ -461,12 +461,10 @@ extension VMSuites {
             let state = try await m.state()
             #expect(Set(state.bases.keys) == ["26C62"])
             // A whole image stays for the next try; a partial one, or one the install
-            // failed on, does not. With no catalog nothing is downloaded, so the old
-            // base's image stays.
+            // failed on, does not.
             let image =
                 switch failure {
-                case .catalog: "26C62"
-                case .download, .install: nil as String?
+                case .catalog, .download, .install: nil as String?
                 default: "26D10"
                 }
             #expect(Array(state.images.keys) == (image.map { [$0] } ?? []))
@@ -577,7 +575,7 @@ extension VMSuites {
             m.engine.failInstall = false
             #expect(await m.base.refresh())
             #expect(m.source.downloads == 2)
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.files == ["base-26C62"])
         }
 
         /// The menu names the base's macOS as Apple's catalog named its build.
@@ -625,7 +623,7 @@ extension VMSuites {
 
             m.space.set(gib: 1000)
             try await eventually { m.base.ready }
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.files == ["base-26C62"])
             await m.base.turn(false)
         }
 
@@ -713,7 +711,7 @@ extension VMSuites {
 
             #expect(await !next.refresh())
             #expect(try await m.state().bake == ["26C62": MacBase.digest("the bake script")])
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.files == ["26C62.ipsw", "base-26C62"], "the next try needs the image")
 
             m.engine.cloneLine = "catflap-exit 0\n"
             #expect(await next.refresh())
@@ -730,7 +728,7 @@ extension VMSuites {
             }
             #expect(await m.base.refresh())
             #expect(seen.text == "[]", "the new base is no job's while it is probed")
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.files == ["base-26C62"])
         }
 
         @Test func aStartRemovesABaseWhoseChecksHadNotPassed() async throws {
@@ -742,11 +740,37 @@ extension VMSuites {
             #expect(m.files == ["base-26C62"])
         }
 
+        /// 0.5 kept the image beside the base.
+        @Test func aStartKeepsAWholeImageInCachesAndRemovesAPartialOneAndOneBesideTheBase() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            try sealFakeBase(m.fixture)
+            try FileManager.default.createDirectory(at: m.fixture.macImages, withIntermediateDirectories: true)
+            for file in [m.store.appending(path: "26C62.ipsw"), m.fixture.macImages.appending(path: "26D10.ipsw"),
+                m.fixture.macImages.appending(path: "26D11.part")]
+            { try Data("x".utf8).write(to: file) }
+
+            m.fixture.host(FakeEngine()).sweep()
+
+            #expect(m.files == ["26D10.ipsw", "base-26C62"])
+            #expect(FileManager.default.fileExists(atPath: m.fixture.macImages.appending(path: "26D10.ipsw").path))
+        }
+
+        @Test func aStartKeepsBothKindsOfBaseOutOfBackups() async throws {
+            let m = try Mac()
+            defer { m.remove() }
+            m.fixture.host(FakeEngine()).sweep()
+            for folder in [m.store, m.fixture.bases] {
+                let fresh = URL(fileURLWithPath: folder.path)
+                #expect(try fresh.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+            }
+        }
+
         /// The probe runs in a clone of the unchecked base, and its own lines decide.
         @Test func theProbeOfANewBaseReadsItsLinesAndFailsWithoutThem() async throws {
             let m = try Mac()
             defer { m.remove() }
-            let made = MacStore(directory: m.store)
+            let made = MacStore(directory: m.store, images: m.fixture.macImages)
             let files = try made.startBuilding("26C62")
             for url in [files.disk, files.auxiliary, files.hardwareModel, files.machineIdentifier] { try Data("x".utf8).write(to: url) }
             try made.seal("26C62")
@@ -792,7 +816,7 @@ extension VMSuites {
             let m = try Mac()
             defer { m.remove() }
             await m.base.turn(true)
-            try await eventually { m.files == ["26C62.ipsw", "base-26C62"] }
+            try await eventually { m.files == ["base-26C62"] }
 
             await m.base.turn(false)
 
@@ -861,7 +885,7 @@ extension VMSuites {
             m.xcode.version = "27.4 (27D10)"
             #expect(await m.base.refresh())
             #expect(try await m.state().xcode == ["26C62": "27.4 (27D10)"])
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
+            #expect(m.files == ["base-26C62"])
 
             m.base.want(xcode: false)
             #expect(await m.base.refresh())
@@ -880,14 +904,13 @@ extension VMSuites {
 
             #expect(m.baker.asked.map(\.script) == ["the bake script", "a newer bake script"])
             #expect(try await m.state().bake == ["26C62": MacBase.digest("a newer bake script")])
-            #expect(m.files == ["26C62.ipsw", "base-26C62"])
-            // The sealed base's image is kept, so the rebuild downloads nothing.
-            #expect(m.source.downloads == 1)
+            #expect(m.files == ["base-26C62"])
+            #expect(m.source.downloads == 2)
             #expect(m.engine.installs.count == 2)
         }
 
         /// GitHub stops sending jobs to the runner in a base that is too old.
-        @Test func aBaseOlderThanAMonthIsBuiltAgainFromTheKeptImage() async throws {
+        @Test func aBaseOlderThanAMonthIsBuiltAgain() async throws {
             let m = try Mac()
             defer { m.remove() }
             #expect(await m.base.refresh())
@@ -902,7 +925,7 @@ extension VMSuites {
 
             try age(days: 31)
             #expect(await m.base.refresh())
-            #expect(m.engine.installs.count == 2 && m.source.downloads == 1)
+            #expect(m.engine.installs.count == 2 && m.source.downloads == 2)
             #expect(await m.base.refresh())
             #expect(m.engine.installs.count == 2, "the new base is new")
         }

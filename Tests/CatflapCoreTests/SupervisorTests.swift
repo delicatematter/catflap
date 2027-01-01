@@ -235,6 +235,9 @@ struct Fixture {
         return s
     }
 
+    /// The macOS store's restore images.
+    var macImages: URL { root.appending(path: "images") }
+
     /// Its macOS store is `macos`, beside `bases`.
     func host(
         _ engine: any Engine, mac: FakeMacEngine = FakeMacEngine(), now: @escaping @Sendable () -> Duration = Deadlines.uptime
