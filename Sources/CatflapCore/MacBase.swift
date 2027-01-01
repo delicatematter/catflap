@@ -294,7 +294,7 @@ public actor MacBase {
         }
         took("checked a clone")
         let supervisor = parts.supervisor, host = supervisor.host
-        try await supervisor.ask(.ignore, bound: Supervisor.keepBaseBound) { try await host.macAccept(build: build) }
+        try await supervisor.ask(.ignore) { try await host.macAccept(build: build) }
         let sealed = try await supervisor.ask(.ignore) { try await host.macState() }
         func gb(_ bytes: UInt64?) -> String { String(format: "%.1f", Double(bytes ?? 0) / 1e9) }
         log("macOS base: macOS \(build) sealed, \(gb(sealed.bases[build])) GB on disk, and its restore image \(gb(sealed.images[build])) GB")
@@ -314,9 +314,7 @@ public actor MacBase {
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         let receiving = Task {
             defer { try? reader.close() }
-            try await supervisor.pinging {
-                try await supervisor.ask(.forward) { try await host.macReceive(build: image.build, size: size, from: reader) }
-            }
+            try await supervisor.ask(.forward) { try await host.macReceive(build: image.build, size: size, from: reader) }
         }
         let last = OSAllocatedUnfairLock(initialState: 0)
         do {
@@ -349,9 +347,7 @@ public actor MacBase {
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         let receiving = Task {
             defer { try? reader.close() }
-            try await supervisor.pinging {
-                try await supervisor.ask(.forward) { try await host.macReceiveXcode(build: build, version: version, from: reader) }
-            }
+            try await supervisor.ask(.forward) { try await host.macReceiveXcode(build: build, version: version, from: reader) }
         }
         let listed: Set<String>
         do {

@@ -89,9 +89,7 @@ final class HostConnection: VMHost, @unchecked Sendable {
         return FreeDisk(now: xpc_dictionary_get_uint64(reply, "now"), purging: xpc_dictionary_get_uint64(reply, "purging"))
     }
 
-    func wait(_ id: UUID) async throws -> Bool {
-        xpc_dictionary_get_bool(try await ask(message("wait", id)).raw, "stopped")
-    }
+    func wait(_ id: UUID) async throws { _ = try await ask(message("wait", id)) }
 
     func requestStop(_ id: UUID) async throws -> Bool {
         xpc_dictionary_get_bool(try await ask(message("requestStop", id)).raw, "asked")

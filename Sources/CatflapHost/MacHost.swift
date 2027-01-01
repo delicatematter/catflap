@@ -20,7 +20,7 @@ extension VMHostCore {
         case .macInstall:
             let image = mac.image(build)
             guard FileManager.default.fileExists(atPath: image.path) else { throw CatflapError("no restore image for \(build)") }
-            let files = try mac.startBuilding(build)
+            let files = try await onOwnThread { try mac.startBuilding(build) }
             sessions[id]?.ending = { keep in if !keep { try? FileManager.default.removeItem(at: files.folder) } }
             // The app reads the console; if it is gone, a write must fail, not end the host.
             _ = fcntl(console.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -78,29 +78,25 @@ extension VMHostCore {
 
     func macState() -> MacState { mac.state() }
 
-    /// On a thread of its own: an image is gigabytes, and the actor and the
-    /// task pool must not wait on it.
     nonisolated func macReceive(build: String, size: Int64, from: FileHandle) async throws {
-        let mac = mac
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            Thread.detachNewThread {
-                c.resume(with: Result { try mac.receive(build, size: size, from: from.fileDescriptor) })
-            }
-        }
+        try await onOwnThread { [mac] in try mac.receive(build, size: size, from: from.fileDescriptor) }
     }
 
     nonisolated func macReceiveXcode(build: String, version: String, from: FileHandle) async throws {
-        let mac = mac
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            Thread.detachNewThread {
-                c.resume(with: Result { try mac.receiveXcode(build, version: version, from: from.fileDescriptor) })
-            }
-        }
+        try await onOwnThread { [mac] in try mac.receiveXcode(build, version: version, from: from.fileDescriptor) }
     }
 
-    func macAccept(build: String) throws { try mac.accept(build) }
+    // Names change on the actor, so no clone is made of half a base. Deleting is not.
 
-    func macKeep(base: String?, image: String?) { mac.keep(base: base, image: image) }
+    func macAccept(build: String) async throws {
+        let old = try mac.accept(build)
+        try await onOwnThread { [mac] in mac.delete(old) }
+    }
+
+    func macKeep(base: String?, image: String?) async throws {
+        let old = mac.keep(base: base, image: image)
+        try await onOwnThread { [mac] in mac.delete(old) }
+    }
 }
 
 /// Host work that stands in for a VM: an install, which runs Apple's

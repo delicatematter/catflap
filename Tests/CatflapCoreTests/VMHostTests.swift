@@ -45,10 +45,10 @@ final class XPCHost: @unchecked Sendable {
 }
 
 /// A VM host whose chosen asks never answer, until it is abandoned. Its VMs
-/// run until stopped, and each wait answers at once. A stuck ask gives up
+/// run until stopped. A stuck ask gives up
 /// after 30 s, so a failing test still ends.
 final class StuckHost: VMHost, @unchecked Sendable {
-    enum Ask { case boot, wait, finish, leftovers, ping, usage, freeDisk }
+    enum Ask { case boot, finish, leftovers, ping, usage, freeDisk }
     let stuck: Set<Ask>
     /// A boot that waits for its cancel, then answers it.
     let slowBoot: Bool
@@ -60,6 +60,7 @@ final class StuckHost: VMHost, @unchecked Sendable {
     private let lock = NSLock()
     private var _boots = 0
     private var _finishes = 0
+    private var _finished: Set<UUID> = []
     private var _abandoned = 0
     private var _usageAsks = 0
     var usageAsks: Int { lock.withLock { _usageAsks } }
@@ -108,15 +109,16 @@ final class StuckHost: VMHost, @unchecked Sendable {
         return .running
     }
 
-    func wait(_ id: UUID) async throws -> Bool {
-        if stuck.contains(.wait) { try await hang() }
-        try await Task.sleep(for: .milliseconds(20))
-        return false
+    func wait(_ id: UUID) async throws {
+        while !lock.withLock({ _finished.contains(id) || _abandoned > 0 }) { try await Task.sleep(for: .milliseconds(20)) }
     }
 
     func requestStop(_ id: UUID) async throws -> Bool { false }
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
-        lock.withLock { _finishes += 1 }
+        lock.withLock {
+            _finishes += 1
+            _finished.insert(id)
+        }
         if stuck.contains(.finish) { try await hang() }
         return false
     }
@@ -168,7 +170,7 @@ final class SlowKeepHost: VMHost, @unchecked Sendable {
     func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
         try await inner.boot(id, request, network: network, console: console)
     }
-    func wait(_ id: UUID) async throws -> Bool { try await inner.wait(id) }
+    func wait(_ id: UUID) async throws { try await inner.wait(id) }
     func requestStop(_ id: UUID) async throws -> Bool { try await inner.requestStop(id) }
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool {
         if keepBase {
@@ -272,13 +274,15 @@ extension VMSuites {
         }
 
 
-        @Test func aStopThatIsNeverAnsweredLosesTheHostAndEndsServe() async throws {
-            let s = try StuckServed(StuckHost(stuck: [.finish]))
+        @Test func aHostStoppedDuringAStopIsLostAndEndsServe() async throws {
+            let s = try StuckServed(StuckHost(stuck: [.finish, .ping]))
             s.scheduler.add("1")
             try await waitFor { s.host.boots == 1 }
             // The start limit passes; the host is asked to stop the VM and never answers.
             s.clock.advance(by: .seconds(5 * 60))
             try await waitFor { s.host.finishes == 1 && s.grace.sleeping == 1 }
+            s.grace.advance(by: Supervisor.pingEvery)
+            try await waitFor { s.grace.sleeping(due: .seconds(10)) == 1 }
             s.grace.advance(by: .seconds(9))
             try await Task.sleep(for: .milliseconds(200))
             #expect(s.scheduler.ending("1") == nil)
@@ -286,15 +290,114 @@ extension VMSuites {
             try await s.expectLost()
         }
 
-        @Test func aBootWhoseCancelIsNeverAnsweredLosesTheHostAndEndsServe() async throws {
-            let s = try StuckServed(StuckHost(stuck: [.boot]))
-            s.scheduler.add("1")
-            try await waitFor { s.host.boots == 1 }
-            #expect(s.grace.sleeping == 1, "a boot is bounded by the start limit, and pinged meanwhile")
-            s.clock.advance(by: .seconds(5 * 60))
-            try await waitFor { s.grace.sleeping == 2 }
-            s.grace.advance(by: .seconds(10))
-            try await s.expectLost()
+        enum End: CaseIterable { case guestStops, ownerStops, bootIsCancelled }
+
+        /// A ping does not go through the actor, so the host's own deadline ends a host whose actor is stuck.
+        @Test(arguments: End.allCases)
+        func aStuckActorEndsTheHostTenSecondsAfterAVMShouldHaveEnded(_ end: End) async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            try freshBase(f, "alpine:3")
+            let now = OSAllocatedUnfairLock(initialState: Duration.zero)
+            let host = OSAllocatedUnfairLock<XPCHost?>(initialState: nil), left = Flag()
+            let engine = FakeEngine(hang: true)
+            let core = VMHostCore(
+                engine: engine, kernel: f.root, initrd: f.root, stateDirectory: f.state, bases: BaseStore(directory: f.bases),
+                ownProbes: { [] }, now: { now.withLock { $0 } }, leave: {
+                    left.set()
+                    host.withLock { $0 }?.die()
+                })
+            let served = XPCHost(core)
+            host.withLock { $0 = served }
+            var s = Supervisor(
+                host: served.connection(), relay: f.relay, hostBundle: f.root, grace: { try await Task.sleep(for: $0 / 20) })
+            s.stopGrace = .seconds(4)
+            let stuck = Stuck()
+            defer { stuck.release() }
+            let started = Flag(), supervisor = s
+            func start() -> Task<Outcome, Error> {
+                Task {
+                    try await supervisor.run(
+                        job(), bootLimit: { try await Task.sleep(for: .seconds(60)) }, limit: { try await Task.sleep(for: .seconds(60)) },
+                        lifetime: .seconds(120), started: { started.set() }, output: { _ in })
+                }
+            }
+            let running = end == .bootIsCancelled ? nil : start()
+            if running != nil { try await waitFor { started.isSet } }
+            Task { await core.block(stuck) }
+            try await waitFor { stuck.isBlocking }
+            let run = running ?? start()
+            // Longer than a ping has on this clock: the pings are answered.
+            try await Task.sleep(for: .seconds(1))
+            #expect(!supervisor.loss.isLost)
+
+            if end == .guestStops { engine.exit(0) } else { run.cancel() }
+            // The app has asked for the stop once the deadline is seconds away, not the VM's three minutes.
+            try await waitFor {
+                now.withLock { $0 = .seconds(30) }
+                defer { now.withLock { $0 = .zero } }
+                return core.deadlines.overdue
+            }
+            now.withLock { $0 = .seconds(30) }
+            core.checkDeadlines()
+            #expect(left.isSet)
+            // Lets a run on a host that did not leave end, so the test fails and does not hang.
+            stuck.release()
+            _ = await run.result
+        }
+
+        /// A slow finish of one VM, as when it deletes tens of GB, is no other VM's trouble.
+        @Test func aVMStopsWhileTheHostsFileWorkForAnotherIsStuck() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            try freshBase(f, "alpine:3")
+            let gate = Latch()
+            let engine = FakeEngine(hang: true, prepGate: gate)
+            let s = f.supervisor(engine)
+            let run = Task { try await s.run(job()) { _ in } }
+            try await waitFor { engine.modes == ["run"] }
+            let prep = Task { try await s.prepare("debian:12", setup: nil) }
+            try await waitFor { engine.modes == ["run", "prep"] }
+            // The host reads the new base's first bytes: from a pipe, it waits until they are written.
+            let disk = engine.boots[1].spec.disks[0].url.path
+            #expect(unlink(disk) == 0 && mkfifo(disk, 0o600) == 0)
+            gate.open()
+            var pipe: Int32 = -1
+            try await waitFor {
+                pipe = open(disk, O_WRONLY | O_NONBLOCK)
+                return pipe >= 0
+            }
+
+            let ended = Flag()
+            run.cancel()
+            let watch = Task {
+                _ = await run.result
+                ended.set()
+            }
+            try await waitFor { ended.isSet }
+            #expect(engine.machines[0].stopCalls >= 1)
+
+            #expect(write(pipe, "base", 4) == 4)
+            close(pipe)
+            try await prep.value
+            await watch.value
+        }
+
+        @Test func theHostAnswersWhileItDeletesAMacOSBase() async throws {
+            let f = try Fixture()
+            defer { f.remove() }
+            try sealFakeBase(f)
+            let macos = f.root.appending(path: "macos")
+            for i in 0..<5000 { _ = FileManager.default.createFile(atPath: macos.appending(path: "base-26C62/\(i)").path, contents: nil) }
+            let host = f.supervisor(FakeEngine()).host
+            let keep = Task { try await host.macKeep(base: nil, image: nil) }
+            try await eventually {
+                let state = try await host.macState()
+                let names = try FileManager.default.contentsOfDirectory(atPath: macos.path)
+                return state.bases.isEmpty && names.contains { $0.hasPrefix("old-") }
+            }
+            try await keep.value
+            #expect(try FileManager.default.contentsOfDirectory(atPath: macos.path).isEmpty)
         }
 
         @Test func aBootThatOutlastsTheStartLimitFailsAndFreesItsSlot() async throws {
@@ -345,7 +448,7 @@ extension VMSuites {
             await s.served.shutDown()
         }
 
-        @Test func aFinishThatKeepsABaseHasAMinuteToAnswer() async throws {
+        @Test func aSlowFinishIsWaitedForWhileThePingsAnswer() async throws {
             let f = try Fixture()
             defer { f.remove() }
             let host = SlowKeepHost(XPCHost(f.host(FakeEngine())).connection())
@@ -353,8 +456,11 @@ extension VMSuites {
             let s = Supervisor(host: host, relay: f.relay, hostBundle: f.root, grace: { try await grace.sleep(for: $0) })
             let prep = Task { try await s.prepare("alpine:3", setup: nil) }
             try await waitFor { host.keeping == 1 && grace.sleeping == 1 }
-            grace.advance(by: .seconds(59))
-            try await Task.sleep(for: .milliseconds(200))
+            for _ in 0..<13 {
+                try await waitFor { grace.sleeping(due: Supervisor.pingEvery) == 1 }
+                grace.advance(by: Supervisor.pingEvery)
+            }
+            try await waitFor { grace.sleeping(due: Supervisor.pingEvery) == 1 }
             #expect(!s.loss.isLost)
             host.release.open()
             try await prep.value
@@ -452,15 +558,17 @@ extension VMSuites {
             _ = try? await check.value
         }
 
-        @Test func aLeftoversAskThatIsNeverAnsweredLosesTheHostAndEveryLaterAskFailsAtOnce() async throws {
+        @Test func aHostStoppedDuringTheLeftoversAskIsLostAndEveryLaterAskFailsAtOnce() async throws {
             let f = try Fixture()
             defer { f.remove() }
-            let host = StuckHost(stuck: [.leftovers])
+            let host = StuckHost(stuck: [.leftovers, .ping])
             let grace = ManualClock()
             let s = Supervisor(
                 host: host, relay: f.relay, hostBundle: f.root, grace: { try await grace.sleep(for: $0) })
             let ask = Task { try await s.leftovers() }
             try await waitFor { grace.sleeping == 1 }
+            grace.advance(by: Supervisor.pingEvery)
+            try await waitFor { grace.sleeping(due: .seconds(10)) == 1 }
             grace.advance(by: .seconds(10))
             await #expect(throws: CatflapError.self) { try await ask.value }
             #expect(host.abandoned == 1)
@@ -623,6 +731,28 @@ extension VMSuites {
             #expect(signedEntitlements(f.root.appending(path: "missing")) == "unreadable")
         }
     }
+}
+
+/// Blocks the VM host's actor until released, as a hung system call would.
+final class Stuck: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let blocking = Flag()
+    var isBlocking: Bool { blocking.isSet }
+    func block() {
+        blocking.set()
+        semaphore.wait()
+    }
+    func release() { semaphore.signal() }
+}
+
+extension VMHostCore {
+    func block(_ stuck: Stuck) { stuck.block() }
+}
+
+/// A built base for `image`, so a job starts with no prep.
+func freshBase(_ f: Fixture, _ image: String) throws {
+    try FileManager.default.createDirectory(at: f.bases, withIntermediateDirectories: true)
+    try Data("base".utf8).write(to: BaseStore(directory: f.bases).url(for: image))
 }
 
 func deadmanHost(

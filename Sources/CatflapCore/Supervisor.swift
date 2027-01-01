@@ -85,7 +85,7 @@ public struct SetupScript: Sendable, Equatable {
 }
 
 extension CatflapError {
-    /// The VM host did not answer in time. The app cannot kill it, so
+    /// The VM host left a ping unanswered. The app cannot kill it, so
     /// Catflap stops, and the system ends the host with it.
     static let hostLost = CatflapError("the VM host stopped answering")
     /// A boot outlasted its bound and the host answered the cancel.
@@ -104,8 +104,7 @@ struct DiskAlmostFull: Error, CustomStringConvertible {
     var description: String { "the Mac's disk is almost full, so the VM was stopped" }
 }
 
-/// Set once the VM host has not answered in time. Then every ask fails at
-/// once, since a host that hangs may hang the next ask too.
+/// Set once the VM host left a ping unanswered. Then every ask fails at once.
 final class HostLoss: Sendable {
     private let lost = OSAllocatedUnfairLock(initialState: false)
     private let latch = Latch()
@@ -243,8 +242,7 @@ public struct Supervisor: Sendable {
     var relay: URL
     /// The VM host's signed bundle, whose entitlements the check reads.
     var hostBundle: URL
-    /// Sleeps for how long the VM host has to answer an ask, or a cancel. A
-    /// host that does not is lost.
+    /// Sleeps between pings of the VM host, and for how long it has to answer one.
     var grace: @Sendable (Duration) async throws -> Void
     /// This bundle's relays; nil if the processes could not be listed. Tests give their own.
     var listRelays: @Sendable () -> [RelayProcess]?
@@ -259,8 +257,8 @@ public struct Supervisor: Sendable {
     let reserve = DiskReserve()
     /// How often a running VM looks at the free disk. Tests give their own.
     var diskWatch: Duration = .seconds(2)
-    /// Bytes free now, read by the app itself: asking a VM host that is slow
-    /// on a busy disk would lose it, and every VM with it. Tests give their own.
+    /// Bytes free now, read by the app itself: a VM host may answer late on a
+    /// busy disk. Tests give their own.
     var freeNow: @Sendable () async throws -> UInt64 = { try freeBytes(at: NSHomeDirectory()) }
     /// The relays of the runs going on now: not leftovers.
     let liveRelays = OSAllocatedUnfairLock(initialState: Set<pid_t>())
@@ -269,13 +267,11 @@ public struct Supervisor: Sendable {
     /// clock always acts first.
     static let hostMargin: Duration = .seconds(60)
     static let prepTimeout: Duration = .seconds(15 * 60)
+    /// How long the host has to answer a ping.
     static let answerBound: Duration = .seconds(10)
     static let usageBound: Duration = .seconds(2)
-    /// How often a boot, which may wait minutes for the store, checks that
-    /// the host still answers.
+    /// How often an open ask checks that the host still answers.
     static let pingEvery: Duration = .seconds(5)
-    /// Keeping a base prunes old ones; removing a fragmented 16 GiB base took 2.6 s.
-    static let keepBaseBound: Duration = .seconds(60)
     /// What a VM never takes of the Mac's free disk ([limits.md](limits.md)).
     static let diskFloorGiB = 20
     /// Under this much free, every running VM is stopped.
@@ -352,7 +348,7 @@ public struct Supervisor: Sendable {
             host: HostConnection(service: vmHostService),
             relay: contents.appending(path: "MacOS/\(Relay.processName)"),
             hostBundle: contents.appending(path: "XPCServices/\(vmHostService).xpc"),
-            // Not counting time asleep: a wait is always out during a job, and a
+            // Not counting time asleep: pings go on during a job, and a
             // grace that ran through the Mac's sleep would be over at wake.
             grace: { try await SuspendingClock().sleep(for: $0) })
         // A runner's steps get SIGINT, then SIGTERM 7.5 s later; then it reports the job.
@@ -540,10 +536,8 @@ public struct Supervisor: Sendable {
 
         let clock = ContinuousClock()
         let asked = clock.now
-        let booted = try await pinging {
-            try await ask(.forward, cut: bootLimit) {
-                try await host.boot(id, request, network: relay.vmEnd, console: console.writeEnd)
-            }
+        let booted = try await ask(.forward, cut: bootLimit) {
+            try await host.boot(id, request, network: relay.vmEnd, console: console.writeEnd)
         }
         if booted == .fresh { return nil }
         let startedAfter = clock.now - asked
@@ -554,8 +548,7 @@ public struct Supervisor: Sendable {
         let end = await withTaskGroup(of: Result<End, Error>.self) { group in
             group.addTask {
                 do {
-                    // Each wait is answered within the slice, so a hung host shows within the grace.
-                    while try await !ask(.giveUp, { try await host.wait(id) }) {}
+                    try await ask(.giveUp) { try await host.wait(id) }
                     return .success(.stopped)
                 } catch { return .failure(error) }
             }
@@ -584,9 +577,7 @@ public struct Supervisor: Sendable {
         case .success(.stopped):
             let code = console.stop()
             let keep = request.mode.keepsDisk && code == 0
-            if try await ask(.ignore, bound: keep ? Self.keepBaseBound : Self.answerBound, {
-                try await host.finish(id, keepBase: keep)
-            }) { filled() }
+            if try await ask(.ignore, { try await host.finish(id, keepBase: keep) }) { filled() }
             try Task.checkCancellation()
             return (code.map(Outcome.exited) ?? .noExitCode, startedAfter)
         case .success(.timedOut):
@@ -610,11 +601,13 @@ public struct Supervisor: Sendable {
     private func endByItself(_ id: UUID) async {
         guard stopGrace > .zero else { return }
         let host = host, grace = grace, wait = stopGrace
-        guard (try? await ask(.ignore, { try await host.requestStop(id) })) == true else { return }
         // Detached: the run is cancelled, so a sleep in its task would end at once.
         await Task.detached {
             await withTaskGroup(of: Void.self) { group in
-                group.addTask { while (try? await self.ask(.giveUp, { try await host.wait(id) })) == false {} }
+                group.addTask {
+                    guard (try? await self.ask(.giveUp, { try await host.requestStop(id) })) == true else { return }
+                    try? await self.ask(.giveUp) { try await host.wait(id) }
+                }
                 group.addTask { try? await grace(wait) }
                 await group.next()
                 group.cancelAll()
@@ -622,66 +615,41 @@ public struct Supervisor: Sendable {
         }.value
     }
 
-    /// Runs `body`, an ask that may rightly take minutes, and pings the host
-    /// every `pingEvery` meanwhile. An unanswered ping loses the host, which
-    /// ends the open asks, so a host lost during `body` shows within the
-    /// grace, as it does while a VM runs.
-    func pinging<T: Sendable>(_ body: () async throws -> T) async throws -> T {
-        let host = host, grace = grace
-        let pinger = Task.detached {
-            while !Task.isCancelled {
-                guard (try? await grace(Self.pingEvery)) != nil, !Task.isCancelled,
-                    (try? await ask(.giveUp) { try await host.ping() }) != nil
-                else { return }
-            }
-        }
-        defer { pinger.cancel() }
-        return try await body()
-    }
-
     /// What an ask does when its caller is cancelled: carry on, so a stop
     /// still gets through; give up at once; or pass the cancel to the host
     /// and wait for its answer.
     enum OnCancel { case ignore, giveUp, forward }
 
-    /// Asks the VM host. The host gets `grace` to answer: from the start, or
-    /// with `.forward` from the moment the ask is cancelled or `cut` returns.
-    /// A host that does not answer in time is lost. The ask runs in a task of
-    /// its own, so a cancelled caller does not cancel a stop.
+    /// Asks the VM host, and waits as long as the answer takes. Only a ping
+    /// left unanswered meanwhile loses the host ([isolation.md](isolation.md)).
+    /// The ask is cancelled when `cut` returns. It runs in a task of its own,
+    /// so a cancelled caller does not cancel a stop.
     func ask<T: Sendable>(
-        _ onCancel: OnCancel, cut: (@Sendable () async throws -> Void)? = nil, bound: Duration = answerBound,
-        _ body: @escaping @Sendable () async throws -> T
+        _ onCancel: OnCancel, cut: (@Sendable () async throws -> Void)? = nil, _ body: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         if loss.isLost { throw CatflapError.hostLost }
         let result = OneShot<T>()
         let call = Task.detached {
             do { result.set(.success(try await body())) } catch { result.set(.failure(error)) }
         }
-        let host = host, grace = grace, loss = loss
-        let timers = OSAllocatedUnfairLock<[Task<Void, Never>]>(initialState: [])
-        let startGrace: @Sendable () -> Void = {
-            let t = Task.detached {
-                guard (try? await grace(bound)) != nil, !Task.isCancelled else { return }
+        let pinger = Task.detached {
+            // A ping that fails, not one unanswered, means the host died, and the ask fails with it.
+            while (try? await grace(Self.pingEvery)) != nil, !loss.isLost, let answered = try? await pingAnswered() {
+                if answered { continue }
                 loss.lose(host)
                 result.set(.failure(CatflapError.hostLost))
             }
-            timers.withLock { $0.append(t) }
         }
-        let forward: @Sendable () -> Void = {
-            call.cancel()
-            startGrace()
-        }
-        if onCancel != .forward { startGrace() }
         let cutPassed = Flag()
-        if let cut {
-            let t = Task.detached {
-                guard (try? await cut()) != nil, !Task.isCancelled else { return }
-                cutPassed.set()
-                forward()
-            }
-            timers.withLock { $0.append(t) }
+        let cutter = Task.detached {
+            guard let cut, (try? await cut()) != nil, !Task.isCancelled else { return }
+            cutPassed.set()
+            call.cancel()
         }
-        defer { timers.withLock { $0.forEach { $0.cancel() } } }
+        defer {
+            pinger.cancel()
+            cutter.cancel()
+        }
         do {
             return try await withTaskCancellationHandler {
                 try await result.value()
@@ -689,11 +657,28 @@ public struct Supervisor: Sendable {
                 switch onCancel {
                 case .ignore: break
                 case .giveUp: result.set(.failure(CancellationError()))
-                case .forward: forward()
+                case .forward: call.cancel()
                 }
             }
         } catch is CancellationError where cutPassed.isSet && !Task.isCancelled {
             throw CatflapError.notStarted
+        }
+    }
+
+    /// False if the host did not answer within `answerBound`.
+    private func pingAnswered() async throws -> Bool {
+        let host = host, grace = grace
+        return try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                try await untrusted { try await host.ping() }
+                return true
+            }
+            group.addTask {
+                try await grace(Self.answerBound)
+                return false
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? true
         }
     }
 

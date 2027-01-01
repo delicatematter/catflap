@@ -158,9 +158,8 @@ package protocol VMHost: Sendable {
     /// base store's lock until `finish`; a job VM, until it runs.
     /// Cancelling ends the boot and leaves nothing.
     func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted
-    /// True once the VM has stopped; false if it still runs after
-    /// `VMHostCore.waitSlice`. Throws if the host is gone.
-    func wait(_ id: UUID) async throws -> Bool
+    /// Returns once the VM has stopped. Throws if the host is gone.
+    func wait(_ id: UUID) async throws
     /// Asks a running job VM's guest to end its job; it may then stop by
     /// itself. False when the VM has no such ask, as a macOS VM.
     func requestStop(_ id: UUID) async throws -> Bool
@@ -173,7 +172,8 @@ package protocol VMHost: Sendable {
     func probe() async throws -> [Probe]
     /// Each running VM's usage, by id. A VM whose process was not found is left out.
     func usage() async throws -> [UUID: VMUsage]
-    /// Answers at once, apart from the host's work: the host still runs.
+    /// Answers at once, apart from the host's work. An unanswered ping is the
+    /// only sign of a lost host.
     func ping() async throws
     /// Gives up on a host that stopped answering. It stops its VMs and exits.
     func abandon()

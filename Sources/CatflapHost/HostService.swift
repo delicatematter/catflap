@@ -88,7 +88,8 @@ public enum HostService {
             break
         case "wait":
             guard let id else { throw CatflapError("no id") }
-            xpc_dictionary_set_bool(reply, "stopped", try await core.wait(id))
+            // Not through the actor: a VM's end must be seen even if it is stuck.
+            await core.wait(id)
         case "requestStop":
             guard let id else { throw CatflapError("no id") }
             xpc_dictionary_set_bool(reply, "asked", try await core.requestStop(id))
@@ -145,7 +146,7 @@ public enum HostService {
         case "macAccept":
             try await core.macAccept(build: XPCObject.string(m, "build"))
         case "macKeep":
-            await core.macKeep(
+            try await core.macKeep(
                 base: xpc_dictionary_get_string(m, "base").map { String(cString: $0) },
                 image: xpc_dictionary_get_string(m, "image").map { String(cString: $0) })
         default:
