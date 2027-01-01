@@ -332,13 +332,13 @@ extension VMSuites {
             #expect(!supervisor.loss.isLost)
 
             if end == .guestStops { engine.exit(0) } else { run.cancel() }
-            // The app has asked for the stop once the deadline is seconds away, not the VM's three minutes.
+            // Overdue before the VM's own two minutes: the app asked for the stop. The clock never
+            // goes back, since the deadline is set from it at a moment this test does not see.
             try await waitFor {
-                now.withLock { $0 = .seconds(30) }
-                defer { now.withLock { $0 = .zero } }
+                now.withLock { $0 += .milliseconds(500) }
                 return core.deadlines.overdue
             }
-            now.withLock { $0 = .seconds(30) }
+            #expect(now.withLock { $0 } < .seconds(120))
             core.checkDeadlines()
             #expect(left.isSet)
             // Lets a run on a host that did not leave end, so the test fails and does not hang.
