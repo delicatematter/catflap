@@ -13,7 +13,7 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 | Sealed base | | 29.6 GB on disk |
 
 ### One base, always the newest
-**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script, or a base older than 30 days, builds it again from the kept restore image: GitHub sends no jobs to a runner 63 days after a newer release, and the base holds the runner.
+**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day, sooner after a failure. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script, or a base older than 30 days, builds it again from the kept restore image: GitHub sends no jobs to a runner 63 days after a newer release, and the base holds the runner.
 **Over:** a version per workflow, or several bases.
 **Because:** a runner does not pick its macOS version: it always gets the newest. A clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
 The version the catalog gives the base's build is what the menu shows as `machine` ([menubar.md](menubar.md)). It is kept in memory by build, so a kept older base shows its own; a base no catalog read named since launch shows `macOS` alone.
@@ -26,6 +26,12 @@ The version the catalog gives the base's build is what the menu shows as `machin
 **Over:** `VZMacOSRestoreImage.fetchLatestSupported` in the VM host, or a download into the app's container.
 **Because:** the VM host has no network ([invariant 7](../../INVARIANTS.md)), and the app must not link Virtualization ([isolation.md](isolation.md)). A copy between the two containers would hold 26 GB twice.
 The app asks for the image in ranges of 64 MiB, one at a time, so it holds at most one range. URLSession reads the network as fast as it comes and queues it for the delegate, which waits on the pipe. With one ask for the whole image, the app peaked at 10 GB in a base rebuild. A CDN that ignores the range fails the download.
+
+### A failed base is tried again in minutes
+**Chose:** a download that breaks goes on from its last byte, after 1 second at first and 10 minutes at most. Before it goes on, the app reads the catalog and the image's length again; if the build, the address or the length changed, it starts over. It also starts over after 20 tries in a row with no byte, about two hours. The VM host gets one stream and still counts every byte of it, and Apple's installer checks the whole image. Any other failure is tried again after 1 minute at first and an hour at most. Once a build began to install, three failures in a row make the next one wait a day. The base's row shows a failed build and its next try ([menubar.md](menubar.md)).
+**Over:** one try a day; a partial image kept across starts of the app.
+**Because:** a short break of the network cost a day without macOS jobs, and the 26 GB again. An install, a bake and a check take many minutes each time, and a base that fails its isolation check mostly fails it again.
+**Given up:** an app that quits during the download starts it over.
 
 ### The restore image stays beside the base
 **Chose:** the whole image of the base's build stays in the VM host's container. A build that fails after the install tries again with it; one whose install fails deletes it, so the next try downloads it again. A rebuild of the same build, for a changed bake script, job script or Xcode, installs from it and downloads nothing. A newer build's image replaces it when its download starts. The log line of a sealed base gives the size of both.
@@ -61,7 +67,7 @@ Three checks each refuse the whole copy. The source is the one bundle path. The 
 ### A new base is no job's until it passed its checks
 **Chose:** the bake script's last step prints `catflap-exit 0`. Only then is the new base kept: its files and folder become read-only, as `unchecked-<build>`. A clone of it then boots with no graphics device and a config disk that runs `Runner.Listener --version` as `runner`. A second clone runs the isolation check's macOS probes ([check.md](check.md)). Only when both pass is it renamed to `base-<build>`, which jobs are cloned from. Anything else deletes it, and the old base stays, also one of the same build.
 **Because:** a job never writes the base, a base whose LaunchDaemon fails is never used, and [invariant 6](../../INVARIANTS.md) holds for a base built after the start's check.
-**Given up:** a build whose checks fail for want of the internet is built again a day later. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
+**Given up:** a build whose checks fail for want of the internet is built again. A clone is a `clonefile` of the disk and auxiliary storage with a fresh machine identifier, so two clones can run at once. Its files are unlinked once its VM runs.
 
 ### A build holds a macOS slot
 **Chose:** the supervisor keeps one count of the Mac's two macOS slots, and the dispatcher takes and gives back its jobs' slots through it. A build takes one slot for its install, first start and checks, and waits for it ahead of any job. It checks for room on the disk first and holds no slot while it waits for room. A pause does not hold it. While it waits the base's row reads `Queued`. While it holds the slot a macOS job's wait line reads `waits: macOS base is being built`, or `low on disk` when that holds the job too: the owner can act on that one.

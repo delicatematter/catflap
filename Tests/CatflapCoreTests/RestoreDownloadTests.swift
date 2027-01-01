@@ -13,6 +13,8 @@ final class FakeCDN: URLProtocol, @unchecked Sendable {
         var length: Int64
         /// Honors `Range`; off, it sends the whole image with a 200.
         var ranges = true
+        /// The connection breaks once, before this byte.
+        var cut: Int64?
         /// Bytes sent, and bytes the VM host's end of the pipe read.
         var sent: Int64 = 0
         var read: Int64 = 0
@@ -46,7 +48,13 @@ final class FakeCDN: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         var at = first
         while at <= last {
-            let n = min(Int64(64 << 10), last + 1 - at)
+            if image.cut == at {
+                Self.images.withLock { $0[url]?.cut = nil }
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                image.answered.signal()
+                return
+            }
+            let n = min(Int64(64 << 10), last + 1 - at, image.cut.map { $0 > at ? $0 - at : .max } ?? .max)
             client?.urlProtocol(self, didLoad: Self.pattern.subdata(in: Int(at % 251)..<Int(at % 251 + n)))
             at += n
             Self.images.withLock { all in
@@ -62,9 +70,10 @@ final class FakeCDN: URLProtocol, @unchecked Sendable {
 @Suite struct RestoreDownloadTests {
     /// Downloads `length` bytes into a pipe whose reader takes nothing until
     /// the CDN has answered an ask, as a VM host busy writing its disk.
-    func download(length: Int64, chunk: Int64, ranges: Bool = true) async throws -> FakeCDN.Image {
+    /// A download that got some bytes and broke goes on from there.
+    func download(length: Int64, size: Int64? = nil, chunk: Int64, ranges: Bool = true, cut: Int64? = nil) async throws -> FakeCDN.Image {
         let url = URL(string: "https://updates.example/\(UUID().uuidString).ipsw")!
-        FakeCDN.images.withLock { $0[url] = FakeCDN.Image(length: length, ranges: ranges) }
+        FakeCDN.images.withLock { $0[url] = FakeCDN.Image(length: length, ranges: ranges, cut: cut) }
         defer { _ = FakeCDN.images.withLock { $0.removeValue(forKey: url) } }
         let answered = FakeCDN.images.withLock { $0[url]!.answered }
         let source = AppleRestoreImages(chunk: chunk) {
@@ -101,7 +110,18 @@ final class FakeCDN: URLProtocol, @unchecked Sendable {
         let image = RestoreImage(build: "26C62", version: "27.3", url: url)
         let last = OSAllocatedUnfairLock<Int64>(initialState: 0)
         let result = await Result {
-            try await source.download(image, to: pipe.fileHandleForWriting) { got in last.withLock { $0 = got } }
+            var from: Int64 = 0
+            while true {
+                do {
+                    return try await source.download(image, size: size ?? length, from: from, to: pipe.fileHandleForWriting) { got in
+                        last.withLock { $0 = got }
+                    }
+                } catch {
+                    let at = last.withLock { $0 }
+                    guard at > from else { throw error }
+                    from = at
+                }
+            }
         }
         try pipe.fileHandleForWriting.close()
         ended.withLock { $0 = true }
@@ -120,6 +140,18 @@ final class FakeCDN: URLProtocol, @unchecked Sendable {
         let served = try await download(length: 32 << 20 + 12345, chunk: chunk)
         // The range in flight, and what the pipe buffers.
         #expect(served.mostHeld <= chunk + (1 << 20))
+    }
+
+    @Test func aDownloadThatBreaksInTheMiddleOfARangeGoesOnFromItsLastByte() async throws {
+        let length: Int64 = 4 << 20 + 12345
+        let served = try await download(length: length, chunk: 1 << 20, cut: 2 << 20 + 100_001)
+        #expect(served.cut == nil && served.sent < length + 1 << 20, "at most the broken range came again")
+    }
+
+    @Test func anImageOfAnotherLengthFailsTheDownload() async throws {
+        await #expect(throws: CatflapError.self) {
+            _ = try await download(length: 4 << 20, size: 4 << 20 - 1, chunk: 1 << 20)
+        }
     }
 
     @Test func aCDNThatIgnoresTheRangeFailsTheDownload() async throws {

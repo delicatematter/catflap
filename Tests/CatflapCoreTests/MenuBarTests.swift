@@ -1521,6 +1521,15 @@ extension VMSuites {
         }
     }
 
+    @Test func aFailedMacOSBaseShowsItsNextTry() {
+        let m = MenuModel(
+            state: Dispatcher<ContinuousClock>.State(), running: true, check: .passed, checkLines: [],
+            settings: Settings(image: "a", command: ["b"]), startsAtLogin: false,
+            macBase: MacBase.Progress(step: .failed, percent: nil, next: now.addingTimeInterval(250)), now: now)
+        let row = m.vms.first { $0.id == MenuModel.macBaseID }
+        #expect(row?.word == .failed && row?.time == "· again in 4m 10s")
+    }
+
     @Test func onlyAPersonsQuitWaitsForTheVMs() {
         #expect(quitWaits(reason: nil), "menu, Command-Q, osascript, the install script")
         for code in ["logo", "rlgo", "rrst", "rest", "rsdn", "shut"] {

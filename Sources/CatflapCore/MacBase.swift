@@ -21,8 +21,12 @@ public protocol ImageSource: Sendable {
     /// The newest restore image this Mac can run.
     func newest() async throws -> RestoreImage
     func length(_ image: RestoreImage) async throws -> Int64
-    /// Writes the image's bytes to `to`; `got` hears the count so far.
-    func download(_ image: RestoreImage, to: FileHandle, got: @escaping @Sendable (Int64) -> Void) async throws
+    /// Writes the image's bytes from offset `from` to its end, at `size`, to
+    /// `to`. `got` hears the offset reached after each write, so a download
+    /// that fails goes on from there.
+    func download(
+        _ image: RestoreImage, size: Int64, from: Int64, to: FileHandle, got: @escaping @Sendable (Int64) -> Void
+    ) async throws
 }
 
 /// Runs the bake script in the base's first start, over the relay's stream
@@ -46,12 +50,16 @@ public actor MacBase {
         case queued = "Queued"
         case downloading = "Downloading", installing = "Installing", copyingXcode = "Copying Xcode"
         case settingUp = "Setting up", baking = "Baking"
+        /// Waiting for the next try.
+        case failed = "Failed"
     }
 
     /// What the menu shows while a base is built.
     public struct Progress: Sendable, Equatable {
         public var step: Step
         public var percent: Int?
+        /// When a failed build is tried again.
+        public var next: Date? = nil
     }
 
     public struct Parts: Sendable {
@@ -85,6 +93,10 @@ public actor MacBase {
     }
 
     static let every: Duration = .seconds(24 * 60 * 60)
+    /// How many builds in a row may fail once they began to install, before the next waits `every`.
+    static let buildTries = 3
+    /// How many times in a row a download may go on and get no byte, about two hours, before it starts over.
+    static let downloadTries = 20
     /// A base older than this is built again. GitHub sends no jobs to a runner
     /// 63 days after a newer release, and the base holds the runner.
     static let oldest: TimeInterval = 30 * 24 * 60 * 60
@@ -111,6 +123,8 @@ public actor MacBase {
     private var unrecorded: (build: String, bake: String)?
     /// The bytes a build held for disk waits for, besides the floor.
     private var heldFor: UInt64?
+    /// The last refresh got as far as an install.
+    private var installed = false
 
     public init(_ parts: Parts, log: @escaping @Sendable (String) -> Void) {
         self.parts = parts
@@ -140,14 +154,15 @@ public actor MacBase {
     /// Called after each change of `progress` or `ready`.
     public nonisolated func onProgress(_ f: @escaping @Sendable () -> Void) { onChange.withLock { $0 = f } }
 
-    /// On: a refresh now, then once a day. Off: stops a build and deletes
-    /// every base and restore image.
+    /// On: a refresh now, then once a day, or sooner after a failure. Off:
+    /// stops a build and deletes every base and restore image.
     public func turn(_ on: Bool) async {
         if on {
             guard loop == nil else { return }
             loop = Task {
+                var backoff = Backoff(first: .seconds(60), most: .seconds(60 * 60)), builds = 0
                 while !Task.isCancelled {
-                    await refresh()
+                    let done = await refresh()
                     if let need = heldFor {
                         // Held for disk: build once there is room, as jobs start, not a day later.
                         repeat {
@@ -157,7 +172,24 @@ public actor MacBase {
                             held: true) != nil
                         continue
                     }
-                    guard (try? await parts.sleep(Self.every)) != nil else { return }
+                    if Task.isCancelled { return }
+                    var wait = Self.every
+                    if done {
+                        backoff.reset()
+                        builds = 0
+                    } else {
+                        if installed { builds += 1 }
+                        // Each build is long, so only a few follow one another.
+                        if !installed || builds < Self.buildTries { wait = backoff.next() }
+                        log("macOS base: trying again in \(MenuModel.duration(Double(wait.components.seconds), whole: true))")
+                        // A catalog that cannot be read is no news while a base serves.
+                        if installed || !ready {
+                            show(Progress(step: .failed, next: Date(timeIntervalSinceNow: Double(wait.components.seconds))))
+                        }
+                    }
+                    let slept: Void? = try? await parts.sleep(wait)
+                    if progress != nil { show(nil) }
+                    guard slept != nil else { return }
                 }
             }
         } else {
@@ -185,6 +217,7 @@ public actor MacBase {
     @discardableResult public func refresh() async -> Bool {
         let supervisor = parts.supervisor, host = supervisor.host
         heldFor = nil
+        installed = false
         let image: RestoreImage, state: MacState
         do {
             // First, so a base from before serves while Apple's catalog cannot be read.
@@ -263,6 +296,7 @@ public actor MacBase {
         let slots = parts.supervisor.macSlots
         try await slots.takeForBuild { [self] in show(Progress(step: .queued, percent: nil)) }
         defer { slots.endBuild() }
+        installed = true
         show(Progress(step: .installing, percent: 0))
         do {
             try await vm(.macInstall, build, config: Data(), limit: Self.installLimit) { [self] data in
@@ -305,6 +339,8 @@ public actor MacBase {
         show(nil)
     }
 
+    /// Goes on from the last byte after a failure, as long as Apple still
+    /// offers the same image. The VM host takes it all as one stream.
     private func download(_ image: RestoreImage, size: Int64) async throws {
         show(Progress(step: .downloading, percent: 0))
         let source = parts.source, supervisor = parts.supervisor, host = supervisor.host
@@ -312,16 +348,43 @@ public actor MacBase {
         let reader = pipe.fileHandleForReading, writer = pipe.fileHandleForWriting
         // A host that stopped reading must fail the download, not stall it.
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let received = Flag()
         let receiving = Task {
-            defer { try? reader.close() }
+            defer {
+                received.set()
+                try? reader.close()
+            }
             try await supervisor.ask(.forward) { try await host.macReceive(build: image.build, size: size, from: reader) }
         }
-        let last = OSAllocatedUnfairLock(initialState: 0)
+        let reached = OSAllocatedUnfairLock<Int64>(initialState: 0)
+        @Sendable func percent(_ at: Int64) -> Int { size > 0 ? Int(at * 100 / size) : 0 }
         do {
-            try await source.download(image, to: writer) { [self] got in
-                let percent = size > 0 ? Int(got * 100 / size) : 0
-                if last.withLock({ old in defer { old = percent }; return old != percent }) {
-                    show(Progress(step: .downloading, percent: percent))
+            var backoff = Backoff(first: .seconds(1), most: .seconds(600)), from: Int64 = 0, tries = 0
+            while true {
+                do {
+                    try await source.download(image, size: size, from: from, to: writer) { [self] at in
+                        let old = reached.withLock { old in defer { old = at }; return old }
+                        if percent(at) != percent(old) { show(Progress(step: .downloading, percent: percent(at))) }
+                    }
+                    break
+                } catch {
+                    let at = reached.withLock { $0 }
+                    if at > from {
+                        backoff.reset()
+                        tries = 0
+                    }
+                    from = at
+                    tries += 1
+                    // A host that stopped taking it, like one with a full disk, takes no more.
+                    if Task.isCancelled || received.isSet || tries == Self.downloadTries { throw error }
+                    let wait = backoff.next()
+                    log("macOS base: the download stopped at \(percent(at))%, going on in \(wait): \(error)")
+                    try await parts.sleep(wait)
+                    // With no answer, the next range fails too and is counted.
+                    let newest = try? await source.newest(), length = try? await source.length(image)
+                    guard newest ?? image == image, length ?? size == size else {
+                        throw CatflapError("Apple changed the restore image during its download")
+                    }
                 }
             }
             try writer.close()

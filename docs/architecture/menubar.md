@@ -150,7 +150,7 @@ While Connecting, one line under the state shows the first scheduler's last prob
 **Because:** Idle hid whether a job could reach this Mac, even while connected and fetching.
 
 ### A job has a row from the moment it is handed over
-**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then its run time over its limit. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. While the macOS base is built, one row `macOS base` reads its step: `Downloading`, `Installing`, `Copying Xcode`, `Setting up` or `Baking`, with a percent where one exists. A queued job and a base have no details and no submenu, so they cannot be stopped.
+**Chose:** a job's row appears when its scheduler hands the offer to the dispatcher. It reads `Queued` while it waits for a slot, `Starting` while its VM is prepared or boots, then its run time over its limit. Queued and Starting rows count as jobs. A base disk built before any scheduler is asked shows as a row `Base disk`, reading `Building`; it is not a job. While the macOS base is built, one row `macOS base` reads its step: `Downloading`, `Installing`, `Copying Xcode`, `Setting up` or `Baking`, with a percent where one exists. A failed build reads `Failed · again in 4m 10s`. So does a failed look at the catalog or a failed download while no base is ready. A queued job and a base have no details and no submenu, so they cannot be stopped.
 **Because:** once work starts, the menu counts it: a job whose VM is being built is one job, not zero.
 
 ### Logs are the last lines in memory

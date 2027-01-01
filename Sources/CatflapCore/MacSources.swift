@@ -58,20 +58,22 @@ public struct AppleRestoreImages: ImageSource {
     /// One range at a time: URLSession reads the network as fast as it comes
     /// and queues it for the delegate, which waits on the pipe. With one ask
     /// for the whole image, the app peaked at 10 GB.
-    public func download(_ image: RestoreImage, to: FileHandle, got: @escaping @Sendable (Int64) -> Void) async throws {
+    public func download(
+        _ image: RestoreImage, size: Int64, from: Int64, to: FileHandle, got: @escaping @Sendable (Int64) -> Void
+    ) async throws {
         let writer = Streamer(to: to, got: got)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: configuration(), delegate: writer, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
-        var at: Int64 = 0, total = Int64.max
-        while at < total {
+        var at = from
+        while at < size {
             var ask = URLRequest(url: image.url)
-            ask.setValue("bytes=\(at)-\(at + min(chunk, total - at) - 1)", forHTTPHeaderField: "Range")
+            ask.setValue("bytes=\(at)-\(at + min(chunk, size - at) - 1)", forHTTPHeaderField: "Range")
             let task = session.dataTask(with: ask)
-            total = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Int64, Error>) in
-                    writer.start(at: at, total: total == .max ? nil : total, done: c)
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    writer.start(at: at, total: size, done: c)
                     task.resume()
                 }
             } onCancel: {
@@ -89,10 +91,10 @@ private final class Streamer: NSObject, URLSessionDataDelegate, Sendable {
         var at: Int64 = 0
         /// Past the range's last byte, from its `Content-Range`.
         var end: Int64 = 0
-        /// The image's length, from the first `Content-Range`.
-        var total: Int64?
+        /// The image's length: every `Content-Range` must name it.
+        var total: Int64 = 0
         var error: Error?
-        var done: CheckedContinuation<Int64, Error>?
+        var done: CheckedContinuation<Void, Error>?
     }
 
     let to: FileHandle
@@ -106,7 +108,7 @@ private final class Streamer: NSObject, URLSessionDataDelegate, Sendable {
 
     var written: Int64 { state.withLock { $0.at } }
 
-    func start(at: Int64, total: Int64?, done: CheckedContinuation<Int64, Error>) {
+    func start(at: Int64, total: Int64, done: CheckedContinuation<Void, Error>) {
         state.withLock { $0 = Range(at: at, end: at, total: total, done: done) }
     }
 
@@ -118,14 +120,12 @@ private final class Streamer: NSObject, URLSessionDataDelegate, Sendable {
         let first = range.flatMap { Int64($0.1) }, last = range.flatMap { Int64($0.2) }, length = range.flatMap { Int64($0.3) }
         return state.withLock { s in
             // A 200 is the whole image in one go: what this asks in ranges to avoid.
-            guard http?.statusCode == 206, let first, let last, let total = length, first == s.at, last >= first, last < total,
-                s.total ?? total == total
+            guard http?.statusCode == 206, let first, let last, first == s.at, last >= first, last < s.total, length == s.total
             else {
                 s.error = CatflapError("the restore image did not load")
                 return .cancel
             }
             s.end = last + 1
-            s.total = total
             return .allow
         }
     }
@@ -148,13 +148,13 @@ private final class Streamer: NSObject, URLSessionDataDelegate, Sendable {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (c, result) = state.withLock { s -> (CheckedContinuation<Int64, Error>?, Result<Int64, Error>) in
+        let (c, result) = state.withLock { s -> (CheckedContinuation<Void, Error>?, Result<Void, Error>) in
             defer { s.done = nil }
             if let error = s.error ?? error { return (s.done, .failure(error)) }
-            guard s.at == s.end, let total = s.total else {
+            guard s.at == s.end, s.end > 0 else {
                 return (s.done, .failure(CatflapError("the restore image came short")))
             }
-            return (s.done, .success(total))
+            return (s.done, .success(()))
         }
         c?.resume(with: result)
     }
