@@ -10,7 +10,7 @@ Catflap is one minimal `.app`: download it from GitHub and it starts. It can sta
 **Because:** one bundle, one signature, one sandbox container. Finder and login start it with no arguments. A second process has a VM host of its own, whose sweep at start would remove a base the first one is building.
 
 ### The app runs what `serve` runs
-**Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking, the menu shows which part runs, like `Testing a Linux VM`, and Logs opens. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check that finds a violation later stops every VM. One that only could not reach the internet reads Connecting, with its failing lines, and runs again by itself ([check.md](check.md)).
+**Chose:** `MenuBar` runs the isolation check, and only after a pass makes a `Dispatcher` with the settings' schedulers. While the first check runs the state is Checking, the menu shows which part runs, like `Testing a Linux VM`, and the Logs item can be clicked. No window opens by itself. A failed check is Blocked, and the menu shows its failing lines as `catflap check` prints them. A check that finds a violation later stops every VM. One that only could not reach the internet reads Connecting, with its failing lines, and runs again by itself ([check.md](check.md)).
 **Over:** starting the schedulers beside the check.
 **Because:** [invariant 6](../../INVARIANTS.md). Without a dispatcher no scheduler can be asked for a job.
 

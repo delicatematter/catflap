@@ -13,7 +13,7 @@ Measured with macOS 27.3 on a development Mac. An install took 3 to 10 minutes, 
 | Sealed base | | 29.6 GB on disk |
 
 ### One base, always the newest
-**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day, sooner after a failure. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script, or a base older than 30 days, builds it again from the kept restore image: GitHub sends no jobs to a runner 63 days after a newer release, and the base holds the runner.
+**Chose:** at most one base. It is built from the newest `VirtualMac2,1` image in Apple's catalog whose major version is at most the Mac's. Catflap looks at start and once a day, sooner after a failure. A newer image is built into a new base first; the old base goes only once the new one passed its check. A changed bake or job script, or a base older than 30 days, builds it again: GitHub sends no jobs to a runner 63 days after a newer release, and the base holds the runner.
 **Over:** a version per workflow, or several bases.
 **Because:** a runner does not pick its macOS version: it always gets the newest. A clone is an APFS copy-on-write file, so deleting the old base never touches a clone that runs.
 The version the catalog gives the base's build is what the menu shows as `machine` ([menubar.md](menubar.md)). It is kept in memory by build, so a kept older base shows its own; a base no catalog read named since launch shows `macOS` alone.
@@ -33,10 +33,11 @@ The app asks for the image in ranges of 64 MiB, one at a time, so it holds at mo
 **Because:** a short break of the network cost a day without macOS jobs, and the 26 GB again. An install, a bake and a check take many minutes each time, and a base that fails its isolation check mostly fails it again.
 **Given up:** an app that quits during the download starts it over.
 
-### The restore image stays beside the base
-**Chose:** the whole image of the base's build stays in the VM host's container. A build that fails after the install tries again with it; one whose install fails deletes it, so the next try downloads it again. A rebuild of the same build, for a changed bake script, job script or Xcode, installs from it and downloads nothing. A newer build's image replaces it when its download starts. The log line of a sealed base gives the size of both.
-**Over:** deleting the image once the base is sealed.
-**Because:** every change to the guest scripts rebuilds the base. Kept, the image takes 26 GB of disk. Deleted, each rebuild downloads 26 GB again, 5 minutes as measured. So the disk is spent to save the download.
+### The restore image goes once the base is built
+**Chose:** the image is downloaded into the VM host's Caches and deleted once the new base passed its checks. A build that fails after the install, or that a crash or a quit ends, tries again with it. One whose install fails deletes it.
+**Over:** keeping it for the next rebuild; the base in Caches too.
+**Because:** no job needs the image, and it takes 26 GB. In Caches, macOS can take back what a crash leaves. Every macOS job needs the base: if macOS deleted it on a full disk, jobs would stop until it was built again.
+**Given up:** each rebuild downloads 26 GB, 5 minutes as measured.
 
 ### A graphics device only for the first start and the GPU runner
 **Chose:** the install has no graphics device. The first start has one, with no view or window, and Apple's guest setup makes the guest user `runner`. Only a GPU runner's clone has one too.
@@ -81,5 +82,5 @@ Invariants 8 to 11 allow each of these but the guest's model and its password.
 - [Invariant 1](../../INVARIANTS.md): the guest knows it runs on a Mac: its model is `VirtualMac2,1`.
 - [Invariant 2](../../INVARIANTS.md): "the relay connects only to the public internet". The first start's relay connects to the guest's SSH port (invariant 10).
 - The VM host holds the guest user's password while it starts the base. It is random per base and opens only that guest, so it is none of the owner's credentials ([invariant 7](../../INVARIANTS.md)).
-- The base is kept until the next macOS (invariant 11), and its restore image with it. No job wrote either.
+- The base is kept until the next macOS (invariant 11). No job wrote it.
 - The base stores the guest user's password for automatic login, which only a GPU runner's clone turns on. It opens nothing outside the guest.

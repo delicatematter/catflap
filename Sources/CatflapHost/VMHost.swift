@@ -65,7 +65,8 @@ actor VMHostCore: VMHost {
         self.initrd = initrd
         self.stateDirectory = stateDirectory
         self.bases = bases
-        self.mac = mac ?? MacStore(directory: bases.directory.deletingLastPathComponent().appending(path: "macos"))
+        let beside = bases.directory.deletingLastPathComponent()
+        self.mac = mac ?? MacStore(directory: beside.appending(path: "macos"), images: beside.appending(path: "images"))
         self.macEngine = macEngine
         self.ownProbes = ownProbes
     }
@@ -74,11 +75,12 @@ actor VMHostCore: VMHost {
     /// run folders and base disks in its own sandbox container.
     static func bundled() -> VMHostCore {
         let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+        let support = URL.applicationSupportDirectory
         return VMHostCore(
             engine: VZEngine(), kernel: resources.appending(path: "kernel"), initrd: resources.appending(path: "initrd"),
             stateDirectory: FileManager.default.temporaryDirectory,
-            bases: BaseStore(directory: (support.first ?? FileManager.default.temporaryDirectory).appending(path: "bases")))
+            bases: BaseStore(directory: support.appending(path: "bases")),
+            mac: MacStore(directory: support.appending(path: "macos"), images: .cachesDirectory.appending(path: "macos")))
     }
 
     nonisolated func ping() {}
@@ -252,6 +254,15 @@ actor VMHostCore: VMHost {
         for url in unheldFolders() { try? FileManager.default.removeItem(at: url) }
         bases.prune()
         mac.sweep()
+        for folder in [bases.directory, mac.directory] { keepOutOfBackups(folder) }
+    }
+
+    /// Catflap can make every base again, so Time Machine need not store tens of GB.
+    private nonisolated func keepOutOfBackups(_ folder: URL) {
+        var folder = folder, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? folder.setResourceValues(values)
     }
 
     private nonisolated func unheldFolders() -> [URL] {

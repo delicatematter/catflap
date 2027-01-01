@@ -32,9 +32,13 @@ Nothing is stored on the Mac for the long term, build caches included.
 **Given up:** a moving tag such as `latest` can be up to a day old. Each base is a sparse file of up to 16 GiB.
 
 ### The macOS base is kept until the next macOS
-**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`, then `unchecked-<build>` until it passed its checks. The restore image of its build, `<build>.ipsw`, stays beside it. A base to delete is first renamed `old-<uuid>`, so no job clones half of one. A start's sweep removes that, a half-built or unchecked base and a partial image ([macos.md](macos.md)).
+**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`, then `unchecked-<build>` until it passed its checks. Its restore image, `<build>.ipsw`, is in the VM host's Caches until then. A base to delete is first renamed `old-<uuid>`, so no job clones half of one. A start's sweep removes that, a half-built or unchecked base and a partial image ([macos.md](macos.md)).
 **Over:** a day's age, as Linux bases have.
 **Because:** a base takes about half an hour to build and holds only Apple's macOS, the Command Line Tools and the runner. A newer macOS replaces it.
+
+### No base is in a backup
+**Chose:** at each start the VM host marks `bases` and `macos` as excluded from Time Machine.
+**Because:** they take tens of GB, and Catflap can make each again.
 
 ### A half-written base is never used
 **Chose:** the prep VM writes into its run folder. The file moves into the store only when the prep VM exits 0. One lock on the store, across processes, covers the build and lasts until the job VM has the base open.

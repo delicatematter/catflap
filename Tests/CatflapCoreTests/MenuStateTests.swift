@@ -130,7 +130,7 @@ extension VMSuites {
         @Test func turningXcodeOnBuildsTheBaseAgainWithTheMacsXcodeAndOffBuildsItWithout() async throws {
             let b = try Bar(macOS: true)
             try await started(b)
-            try await until { b.macFiles == ["26C62.ipsw", "base-26C62"] }
+            try await until { b.macFiles == ["base-26C62"] }
             #expect(b.bar.macHasXcode)
             #expect(b.xcode.archives == 0)
 
@@ -138,7 +138,7 @@ extension VMSuites {
             form.macOSXcode = true
             try await b.bar.save(form)
             #expect(try SettingsFile(url: b.file.url).load().macOSXcode)
-            try await until { b.xcode.archives == 1 && b.macFiles == ["26C62.ipsw", "base-26C62"] }
+            try await until { b.xcode.archives == 1 && b.macFiles == ["base-26C62"] }
             try await until { b.macEngine.boots.filter { $0.spec.setup != nil }.count == 2 }
 
             form = SettingsForm(b.bar.settings)
@@ -164,7 +164,7 @@ extension VMSuites {
             #expect(b.macEngine.installs.isEmpty, "no base before the check")
             b.checks.add(.fake(passing: true))
             // The image is there before the build ends, so the row's end is the build's.
-            try await until { b.macFiles == ["26C62.ipsw", "base-26C62"] && !b.model().vms.contains { $0.label == "macOS base" } }
+            try await until { b.macFiles == ["base-26C62"] && !b.model().vms.contains { $0.label == "macOS base" } }
             await b.shutDown()
         }
 
