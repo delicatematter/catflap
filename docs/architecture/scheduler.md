@@ -18,6 +18,12 @@ Code: `Scheduler.swift`, `Dispatcher.swift`, `Settings.swift`, `main.swift`. One
 **Because:** a task group waits for every child, so one `started` that ignored cancellation kept both limits from firing. Found in review.
 **Given up:** an `ended` that never returns keeps one small task per finished VM.
 
+### A job ends as its scheduler says
+**Chose:** the scheduler's result decides how a job ended. The VM's exit code counts only if the scheduler gives no results, or none came within 10 seconds of the VM's end. That wait holds no slot, and a stop ends it. The scheduler hears `ended` after it, so it still knows the offer. If a scheduler gives results but none came, exit 0 is no pass: the job ends as failed, `no result`, or `no job` if none started. An unknown result counts as failed. "Started" is announced when the scheduler says the job started, under the name it then gives.
+**Over:** the exit code first, and "started" when the VM boots.
+**Because:** a runner can exit 0 after a failed job ([github.md](github.md#the-runners-exit-code-says-nothing-of-its-job)), so a failed job read as passed and its `disk full` note was dropped. The job a runner was made for is a guess until it starts one.
+**Given up:** a job that passed reads as failed if its result does not come in time; the log says no result came. Measured over a week of 920 GitHub jobs on one Mac: each got a result, nearly always before its VM ended, and about 1 s after at the latest. The row stays for the wait, so for that time the menu can show one VM more than the most at once.
+
 ### A scheduler that misbehaves is slowed, not trusted
 **Chose:** after a thrown error, a refused offer or a failed VM, the dispatcher waits 5 seconds on its clock before asking that scheduler again, and asks only if a slot is still free. The ask that went out while the failed VM booted is dropped, as a pause drops it. An offer whose id already has a VM is dropped with one log line. Whatever a scheduler sends that reaches a log is cleaned and cut like a label, and a batch of messages that cannot be read is one line ([github.md](github.md)).
 **Over:** asking again at once.

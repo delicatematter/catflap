@@ -52,6 +52,7 @@ extension VMSuites {
     @Suite struct MacJobTests {
         @Test func aMacOSJobBootsAClonePassesItsOfferAndLeavesNothingWhenItEnds() async throws {
             let m = try MacServed()
+            m.macOS.givesResults = false
             m.macOS.add("1", config: Data("jit".utf8))
             try await waitFor { m.macOS.ending("1") != nil }
 
@@ -73,6 +74,7 @@ extension VMSuites {
             let space = Space()
             space.set(gib: Supervisor.diskFloorGiB + VMRequest.macDiskGiB - 1)
             let m = try MacServed(space: space)
+            m.macOS.givesResults = false
             m.macOS.add("1")
             try await waitFor {
                 m.served.logged.lines.contains("low on disk: 115.0 GiB free, 116.0 GiB needed: no new macOS job starts")
@@ -93,6 +95,7 @@ extension VMSuites {
             // Short of a whole 96 GiB, enough once the base's 64 MiB are taken off.
             space.set(bytes: UInt64(Supervisor.diskFloorGiB + VMRequest.macDiskGiB) << 30 - (32 << 20))
             let m = try MacServed(space: space, baseBytes: 64 << 20)
+            m.macOS.givesResults = false
             m.macOS.add("1")
             try await waitFor { m.macOS.ending("1") != nil }
             #expect(m.macOS.ending("1") == .outcome(.exited(0)))
@@ -150,6 +153,7 @@ extension VMSuites {
 
         @Test func aGPUJobGetsTheGraphicsDeviceAndTheLineThatLogsTheGuestIn() async throws {
             let m = try MacServed()
+            m.gpu.givesResults = false
             m.gpu.add("1")
             try await waitFor { m.gpu.ending("1") != nil }
 

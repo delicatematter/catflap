@@ -50,6 +50,13 @@ struct GitHubServed {
         try await waitFor { github.polls >= start + n }
     }
 
+    /// The first job VM's runner exits 0, and no result comes within the wait.
+    func endFirstJobVM() async throws {
+        served.engine.exit(try #require(served.engine.boots.firstIndex { $0.mode == "run" }))
+        try await waitFor { clock.sleeping(due: Dispatcher<ManualClock>.resultWait) == 1 }
+        clock.advance(by: Dispatcher<ManualClock>.resultWait)
+    }
+
     func shutDown() async {
         await served.shutDown()
         github.stop()
@@ -1132,7 +1139,7 @@ extension VMSuites {
         @Test func aCountedRunnerWhoseVMEndsWithNoJobIsStartedAgainAfterAPause() async throws {
             let g = try GitHubServed { $0.assignWithoutMessage([101]) }
             try await waitFor { g.jobBoots.count == 1 }
-            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await g.endFirstJobVM()
             try await waitFor { g.github.removedRunners == [1] }
             try await g.waitForPolls(3)
             #expect(g.jobBoots.count == 1)
@@ -1148,7 +1155,7 @@ extension VMSuites {
                 $0.push([])
             }
             try await waitFor { g.jobBoots.count == 1 }
-            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await g.endFirstJobVM()
             try await waitFor { g.github.removedRunners == [1] }
             g.clock.advance(by: .seconds(5))
             try await waitFor { g.jobBoots.count == 2 }
@@ -1179,7 +1186,7 @@ extension VMSuites {
                 $0.push([])
             }
             try await waitFor { g.jobBoots.count == 1 }
-            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await g.endFirstJobVM()
             try await waitFor { g.github.removedRunners == [1] }
             g.github.acquireStatus = 500
             g.github.acquireDelay = 1
@@ -1211,7 +1218,7 @@ extension VMSuites {
             let g = try GitHubServed()
             g.github.push([g.github.job("JobAssigned", 101)])
             try await waitFor { g.jobBoots.count == 1 }
-            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await g.endFirstJobVM()
             try await waitFor { g.github.removedRunners == [1] }
             try await g.waitForPolls(3)
             g.github.push([])
@@ -1284,6 +1291,24 @@ extension VMSuites {
             g.github.stop()
         }
 
+        /// A short job: both messages come after its VM ended, for another job than the runner was made for.
+        @Test func aFailedJobWhoseMessagesComeAfterItsVMsEndReadsAsFailedUnderItsOwnName() async throws {
+            let g = try GitHubServed()
+            g.github.push([g.github.job("JobAssigned", 101)])
+            try await waitFor { g.jobBoots.count == 1 && g.clock.sleeping == 2 }
+            let runner = try #require(g.github.runnerNames.first)
+            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await waitFor { g.clock.sleeping(due: Dispatcher<ManualClock>.resultWait) == 1 }
+            var completed = g.github.job("JobCompleted", 102, runner: runner, name: "lint")
+            completed["result"] = "failed"
+            g.github.push([g.github.job("JobStarted", 102, runner: runner, name: "lint"), completed])
+            try await waitForAsync { await g.state().recent.count == 1 }
+            let ended = await g.state().recent.first
+            #expect(ended?.ending == .jobFailed && ended?.label == "app: lint")
+            #expect(g.github.removedRunners.isEmpty, "it took a job")
+            await g.shutDown()
+        }
+
         @Test func aRunnerThatStartedAJobAndEndedStartsNoNewVM() async throws {
             let g = try GitHubServed()
             g.github.push([g.github.job("JobAssigned", 101)])
@@ -1292,7 +1317,7 @@ extension VMSuites {
             g.github.push([g.github.job("JobStarted", 101, runner: runner)])
             try await waitFor { g.github.count("DELETE", "/queue/2") == 1 }
             // It ends before GitHub says the job completed.
-            g.served.engine.exit(try #require(g.served.engine.boots.firstIndex { $0.mode == "run" }))
+            try await g.endFirstJobVM()
             try await waitForAsync { await g.state().recent.count == 1 }
             try await g.waitForPolls(3)
             #expect(g.jobBoots.count == 1)

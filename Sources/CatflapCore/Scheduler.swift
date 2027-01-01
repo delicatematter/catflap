@@ -12,6 +12,7 @@ public protocol Scheduler: AnyObject, Sendable {
     func started(_ id: Offer.ID) async throws -> JobLabel?
     /// Returns once the scheduler says the offer's job is over, with how it
     /// ended. The VM is stopped if it still runs `Dispatcher.doneGrace` later.
+    /// Throws at once if the scheduler gives no results; the VM's exit code then counts.
     func done(_ id: Offer.ID) async throws -> JobResult
     /// How the offer's VM ended.
     func ended(_ id: Offer.ID, _ ending: Ending) async
@@ -26,7 +27,7 @@ extension Scheduler {
     public var guest: Guest { .linux }
 
     public func done(_ id: Offer.ID) async throws -> JobResult {
-        while true { try await Task.sleep(for: .seconds(3600)) }
+        throw CatflapError("this scheduler gives no results")
     }
 
     /// A scheduler that keeps no connection can always offer.
@@ -162,8 +163,10 @@ public enum Ending: Sendable, Equatable, CustomStringConvertible {
     case outcome(Outcome)
     /// Catflap stopped it: by id, or at shutdown.
     case stopped
-    /// No VM ran, or it could not finish.
+    /// No VM ran, it could not finish, or its runner exited 0 with no job or no result.
     case failed(String)
+    /// The scheduler said the job failed, or gave no known result, and its VM ended by itself.
+    case jobFailed
     /// The scheduler said the job failed, and the VM still ran after the
     /// grace, so Catflap stopped it.
     case runnerLost
@@ -173,6 +176,7 @@ public enum Ending: Sendable, Equatable, CustomStringConvertible {
         case .outcome(let o): "\(o)"
         case .stopped: "stopped"
         case .failed(let why): "failed: \(why)"
+        case .jobFailed: "failed"
         case .runnerLost: "failed: runner lost"
         }
     }

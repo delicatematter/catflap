@@ -345,7 +345,7 @@ public struct MenuModel: Sendable, Equatable {
         case .outcome(.timedOut): (.failed, "Timeout")
         case .outcome(.noExitCode): (.failed, "No exit code")
         case .stopped: (.stopped, "Stopped")
-        case .failed: (.failed, "Failed")
+        case .failed, .jobFailed: (.failed, "Failed")
         case .runnerLost: (.failed, "Runner lost")
         }
     }

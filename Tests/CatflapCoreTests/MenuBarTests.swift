@@ -446,6 +446,7 @@ extension VMSuites {
             ok.checks.add(.fake(passing: true))
             ok.bar.start()
             try await until { ok.made.count == 1 }
+            ok.scheduler.givesResults = false
             ok.scheduler.add("1", label: "quick")
             try await until { !ok.model().recent.isEmpty }
             #expect(ok.model().recent.first?.mark == .passed)
@@ -1162,6 +1163,7 @@ extension VMSuites {
             try await until { b.made.count == 1 }
             b.scheduler.add(
                 "1", job: JobLabel(repository: "acme/app", name: "build", ref: "#2903"))
+            b.scheduler.markStarted("1")
             try await until { b.notifier.posted.count == 1 }
             #expect(b.notifier.posted == ["app: build (#2903) started"])
             b.bar.stop(b.model().vms[0].id)
@@ -1177,7 +1179,9 @@ extension VMSuites {
             b.checks.add(.fake(passing: true))
             b.bar.start()
             try await until { b.made.count == 1 }
+            b.scheduler.givesResults = false
             b.scheduler.add("1", label: "build")
+            b.scheduler.markStarted("1")
             try await until { b.jobBoots.count == 1 && b.notifier.posted.count == 1 }
             let boot = try #require(b.engine.boots.firstIndex { $0.mode == "run" })
             b.engine.boots[boot].fillScratch(fills ? 1 : 0.5)
@@ -1189,6 +1193,42 @@ extension VMSuites {
             #expect(b.notifier.posted[1].hasPrefix("build \(word)\(full) in "), "\(b.notifier.posted)")
             #expect(b.noted.contains("ended build: exit code \(code)\(full)"), "\(b.noted)")
             #expect(b.model().recent.first?.note == (code == 0 ? nil : "Exit \(code)\(full)"))
+            await b.shutDown()
+        }
+
+        /// GitHub's runner exits 0 after a failed job.
+        @Test func aFailedJobWhoseRunnerExitedZeroReadsAsFailedWithItsDiskFull() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "build")
+            b.scheduler.markStarted("1")
+            try await until { b.jobBoots.count == 1 && b.notifier.posted.count == 1 }
+            let boot = try #require(b.engine.boots.firstIndex { $0.mode == "run" })
+            b.engine.boots[boot].fillScratch(1)
+            b.engine.exit(boot, code: 0)
+            b.scheduler.markDone("1", .failed)
+            try await until { b.notifier.posted.count == 2 && b.model().recent.count == 1 }
+            #expect(b.notifier.posted[1].hasPrefix("build failed, disk full in "), "\(b.notifier.posted)")
+            #expect(b.noted.contains("ended build: failed, disk full"), "\(b.noted)")
+            #expect(b.model().recent.first?.mark == .failed && b.model().recent.first?.note == "Failed, disk full")
+            await b.shutDown()
+        }
+
+        /// GitHub gives any idle runner any job, so the name a VM boots under is a guess.
+        @Test func theStartedNotificationWaitsForTheJobAndNamesTheOneThatStarted() async throws {
+            let b = try Bar()
+            b.checks.add(.fake(passing: true))
+            b.bar.start()
+            try await until { b.made.count == 1 }
+            b.scheduler.add("1", label: "guess")
+            try await until { b.jobBoots.count == 1 && b.model().vms.first?.word == nil && b.model().vms.count == 1 }
+            for _ in 0..<10 { await Task.yield() }
+            #expect(b.notifier.posted.isEmpty, "the VM runs, no job does")
+            b.scheduler.markStarted("1", naming: JobLabel(repository: "acme/app", name: "lint"))
+            try await until { b.notifier.posted.count == 1 }
+            #expect(b.notifier.posted == ["app: lint started"])
             await b.shutDown()
         }
 
@@ -1214,6 +1254,7 @@ extension VMSuites {
             b.bar.start()
             try await until { b.made.count == 1 }
             b.scheduler.add("1", label: "repo · build")
+            b.scheduler.markStarted("1")
             try await until { b.jobBoots.count == 1 && b.model().vms.first?.word == nil && b.model().vms.count == 1 }
             try await until { b.notifier.posted.count == 1 }
             #expect(b.notifier.posted == ["repo · build started"])
@@ -1238,6 +1279,7 @@ extension VMSuites {
             b.bar.start()
             try await until { b.made.count == 1 }
             b.scheduler.add("1", label: "repo · build")
+            b.scheduler.markStarted("1")
             try await until { b.notifier.posted.count == 1 }
             await b.bar.quit(within: .seconds(15))
             #expect(b.notifier.posted.count == 2)
@@ -1343,6 +1385,8 @@ extension VMSuites {
             try await until { b.made.count == 1 }
             b.scheduler.add("1", label: "repo · build")
             try await until { b.jobBoots.count == 1 && b.model().vms.count == 1 && b.model().vms.first?.word == nil }
+            b.scheduler.markStarted("1")
+            try await until { b.notifier.posted.count == 1 }
             b.bar.stop(b.model().vms[0].id)
             try await until { b.notifier.posted.count == 2 }
             #expect(b.notifier.asks == 1)
@@ -1357,6 +1401,7 @@ extension VMSuites {
                 (.outcome(.timedOut), 1800, "x timed out in 30m 00s"),
                 (.stopped, 0, "x stopped in 0s"),
                 (.failed("secret detail"), nil, "x failed"),
+                (.jobFailed, 5, "x failed in 5s"),
                 (.runnerLost, 660, "x failed: runner lost in 11m 00s"),
             ]
             for (ending, time, body) in cases {
@@ -1570,6 +1615,7 @@ extension VMSuites {
             b.checks.add(.fake(passing: true))
             b.bar.start()
             try await until { b.made.count == 1 }
+            b.scheduler.givesResults = false
             b.scheduler.add("1", label: "repo · build")
             try await until { b.bar.logs.entries.first?.running == false }
             let entry = try #require(b.bar.logs.entries.first)
@@ -1608,15 +1654,15 @@ extension VMSuites {
     @Test func eachEndingHasItsMarkAndWord() {
         let endings: [Ending] = [
             .outcome(.exited(0)), .outcome(.exited(7)), .outcome(.timedOut), .outcome(.noExitCode), .stopped, .failed("x"),
-            .runnerLost,
+            .runnerLost, .jobFailed,
         ]
         let m = model(
             .init(
                 recent: endings.map {
                     .init(id: UUID(), label: "j", startedAt: nil, endedAt: now, ending: $0)
                 }))
-        #expect(m.recent.map(\.mark) == [.passed, .failed, .failed, .failed, .stopped, .failed, .failed])
-        #expect(m.recent.map(\.note) == [nil, "Exit 7", "Timeout", "No exit code", "Stopped", "Failed", "Runner lost"])
+        #expect(m.recent.map(\.mark) == [.passed, .failed, .failed, .failed, .stopped, .failed, .failed, .failed])
+        #expect(m.recent.map(\.note) == [nil, "Exit 7", "Timeout", "No exit code", "Stopped", "Failed", "Runner lost", "Failed"])
         #expect(m.recent.allSatisfy { $0.duration == "–" })
     }
 

@@ -3,10 +3,9 @@ import Foundation
 import UserNotifications
 import os
 
-/// What the dispatcher reports about a job, for the notifier. The same two
-/// moments that write the `starting` and `ended` log lines and move the menu rows.
+/// What the dispatcher reports about a job, for the notifier.
 public enum JobEvent: Sendable, Equatable {
-    /// The VM runs the job.
+    /// The scheduler said the job started.
     case started(label: String)
     /// `runTime` is nil when the job never started.
     case ended(label: String, ending: Ending, diskFull: Bool = false, runTime: TimeInterval?)
@@ -23,7 +22,7 @@ public enum JobEvent: Sendable, Equatable {
                 case .outcome(.timedOut): "timed out"
                 case .stopped: "stopped"
                 case .runnerLost: "failed: runner lost"
-                case .outcome, .failed: "failed"
+                case .outcome, .failed, .jobFailed: "failed"
                 }
             return "\(label) \(word)" + (diskFull ? ", disk full" : "") + (runTime.map { " in \(MenuModel.duration($0))" } ?? "")
         }
