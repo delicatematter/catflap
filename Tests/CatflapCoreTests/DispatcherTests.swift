@@ -77,6 +77,13 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     /// How many times `run` was called: once per connection.
     var runs: Int { lock.withLock { _runs } }
 
+    /// False: the scheduler gives no results, so a VM's exit code is its job's.
+    var givesResults: Bool {
+        get { lock.withLock { _givesResults } }
+        set { lock.withLock { _givesResults = newValue } }
+    }
+    private var _givesResults = true
+
     init(connects: Bool = true) { self.connects = connects }
 
     func run(_ report: @escaping @Sendable (Connection) -> Void) async {
@@ -166,7 +173,8 @@ final class FakeScheduler: Scheduler, @unchecked Sendable {
     }
 
     func done(_ id: Offer.ID) async throws -> JobResult {
-        try await withTaskCancellationHandler {
+        guard givesResults else { throw CatflapError("no results") }
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<JobResult, Error>) in
                 let ready = lock.withLock { () -> Result<JobResult, Error>? in
                     if Task.isCancelled { return .failure(CancellationError()) }
@@ -769,7 +777,7 @@ extension VMSuites {
             await s.shutDown()
         }
 
-        @Test func aVMThatEndsWithinTheGraceAfterItsJobKeepsItsOutcome() async throws {
+        @Test func aVMThatEndsWithinTheGraceAfterItsJobEndsWithItsResult() async throws {
             let s = try Served()
             s.scheduler.add("1")
             try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
@@ -778,7 +786,62 @@ extension VMSuites {
             try await waitFor { s.clock.sleeping == 3 }
             s.engine.exit(1)
             try await waitFor { s.scheduler.ending("1") != nil }
-            #expect(s.scheduler.ending("1") == .outcome(.exited(0)))
+            #expect(s.scheduler.ending("1") == .jobFailed)
+            await s.shutDown()
+        }
+
+        /// GitHub's runner exits 0 whatever its job did, and the result can come after the VM's end.
+        @Test(arguments: [
+            (.failed, 0, .jobFailed), (.unknown, 0, .jobFailed), (.cancelled, 0, .stopped),
+            (.succeeded, 1, .outcome(.exited(0))),
+        ] as [(JobResult, Int32, Ending)])
+        func aResultThatComesAfterTheVMsEndDecidesAndHoldsNoSlot(result: JobResult, code: Int32, ending: Ending) async throws {
+            let s = try Served(maxVMs: 1)
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.scheduler.markStarted("1")
+            try await waitFor { s.clock.sleeping(due: Settings.defaultJobLimit) == 2 }
+            s.engine.exit(1, code: code)
+            s.scheduler.add("2")
+            try await waitFor { s.jobBoots.count == 2 }
+            #expect(s.scheduler.ending("1") == nil, "the slot is free, the ending waits for the result")
+            s.scheduler.markDone("1", result)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == ending)
+            #expect(await s.state().recent.first?.ending == ending)
+            await s.shutDown()
+        }
+
+        @Test(arguments: [(true, 0, .failed("no result")), (true, 3, .outcome(.exited(3))), (false, 0, .failed("no job"))]
+            as [(Bool, Int32, Ending)])
+        func withNoResultInTimeExitZeroIsNoPassAndAnotherCodeCounts(
+            started: Bool, code: Int32, ending: Ending
+        ) async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            if started {
+                s.scheduler.markStarted("1")
+                try await waitFor { s.clock.sleeping(due: Settings.defaultJobLimit) == 2 }
+            }
+            s.engine.exit(1, code: code)
+            try await waitFor { s.clock.sleeping(due: Dispatcher<ManualClock>.resultWait) == 1 }
+            #expect(s.scheduler.ending("1") == nil)
+            s.clock.advance(by: Dispatcher<ManualClock>.resultWait)
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == ending)
+            await s.shutDown()
+        }
+
+        @Test func aStopWhileTheResultIsAwaitedEndsTheWait() async throws {
+            let s = try Served()
+            s.scheduler.add("1")
+            try await waitFor { s.jobBoots.count == 1 && s.clock.sleeping == 2 }
+            s.engine.exit(1)
+            try await waitFor { s.clock.sleeping(due: Dispatcher<ManualClock>.resultWait) == 1 }
+            await s.dispatcher.stop(try #require(await s.state().vms.first?.id))
+            try await waitFor { s.scheduler.ending("1") != nil }
+            #expect(s.scheduler.ending("1") == .stopped)
             await s.shutDown()
         }
 
@@ -833,6 +896,7 @@ extension VMSuites {
 
         @Test func theStateShowsRunningVMsAndTheLastFewEndedJobs() async throws {
             let s = try Served(engine: FakeEngine(console: "catflap-exit 0\n"))
+            s.scheduler.givesResults = false
             s.scheduler.add("1", label: "repo · build")
             try await waitFor { s.scheduler.ending("1") != nil }
             var state = await s.state()

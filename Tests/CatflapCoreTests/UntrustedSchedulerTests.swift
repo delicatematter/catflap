@@ -320,6 +320,7 @@ extension VMSuites {
         @Test func aVMsOutputStateGoesWhenItEnds() async throws {
             let out = VMOutput(tty: true)
             let s = try Served(engine: FakeEngine(console: "hi\ncatflap-exit 0\n"), output: out)
+            s.scheduler.givesResults = false
             s.scheduler.add("1")
             try await waitFor { s.scheduler.ending("1") != nil }
             #expect(out.count == 0)

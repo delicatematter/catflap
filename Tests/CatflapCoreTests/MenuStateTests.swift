@@ -174,6 +174,7 @@ extension VMSuites {
             try await until { b.madeNames.count == 2 }
             #expect(b.madeNames == ["cats linux", "cats-macos macos"], "the Linux runner first, before the base is sealed")
             let booted = b.macEngine.boots.count
+            b.made[1].givesResults = false
             b.made[1].add("1")
             try await until { b.made[1].ending("1") != nil }
             #expect(b.macEngine.boots.count == booted + 1 && b.jobBoots.isEmpty, "a clone of the base ran it")
@@ -252,6 +253,7 @@ extension VMSuites {
             #expect(b.model().vms.first?.cpu?.text == "3 cpu" && b.model().vms.first?.memory?.text == "5 GB memory")
             #expect(b.engine.machines[b.engine.boots.count - 1].stopCalls == 0)
 
+            b.scheduler.markDone("1", .succeeded)
             b.engine.exit(b.engine.boots.count - 1)
             try await until { b.scheduler.ending("1") != nil }
             #expect(b.scheduler.ending("1") == .outcome(.exited(0)))

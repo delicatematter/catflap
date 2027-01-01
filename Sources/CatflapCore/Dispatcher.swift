@@ -128,6 +128,8 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
     public static var pause: Duration { .seconds(5) }
     /// How long a VM may keep running after its scheduler says the job is over.
     public static var doneGrace: Duration { .seconds(30) }
+    /// How long a job whose VM ended by itself waits for its scheduler's result.
+    public static var resultWait: Duration { .seconds(10) }
     /// How long `serve` waits at shutdown for a scheduler to close its connection.
     public static var cleanupGrace: Duration { .seconds(10) }
     public static var diskRecheck: Duration { Supervisor.diskRecheck }
@@ -762,34 +764,33 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         startBy: C.Instant, startLimit: Duration, jobLimit: Duration
     ) async {
         let startBy = OSAllocatedUnfairLock(initialState: startBy)
-        let ending: Ending
         let began = Flag(), over = Over(), filled = Flag()
+        let ran: Result<Outcome, any Error>
         do {
             let clock = clock
-            let outcome = try await supervisor.run(
-                job, id: id, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
-                limit: limit(
-                    for: offer.id, vm: id, scheduler, retired: retired, began: began, over: over, startBy: startBy,
-                    jobLimit: jobLimit),
-                lifetime: startLimit + jobLimit,
-                prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
-                started: { Task { await self.markStarted(id) } }, filled: { filled.set() },
-                system: { s in Task { await self.setSystem(id, s) } },
-                output: { [output] in output(id, $0) })
-            // Stopped after the job was over is not a timeout. The scheduler's
-            // result decides: a job that succeeded finished and only its VM was
-            // slow; one cancelled, or over before it started, was stopped; a
-            // started job that failed or has no known result lost its runner.
-            if outcome == .timedOut, let result = over.result {
-                switch (began.isSet, result) {
-                case (true, .succeeded):
-                    log("the VM of \(name: offer.label.text) did not shut down by itself after its job succeeded, and was ended")
-                    ending = .outcome(.exited(0))
-                case (true, .failed), (true, .unknown): ending = .runnerLost
-                default: ending = .stopped
-                }
-            } else {
-                ending = .outcome(outcome)
+            ran = .success(
+                try await supervisor.run(
+                    job, id: id, bootLimit: { try await clock.sleep(until: startBy.withLock { $0 }, tolerance: nil) },
+                    limit: limit(
+                        for: offer.id, vm: id, scheduler, retired: retired, began: began, over: over, startBy: startBy,
+                        jobLimit: jobLimit),
+                    lifetime: startLimit + jobLimit,
+                    prepared: { startBy.withLock { $0 = clock.now.advanced(by: startLimit) } },
+                    started: { Task { await self.markStarted(id) } }, filled: { filled.set() },
+                    system: { s in Task { await self.setSystem(id, s) } },
+                    output: { [output] in output(id, $0) }))
+        } catch {
+            ran = .failure(error)
+        }
+        let endedAt = Date()
+        // The VM is gone: the wait for the scheduler's result holds no slot.
+        releaseSlot(id)
+        Task { await self.checkRoom() }
+        let ending: Ending
+        do {
+            switch try ran.get() {
+            case .timedOut: ending = cutEnding(offer, began: began.isSet, over.result)
+            case let outcome: ending = try await endingByItself(outcome, id, offer, scheduler, began: began, over: over)
             }
         } catch is CancellationError {
             ending = .stopped
@@ -799,12 +800,82 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
             ending = .stopped
         } catch {
             ending = .failed(Offer.cleanLabel("\(error)"))
+            if !retired.isSet { pause(key.entry) }
         }
-        if case .failed = ending, !retired.isSet { pause(key.entry) }
         live.remove(key)
         // A job that succeeded has nothing for the note to explain.
-        finish(id, ending, diskFull: filled.isSet && ending != .outcome(.exited(0)))
+        finish(id, ending, at: endedAt, diskFull: filled.isSet && ending != .outcome(.exited(0)))
         tell(scheduler, offer.id, ending)
+    }
+
+    /// The ending of a VM that Catflap ended at a limit. With a result, its job
+    /// was over: one that succeeded finished and only its VM was slow; one
+    /// cancelled, or over before it started, was stopped; a started job that
+    /// failed or has no known result lost its runner.
+    private func cutEnding(_ offer: Offer, began: Bool, _ result: JobResult?) -> Ending {
+        switch (began, result) {
+        case (_, nil): return .outcome(.timedOut)
+        case (true, .succeeded):
+            log("the VM of \(name: offer.label.text) did not shut down by itself after its job succeeded, and was ended")
+            return .outcome(.exited(0))
+        case (true, .failed), (true, .unknown): return .runnerLost
+        default: return .stopped
+        }
+    }
+
+    /// The ending of a VM that ended by itself: its scheduler's result. The exit
+    /// code counts only without one, since a runner can exit 0 whatever its job did.
+    private func endingByItself(
+        _ outcome: Outcome, _ id: UUID, _ offer: Offer, _ scheduler: any Scheduler, began: Flag, over: Over
+    ) async throws -> Ending {
+        var silent = false
+        if over.result == nil || !began.isSet {
+            silent = await !waitForResult(offer.id, vm: id, scheduler, began: began, over: over)
+            try Task.checkCancellation()
+        }
+        switch over.result {
+        case .succeeded: return .outcome(.exited(0))
+        case .cancelled: return .stopped
+        case .failed, .unknown: return .jobFailed
+        case nil:
+            if silent { return .outcome(outcome) }
+            log("no result for \(name: offer.label.cleaned.text) within \(Self.resultWait) of its VM's end")
+            // Exit 0 says nothing of the job.
+            return outcome != .exited(0) ? .outcome(outcome) : .failed(began.isSet ? "no result" : "no job")
+        }
+    }
+
+    /// Waits at most `resultWait` for the result, and for the start if that is
+    /// not known either: both can come just after a short job's VM ended.
+    /// False if the scheduler gives no results.
+    private nonisolated func waitForResult(
+        _ offer: Offer.ID, vm: UUID, _ scheduler: any Scheduler, began: Flag, over: Over
+    ) async -> Bool {
+        let clock = clock
+        let start: @Sendable () async -> Void = {
+            guard !began.isSet, let label = try? await untrusted({ try await scheduler.started(offer) }) else { return }
+            await self.jobStarted(vm, label, began)
+        }
+        return await withTaskGroup(of: Bool?.self) { group in
+            group.addTask {
+                try? await clock.sleep(for: Self.resultWait)
+                return true
+            }
+            group.addTask {
+                await start()
+                return nil
+            }
+            group.addTask {
+                do { over.set(try await untrusted { try await scheduler.done(offer) }) } catch { return Task.isCancelled }
+                await start()
+                return true
+            }
+            defer { group.cancelAll() }
+            for await gives in group {
+                if let gives { return gives }
+            }
+            return true
+        }
     }
 
     /// Returns when the VM must stop: at the job limit, at `startBy` unless
@@ -827,18 +898,17 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                     } catch {
                         if Task.isCancelled { throw CancellationError() }
                         // A scheduler that cannot say leaves the other limits.
-                        while true { try await clock.sleep(for: jobLimit) }
+                        while true { try await Task.sleep(for: .seconds(3600)) }
                     }
-                    try await clock.sleep(for: Self.doneGrace)
                     over.set(result)
+                    try await clock.sleep(for: Self.doneGrace)
                 }
                 group.addTask {
                     let startedInTime = try await withThrowingTaskGroup(of: Bool.self) { race in
                         race.addTask {
                             do {
                                 let label = try await untrusted { try await scheduler.started(offer) }
-                                began.set()
-                                if let label { await self.relabel(vm, label) }
+                                await self.jobStarted(vm, label, began)
                                 return true
                             } catch {
                                 // Only our own cancellation ends the race; a scheduler's
@@ -871,29 +941,30 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
         publish.yield(state)
     }
 
-    private func relabel(_ id: UUID, _ job: JobLabel) {
-        let job = job.cleaned
-        guard let i = state.vms.firstIndex(where: { $0.id == id }), state.vms[i].job != job else { return }
-        let wasCounted = state.vms[i].job == .counted
-        state.vms[i].job = job
-        // The start was held back until the job had a name.
-        if wasCounted, job != .counted, state.vms[i].startedAt != nil { announce(.started(label: job.titled)) }
-        publish.yield(state)
+    /// The scheduler said the job started, with its label if it learned that only now.
+    private func jobStarted(_ id: UUID, _ label: JobLabel?, _ began: Flag) {
+        guard !began.isSet else { return }
+        began.set()
+        guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
+        if let job = label?.cleaned, job != state.vms[i].job {
+            state.vms[i].job = job
+            publish.yield(state)
+        }
+        announce(.started(label: state.vms[i].job.titled))
     }
 
+    /// The VM runs. Its job may be another than the row's until the scheduler says it started.
     private func markStarted(_ id: UUID) {
         guard let i = state.vms.firstIndex(where: { $0.id == id }) else { return }
         state.vms[i].startedAt = Date()
-        if state.vms[i].job != .counted { announce(.started(label: state.vms[i].job.titled)) }
         publish.yield(state)
     }
 
-    private func finish(_ id: UUID, _ ending: Ending, diskFull: Bool) {
+    private func finish(_ id: UUID, _ ending: Ending, at endedAt: Date, diskFull: Bool) {
         tasks[id] = nil
         ended(id)
         if let i = state.vms.firstIndex(where: { $0.id == id }) {
             let vm = state.vms.remove(at: i)
-            let endedAt = Date()
             state.recent.insert(
                 Ended(id: id, job: vm.job, startedAt: vm.startedAt, endedAt: endedAt, ending: ending, diskFull: diskFull),
                 at: 0)
@@ -905,19 +976,17 @@ public actor Dispatcher<C: Clock> where C.Duration == Duration {
                     runTime: vm.startedAt.map { endedAt.timeIntervalSince($0) }))
         }
         publish.yield(state)
-        releaseSlot(id)
-        Task { await self.checkRoom() }
     }
 }
 
-/// Set once, read from any task.
-/// The scheduler's result for a job whose grace has passed.
+/// The scheduler's result for a job, once it has come.
 final class Over: Sendable {
     private let value = OSAllocatedUnfairLock<JobResult?>(initialState: nil)
     func set(_ result: JobResult) { value.withLock { $0 = result } }
     var result: JobResult? { value.withLock { $0 } }
 }
 
+/// Set once, read from any task.
 final class Flag: Sendable {
     private let value = OSAllocatedUnfairLock(initialState: false)
     func set() { value.withLock { $0 = true } }
