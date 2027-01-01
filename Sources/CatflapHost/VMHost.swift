@@ -6,9 +6,6 @@ import os
 /// The VM host's work: base disks, run folders and VMs. It runs inside the
 /// VM host's XPC service, and in tests behind an XPC listener in the test process.
 actor VMHostCore: VMHost {
-    /// The longest a wait goes unanswered, so the app hears from a live host
-    /// at least this often while a VM runs.
-    static let waitSlice: Duration = .seconds(5)
     /// How long a VM may live once the app asked to stop it.
     static let stopWindow: Duration = .seconds(10)
 
@@ -26,7 +23,8 @@ actor VMHostCore: VMHost {
     /// Kept outside the actor, so the dead-man reads them while the actor
     /// or Virtualization.framework's queue is stuck.
     nonisolated let deadlines: Deadlines
-    /// Outside the actor too, so a usage ask is not held by a long prep or prune.
+    /// Outside the actor too, so a usage ask is never held, and a VM's end is
+    /// seen even while the actor is stuck.
     nonisolated let machines = OSAllocatedUnfairLock(initialState: [UUID: any Machine]())
     /// What the dead-man does with a VM past its deadline: the service exits
     /// at once, which ends every VM it holds.
@@ -174,21 +172,8 @@ actor VMHostCore: VMHost {
         return .running
     }
 
-    func wait(_ id: UUID) async throws -> Bool {
-        guard let machine = sessions[id]?.machine else { return true }
-        return try await withThrowingTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                try await untrusted { await machine.wait() }
-                return true
-            }
-            group.addTask {
-                try await Task.sleep(for: Self.waitSlice)
-                return false
-            }
-            let stopped = try await group.next() ?? true
-            group.cancelAll()
-            return stopped
-        }
+    nonisolated func wait(_ id: UUID) async {
+        await machines.withLock { $0[id] }?.wait()
     }
 
     func requestStop(_ id: UUID) throws -> Bool {
@@ -215,22 +200,24 @@ actor VMHostCore: VMHost {
         guard let s = sessions.removeValue(forKey: id) else { return false }
         machines.withLock { _ = $0.removeValue(forKey: id) }
         await s.machine?.stop()
-        // Read once the VM has stopped, so no write is still on its way.
-        let full = s.scratch?.isFull ?? false
-        // The VM is gone; a slow prune below is no reason to leave.
+        // The VM is gone; slow file work below is no reason to leave.
         deadlines.remove(id)
-        defer {
-            s.lock?.release()
-            s.folder?.remove()
+        return try await onOwnThread { [bases] in
+            // Read once the VM has stopped, so no write is still on its way.
+            let full = s.scratch?.isFull ?? false
+            defer {
+                s.lock?.release()
+                s.folder?.remove()
+            }
+            try s.ending?(keepBase)
+            if keepBase, let store = s.store {
+                guard try !store.disk.hasDiskImageFormat() else { throw CatflapError("the base disk is not a raw disk") }
+                // A rename leaves a running VM on the inode it opened.
+                guard rename(store.disk.path, store.base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
+                bases.pruneLocked()
+            }
+            return full
         }
-        try s.ending?(keepBase)
-        if keepBase, let store = s.store {
-            guard try !store.disk.hasDiskImageFormat() else { throw CatflapError("the base disk is not a raw disk") }
-            // A rename leaves a running VM on the inode it opened.
-            guard rename(store.disk.path, store.base.path) == 0 else { throw CatflapError.errno("storing the base disk") }
-            bases.pruneLocked()
-        }
-        return full
     }
 
     /// Stops every VM and removes its files: the app that timed them is gone.
@@ -271,10 +258,19 @@ actor VMHostCore: VMHost {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: stateDirectory.path)) ?? []
         return names.filter { $0.hasPrefix(RunFolder.prefix) }.map { stateDirectory.appending(path: $0) }.filter { url in
             let fd = open(url.path, O_RDONLY)
-            guard fd >= 0 else { return true }
+            // A run that ended since the listing has no folder.
+            guard fd >= 0 else { return errno != ENOENT }
             defer { close(fd) }
             return flock(fd, LOCK_EX | LOCK_NB) == 0
         }
+    }
+}
+
+/// Runs file work that may take long, like deleting tens of GB, on a thread of
+/// its own: on the actor or the task pool every other VM's asks would wait for it.
+func onOwnThread<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { c in
+        Thread.detachNewThread { c.resume(with: Result { try work() }) }
     }
 }
 

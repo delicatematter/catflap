@@ -22,7 +22,8 @@ public struct MacFiles: Sendable, Equatable {
 /// The macOS base's folder in the VM host's Application Support:
 /// `<build>.ipsw` a whole restore image, `new-<build>` a base being built,
 /// `unchecked-<build>` a sealed base whose checks have not passed,
-/// `base-<build>` the base jobs are cloned from. The app keeps at most one.
+/// `base-<build>` the base jobs are cloned from, `old-<uuid>` one being
+/// deleted. The app keeps at most one base.
 struct MacStore: Sendable {
     let directory: URL
 
@@ -145,14 +146,16 @@ struct MacStore: Sendable {
         }
     }
 
-    /// The unchecked base becomes the one jobs are cloned from.
-    func accept(_ build: String) throws {
+    /// The unchecked base becomes the one jobs are cloned from. Returns the
+    /// names to delete.
+    func accept(_ build: String) throws -> [String] {
         try validateBuild(build)
         let from = unchecked(build).folder, to = base(build).folder
         guard FileManager.default.fileExists(atPath: from.path) else { throw CatflapError("no new macOS base \(build)") }
         // A base of the same build, rebuilt for another Xcode, replaces the old one.
-        remove(to.lastPathComponent)
+        let old = setAside(to.lastPathComponent)
         guard rename(from.path, to.path) == 0 else { throw CatflapError.errno("accepting the macOS base") }
+        return old.map { [$0] } ?? []
     }
 
     /// A copy-on-write clone of `from` in `folder`. It shares the base's
@@ -168,15 +171,26 @@ struct MacStore: Sendable {
         return to
     }
 
-    /// Removes every base and image but these, and anything half-built.
-    func keep(base: String?, image: String?) {
+    /// Takes away every base and image but these, and anything half-built.
+    /// Returns the names to delete.
+    func keep(base: String?, image: String?) -> [String] {
         let kept = Set([base.map { "base-\($0)" }, image.map { "\($0).ipsw" }].compactMap { $0 })
-        for name in names() where !kept.contains(name) { remove(name) }
+        return names().filter { !kept.contains($0) }.compactMap(setAside)
+    }
+
+    func delete(_ names: [String]) { names.forEach(remove) }
+
+    /// Renames `name` at once, so nothing uses it while it is deleted. Nil if there is none.
+    private func setAside(_ name: String) -> String? {
+        let old = "old-\(UUID().uuidString)"
+        return rename(directory.appending(path: name).path, directory.appending(path: old).path) == 0 ? old : nil
     }
 
     /// What a crash left: half-built and unchecked bases, and partial images.
     func sweep() {
-        for name in names() where name.hasPrefix("new-") || name.hasPrefix("unchecked-") || name.hasSuffix(".part") { remove(name) }
+        for name in names() where name.hasPrefix("new-") || name.hasPrefix("unchecked-") || name.hasPrefix("old-") || name.hasSuffix(".part") {
+            remove(name)
+        }
     }
 
     private func names() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] }

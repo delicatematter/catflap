@@ -32,7 +32,7 @@ Nothing is stored on the Mac for the long term, build caches included.
 **Given up:** a moving tag such as `latest` can be up to a day old. Each base is a sparse file of up to 16 GiB.
 
 ### The macOS base is kept until the next macOS
-**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`, then `unchecked-<build>` until it passed its checks. The restore image of its build, `<build>.ipsw`, stays beside it. A start's sweep removes a half-built or unchecked base and a partial image ([macos.md](macos.md)).
+**Chose:** one sealed base, `macos/base-<build>`, in the VM host's Application Support. Its files are read-only. A job runs on a clone of it in a run folder, unlinked once the VM runs. A base being built is `new-<build>`, then `unchecked-<build>` until it passed its checks. The restore image of its build, `<build>.ipsw`, stays beside it. A base to delete is first renamed `old-<uuid>`, so no job clones half of one. A start's sweep removes that, a half-built or unchecked base and a partial image ([macos.md](macos.md)).
 **Over:** a day's age, as Linux bases have.
 **Because:** a base takes about half an hour to build and holds only Apple's macOS, the Command Line Tools and the runner. A newer macOS replaces it.
 

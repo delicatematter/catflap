@@ -410,7 +410,7 @@ final class NoMacStateHost: VMHost, @unchecked Sendable {
     func boot(_ id: UUID, _ request: VMRequest, network: FileHandle, console: FileHandle) async throws -> Booted {
         try await inner.boot(id, request, network: network, console: console)
     }
-    func wait(_ id: UUID) async throws -> Bool { try await inner.wait(id) }
+    func wait(_ id: UUID) async throws { try await inner.wait(id) }
     func requestStop(_ id: UUID) async throws -> Bool { try await inner.requestStop(id) }
     func finish(_ id: UUID, keepBase: Bool) async throws -> Bool { try await inner.finish(id, keepBase: keepBase) }
     func leftovers() async throws -> [String] { try await inner.leftovers() }
